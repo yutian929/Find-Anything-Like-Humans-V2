@@ -1,0 +1,188 @@
+"""Slow-system Anchor Planner service backed by Unified SQLite WorldDatabase."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from falhv2.anchor_planners.anchor_export import export_plan, export_safe_regions
+from falhv2.anchor_planners.planning import plan as run_planner
+from falhv2.contracts import GridData, WorldDatabase
+from falhv2.ros2_bridge import sync_live_map_to_db
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+VIEWER_TEMPLATE = REPO_ROOT / "falhv2" / "assets" / "anchor_selector.html"
+
+
+def _make_planner_namespace(planner_cfg: dict[str, Any], quality_defaults: dict[str, Any]) -> SimpleNamespace:
+    obs_defaults = {
+        "min_in_frame_fraction": 0.8,
+        "min_observation_score": 0.5,
+        "min_visible_pixels": 400.0,
+        "radial_inner_weight": 1.0,
+        "radial_outer_weight": 0.5,
+        "sample_grid": 12,
+        "refinement_grid": 36,
+    }
+    obs_defaults.update({k: v for k, v in quality_defaults.items() if k in obs_defaults})
+    return SimpleNamespace(
+        OBSERVATION_DEFAULTS=obs_defaults,
+        YAW_STEP_DEG=float(planner_cfg.get("yaw_step_deg", 30.0)),
+        OBSERVATION_WORKERS=int(planner_cfg.get("observation_workers", 4)),
+        OBSERVATION_EXECUTOR=str(planner_cfg.get("observation_executor", "processes")),
+        SELECTION_TIME_LIMIT_S=planner_cfg.get("selection_time_limit_s"),
+        AUDIT_SAMPLE_GRID=int(planner_cfg.get("audit_sample_grid", 96)),
+        MAX_AUDIT_RETRIES=int(planner_cfg.get("max_audit_retries", 3)),
+        SAME_COST_REPAIR_TIME_LIMIT_S=float(planner_cfg.get("same_cost_repair_time_limit_s", 2.0)),
+    )
+
+
+def plan_anchors_from_db(
+    db_path: str | Path,
+    *,
+    robot_config: dict[str, Any],
+    camera_config: dict[str, Any],
+    planner_cfg: dict[str, Any] | None = None,
+    ros_cfg: dict[str, Any] | None = None,
+    yaw_step_deg: float | None = None,
+    selection_time_limit_s: float | None = None,
+    output_dir: str | Path | None = None,
+    export_artifacts: bool = True,
+) -> dict[str, Any]:
+    """Read frozen 2D grid + 3D instances from world.sqlite3, plan optimal anchors, and write back to SQLite."""
+    p_cfg = dict(planner_cfg or {})
+    db = WorldDatabase(db_path)
+
+    summary = db.get_world_summary()
+    if not summary["has_grid"] and p_cfg.get("auto_sync_ros_map_if_missing", False):
+        sync_live_map_to_db(db.path, ros_cfg=ros_cfg, timeout_s=5.0)
+
+    inputs = db.read_planning_inputs(states=("present",))
+    scene = inputs["scene"]
+
+    # Merge live TF/CameraInfo calibration from DB if enabled, keeping distance/quality settings from profile
+    effective_cam = json.loads(json.dumps(camera_config))
+    if p_cfg.get("use_live_db_camera_calibration", True) and inputs["camera_config"] is not None:
+        live_cam = inputs["camera_config"]
+        effective_cam["camera"] = live_cam["camera"]
+        effective_cam["mount"] = live_cam["mount"]
+
+    proj_ns = _make_planner_namespace(p_cfg, effective_cam.get("observation_quality", {}))
+    result, regions, stations, candidates = run_planner(
+        scene,
+        robot_config,
+        effective_cam,
+        yaw_step_deg=yaw_step_deg,
+        selection_time_limit_s=selection_time_limit_s,
+        project_config=proj_ns,
+    )
+    scene_bytes = json.dumps(scene, sort_keys=True).encode("utf-8")
+    result["map_sha256"] = hashlib.sha256(scene_bytes).hexdigest()
+
+    pub = db.publish_anchor_plan(
+        result,
+        grid_revision_used=inputs["grid_revision"],
+        instance_revision_used=inputs["instance_revision"],
+        map_id=inputs["map_id"],
+    )
+
+    exported_paths: dict[str, str] = {}
+    if export_artifacts and output_dir is not None:
+        out_dir = Path(output_dir).expanduser().resolve() / "anchor_plan"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        plan_json_path = out_dir / "anchor_plan.json"
+        regions_json_path = out_dir / "safe_regions.json"
+        regions_svg_path = out_dir / "safe_regions.svg"
+        export_plan(
+            plan_json_path,
+            scene,
+            effective_cam,
+            result,
+            regions,
+            stations,
+            candidates,
+            include_supports=True,
+            template_path=VIEWER_TEMPLATE,
+        )
+        export_safe_regions(scene, regions, regions_json_path, regions_svg_path)
+        exported_paths = {
+            "plan_json": str(plan_json_path),
+            "plan_html": str(plan_json_path.with_suffix(".html")),
+            "safe_regions_svg": str(regions_svg_path),
+        }
+
+    return {
+        "status": result["status"],
+        "plan_revision": pub["plan_revision"],
+        "map_id": inputs["map_id"],
+        "grid_revision_used": inputs["grid_revision"],
+        "instance_revision_used": inputs["instance_revision"],
+        "object_count": len(scene["objects"]),
+        "anchor_count": result["anchor_count"],
+        "photo_count": result["photo_count"],
+        "inherited_views": pub["inherited_views"],
+        "coverage_fraction": result["coverage_fraction"],
+        "covered_object_ids": result["covered_object_ids"],
+        "uncovered_object_ids": result["uncovered_object_ids"],
+        "optimality": result["optimality"],
+        "exports": exported_paths,
+    }
+
+
+def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path) -> dict[str, Any]:
+    """Import an offline FALHv2 scene JSON (grid + objects) into world.sqlite3 for testing/offline planning."""
+    raw = json.loads(Path(scene_json_path).read_text(encoding="utf-8"))
+    grid_raw = raw["grid"]
+    rows = tuple(str(r) for r in grid_raw["rows"])
+    res = float(grid_raw["resolution"])
+    ox, oy = float(grid_raw["origin"][0]), float(grid_raw["origin"][1])
+    map_id = str(raw.get("object_map", {}).get("map_id") or raw.get("name", "imported_scene"))
+    digest = hashlib.sha256(("\n".join(rows) + f"|{res:.6f}|{ox:.6f}|{oy:.6f}").encode("utf-8")).hexdigest()
+
+    grid = GridData(
+        map_id=map_id,
+        revision=1,
+        width=len(rows[0]),
+        height=len(rows),
+        resolution=res,
+        origin=(ox, oy),
+        rows=rows,
+        content_sha256=digest,
+        timestamp_ns=1_000_000_000,
+    )
+
+    globals_list = []
+    for idx, obj in enumerate(raw.get("objects", ()), start=1):
+        oid = str(obj["id"])
+        gid = int(oid.split("-")[-1]) if oid.startswith("global-") and oid.split("-")[-1].isdigit() else idx
+        if "obb" in obj and "corners_map" in obj["obb"]:
+            corners = obj["obb"]["corners_map"]
+        else:
+            lo = obj["aabb"]["min"]
+            hi = obj["aabb"]["max"]
+            corners = [
+                [x, y, z]
+                for x in (lo[0], hi[0])
+                for y in (lo[1], hi[1])
+                for z in (lo[2], hi[2])
+            ]
+        globals_list.append({"id": gid, "state": "present", "corners": corners, "geometry_version": 1})
+
+    db = WorldDatabase(db_path)
+    db.start_fast_session(map_id=map_id, reset_instances=True)
+    grid_rev = db.upsert_grid(grid)
+    inst_rev = db.publish_instances(
+        {"frame_id": 1, "timestamp_ns": 1_000_000_000, "globals": globals_list},
+        states=("present",),
+        map_id=map_id,
+    )
+    return {
+        "db_path": str(db.path),
+        "map_id": map_id,
+        "grid_revision": grid_rev,
+        "instance_revision": inst_rev,
+        "imported_objects": len(globals_list),
+    }

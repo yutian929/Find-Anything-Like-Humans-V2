@@ -1,6 +1,22 @@
 # Keep reference papers local.
 *.[pP][dD][fF]
 
-# Local maps, generated plans and diagnostic images.
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime world state, generated outputs, and local benchmark datasets
+/outputs/
 /falhv2/outputs/
 /falhv2/outputs_/
+/falhv2/benchmarks/
+/data/world/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.writer.lock
+
+# Large precomputed embedding banks and local runtime preset vectors (kept on disk, not in git)
+/falhv2/fast_system/assets/semantic_search/*.npz
+/data/preset_vectors/

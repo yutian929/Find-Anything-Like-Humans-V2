@@ -23,6 +23,7 @@ python main.py --task find-object --query '蓝色马克杯'
 ```
 
 默认快照库 `data/snapshots/` 自带一个模拟视角。切换真实快照库时可修改 `SNAPSHOT_STORE` 或传入 `--store`。模型启动、快照格式和查找结果见[快照与找物](snapshots_updater/README.md)。
+RealMan Orin 原生 CUDA 环境的固定版本、安装步骤和验证方式见 [Valen 原生 CUDA 环境](VALEN_CUDA_ENV.md)。
 
 ## 配置与开发
 

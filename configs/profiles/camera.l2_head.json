@@ -1,0 +1,29 @@
+{
+  "camera": {
+    "width": 640,
+    "height": 480,
+    "fx": 368.4064636230469,
+    "fy": 368.3174133300781,
+    "cx": 318.2825927734375,
+    "cy": 244.37725830078125,
+    "distortion_model": "plumb_bob",
+    "distortion_coefficients": [0.0, 0.0, 0.0, 0.0, 0.0]
+  },
+  "mount": {
+    "position_in_base_m": [0.055, -0.075, 1.393],
+    "roll_deg": 0.0,
+    "pitch_deg": 24.5,
+    "yaw_deg": 0.0
+  },
+  "observation_quality": {
+    "min_distance_m": 0.2,
+    "max_distance_m": 3.0,
+    "min_in_frame_fraction": 0.8,
+    "min_observation_score": 0.5,
+    "min_visible_pixels": 400.0,
+    "radial_inner_weight": 1.0,
+    "radial_outer_weight": 0.5,
+    "sample_grid": 12,
+    "refinement_grid": 36
+  }
+}
