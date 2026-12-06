@@ -12,11 +12,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 from falhv2 import main as entrypoint
-from falhv2.anchor_planners import planning
+from falhv2.capabilities.anchor_planning import planning
 from falhv2.config import defaults as settings
-from falhv2.anchor_planners import regions_extractor
-from falhv2.anchor_planners import anchor_candidates
-from falhv2.anchor_planners.observation_model import BoxObserver
+from falhv2.capabilities.anchor_planning import regions_extractor
+from falhv2.capabilities.anchor_planning import anchor_candidates
+from falhv2.capabilities.anchor_planning.observation_model import BoxObserver
 from test_observation_model import box, camera_config
 from test_anchor_common import config
 

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+mkdir -p .run
+pidfile=.run/robot-adapter.pid
+namefile=.run/robot-adapter.name
+logfile=.run/robot-adapter.log
+
+active() {
+  [[ -f "$pidfile" ]] || return 1
+  local pid
+  pid=$(cat "$pidfile")
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ -r "/proc/$pid/cmdline" ]] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'falhv2.robot_adapter.service'
+}
+
+robot=${1:-}
+action=${2:-up}
+if [[ "$robot" == up || "$robot" == down || "$robot" == status || "$robot" == logs ]]; then
+  action=$robot
+  robot=$(cat "$namefile" 2>/dev/null || true)
+fi
+case "$action" in
+  up)
+    [[ -n "$robot" ]] || { echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2; }
+    [[ -f "configs/robots/$robot.yaml" || "$robot" == mock ]] || { echo "unknown robot: $robot" >&2; exit 2; }
+    if active; then echo "robot adapter already running (pid $(cat "$pidfile"))"; exit 0; fi
+    nohup python -m falhv2.robot_adapter.service "$robot" > "$logfile" 2>&1 < /dev/null &
+    echo $! > "$pidfile"
+    echo "$robot" > "$namefile"
+    ready=0
+    for _ in $(seq 1 30); do
+      if ! active; then cat "$logfile"; exit 1; fi
+      if curl -fsS http://127.0.0.1:18760/health 2>/dev/null | python -c 'import json,sys; h=json.load(sys.stdin); sys.exit(0 if h.get("grid_ready") and h.get("rgbd_ready") else 1)' 2>/dev/null; then
+        ready=1; break
+      fi
+      sleep 1
+    done
+    if [[ "$ready" != 1 ]]; then
+      echo 'robot grid/RGB-D did not become ready' >&2
+      tail -n 25 "$logfile"
+      kill "$(cat "$pidfile")" 2>/dev/null || true
+      rm -f "$pidfile" "$namefile"
+      exit 1
+    fi
+    echo "robot adapter $robot running (pid $(cat "$pidfile"))"
+    ;;
+  down)
+    if active; then
+      kill "$(cat "$pidfile")"
+      for _ in $(seq 1 10); do active || break; sleep 1; done
+    fi
+    rm -f "$pidfile" "$namefile"
+    echo 'robot adapter stopped'
+    ;;
+  status)
+    if active; then echo "robot adapter $robot running (pid $(cat "$pidfile"))"; else echo 'robot adapter stopped'; exit 1; fi
+    ;;
+  logs) tail -n 100 -f "$logfile" ;;
+  *) echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2 ;;
+esac

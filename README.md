@@ -1,71 +1,57 @@
-# Find-Anything-Like-Humans-V2 (Unified v2)
+# FALHv2：五层架构
 
-面向 RealMan L2 机器人的**快慢双系统 + 统一 SQLite 双地图 + 找物 Agent 工具层**实现：
-- **底层 ROS2 桥接（`falhv2/ros2_bridge`）**：对接 `/head_cam`（RGB-D）与 `/rm_app/rm_slam_nav`（TF 位姿、`/map` 2D 栅格、`/odom` 速度、Nav2 `/navigate_to_pose`）。
-- **统一 SQLite 世界库（`falhv2/contracts/world_db.py`）**：基于 WAL 并发事务，在同一 `data/world/world.sqlite3` 中统一存储：
-  1. `grid_map`（2D 占据栅格底座）
-  2. `global_instances`（地图 1：无类别 3D 物体分布地图）
-  3. `anchor_views` + `snapshots`（地图 2：锚点快照地图，含 `unvisited / fresh / stale` 状态与 `first / last` 图像深度索引）
-- **快系统常驻进程（`falhv2/fast_system` | `conda: falhv2`）**：实时运行 LingBot TRT 深度精修、Cubify、SAM2、YOLO、SigLIP2 与 `InstanceManager`；同时通过 `SnapshotMaintainer` 完成**到位稳态自动采图**与**实例变动联动标 `stale`**，并在 `127.0.0.1:8082` 独立提供 `vector_query` 接口。
-- **慢系统服务（`falhv2/slow_system` | `conda: falhv2`）**：包含基于字典序 MILP 的 `AnchorPlanner` 与基于 `Valen-Decision-1.5-0.8B` 原生 CUDA 的两阶段快照后检索服务。
-- **Agent 标准工具层与 CLI（`falhv2/agent` & `falhv2/main.py`）**：将 `valen_search`、`vector_query`、`plan_anchors`、`list_anchors`、`navigate_to`、`get_world_status` 封装为可直接 CLI 调用、也可无缝挂载给大模型 Function Calling 的标准 JSON 工具。
+FALHv2 从机器人传感器和 ROS2 开始，依次由机器人适配层、双地图维护层、业务能力层和智能体决策层组成。业务代码只依赖 `RobotAdapterBase` 的位姿、相机、栅格、RGB-D 和导航契约，不直接依赖 RealMan 的话题或驱动。智能体层目前只定义接口，未接入大模型。
 
----
+| 层级 | 目录 | 职责 |
+| --- | --- | --- |
+| L1 传感器与平台 | 机器人厂商 ROS2 栈 | RGB-D、TF、自定位、SLAM、Nav2 |
+| L2 机器人适配 | `falhv2/robot_adapter/` | 统一 RPC + 最新帧流；`realman` 与 `mock` 实现 |
+| L3 双地图维护 | `falhv2/map_maintainer/` | 常驻无类别物体地图、锚点快照地图、向量端点 |
+| L4 业务能力 | `falhv2/capabilities/` | 锚点规划、视觉后检索、向量检索、导航与工具注册 |
+| L5 智能体决策 | `falhv2/agent/` | `AgentDecisionEngine` 接口；尚未实现 |
 
-## 快速使用（CLI）
+## 部署与使用
 
-### 1. 启动后台常驻服务（两个独立终端）
+在机器人计算机上，先安装 `configs/requirements-unified-orin.txt` 所列的运行依赖，再在仓库根目录执行 `pip install -e . --no-deps`。`--no-deps` 只用于依赖已按清单安装完的 Orin 环境。启动脚本需在已激活 `falhv2` 环境的 shell 中执行。
 
-**终端 A — 快系统（3D 实例建图 + 快照自动维护 + 向量检索接口）：**
+wheel 内带默认 YAML 配置；离开源码目录运行时，可用 `FALHV2_HOME` 指定可写的数据与自定义 `configs/` 目录，默认写到 `~/.local/share/falhv2`。RealMan 上的模型与 CUDA 依赖仍需按 Orin 清单准备。
+
 ```bash
-conda activate falhv2
-cd /home/realman/ssd/Find-Anything-Like-Humans-V2
-python -m falhv2 fast-daemon
+# RealMan 的驱动、SLAM、相机、Nav2 由其 ROS2 平台服务启动并发布话题。
+bash robot.sh realman
+bash falhv2.sh up
+
+falhv2 status
+falhv2 plan-anchors
+falhv2 list-anchors
+falhv2 visual-search '蓝色马克杯'
+falhv2 vector-search '蓝色马克杯'
+
+bash falhv2.sh down
+bash robot.sh down
 ```
 
-**终端 B — Valen-0.8B 原生 CUDA 推理服务（可选常驻，免重复加载模型）：**
-```bash
-conda activate falhv2
-cd /home/realman/ssd/Find-Anything-Like-Humans-V2
-python -m falhv2 valen-serve
-```
+导航前从 `falhv2 list-anchors` 输出中取 `station_index` 和 `yaw_index`，再执行 `falhv2 navigate --station <编号> --yaw <编号> --dry-run`；去掉 `--dry-run` 才会向 Nav2 发送真实目标。
 
-### 2. 直接通过 CLI 调用各项工具能力（在 `conda activate falhv2` 下）
+`robot.sh` 启动 L2 适配进程并等待栅格和 RGB-D 就绪；RealMan 底层 ROS2 服务在部署环境中单独启动。`falhv2.sh up` 不接受机器人型号，只从 `configs/falhv2.yaml` 连接 L2，启动常驻地图维护、向量查询和 Valen 服务。缺少对象时规划结果可为 `empty_targets`；锚点未到访拍摄前，视觉后检索会返回无快照。`falhv2 cmd` 会明确提示智能体尚未配置。
 
-```bash
-# 查看统一世界数据库状态与服务在线情况
-python -m falhv2 status
+`bash robot.sh mock` 提供无实机接口与流测试。`bash falhv2.sh status`、`bash falhv2.sh logs`、`bash falhv2.sh down` 用于服务管理。`falhv2 map-daemon --max-frames 1` 可执行一次有限帧验证；`--reset-objects` 仅在明确放弃原物体地图时使用。
 
-# （若未开快系统）单独从 ROS2 同步一次 /map 栅格与相机标定到 world.sqlite3
-python -m falhv2 sync-ros-map
+## 配置与持久化
 
-# 基于当前 world.sqlite3 中的栅格与 3D 物体规划最优观测锚点
-python -m falhv2 plan-anchors
+- `configs/robots/realman.yaml` 只配置 RealMan 话题、标定和平台参数。
+- `configs/falhv2.yaml` 配置机器人中立的接口地址、双地图、算法与服务参数。
+- `configs/fast_system.yaml` 保留感知模型和推理参数，当前由 L3 装配时覆盖其中的机器人接口设置。
+- `data/maps/object.db` 保存栅格、全局物体和变更事件；`data/maps/object_refs/` 保存版本化的物体引用特征与点云。
+- `data/maps/snapshot.db` 保存锚点、视角、新鲜度与快照索引；`data/maps/snapshots/` 保存 RGB-D 快照文件。
 
-# 查看锚点列表及新鲜度状态 (unvisited / fresh / stale)
-python -m falhv2 list-anchors
+两个 SQLite 库均使用 WAL。物体变化先写入 `object.db` 事件表，快照维护进程按游标回放事件，重启后能补标过期视角。恢复对象引用前会核对 SLAM 地图和相机标定；导航到锚点前会核对当前地图与规划来源。
 
-# 【主力检索】调用 Valen 在锚点快照地图中两阶段检索目标并解算 3D 坐标
-python -m falhv2 valen-search --query "蓝色马克杯"
-
-# 【独立向量检索】调用快系统 SigLIP2 接口检索实时 3D 实例
-python -m falhv2 vector-query --query "蓝色马克杯"
-
-# 读取机器人当前位姿 / 导航前往指定锚点（支持 --dry-run 安全预检）
-python -m falhv2 pose
-python -m falhv2 navigate --station 0 --yaw 0 --dry-run
-
-# 确定性闭环找物（先查已有快照 -> 缺锚点自动规划 -> 可选自动巡检补拍）
-python -m falhv2 active-find --query "蓝色马克杯"
-
-# 导出供后续接入大模型使用的 OpenAI Function Calling Tool Schemas
-python -m falhv2 tool-schemas
-python -m falhv2 tool-call get_world_status
-```
-
-### 3. 运行回归测试
+## 验证
 
 ```bash
-conda activate falhv2
 python -B -m unittest discover -s falhv2/tests
+python -B -m unittest discover -s tests
 ```
+
+兼容旧的统一库读取接口与部分旧命令，但新部署应使用上述两个独立数据库和新入口。

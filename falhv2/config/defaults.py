@@ -17,8 +17,8 @@ SAFE_REGIONS_SVG_PATH = OUTPUT_DIR / 'safe_regions.svg'
 ANCHOR_PLAN_PATH = OUTPUT_DIR / 'anchor_plan.json'
 CAMERA_EXPORT_PATH = OUTPUT_DIR / 'camera.d435i.json'
 
-EDITOR_PAGE = ROOT / 'assets' / 'map_editor.html'
-ANCHOR_VIEWER_TEMPLATE = ROOT / 'assets' / 'anchor_selector.html'
+EDITOR_PAGE = ROOT / 'map_maintainer' / 'visualization' / 'assets' / 'map_editor.html'
+ANCHOR_VIEWER_TEMPLATE = ROOT / 'map_maintainer' / 'visualization' / 'assets' / 'anchor_selector.html'
 
 # 观察实验默认值。相机 JSON 的 observation_quality 同名字段优先于这里。
 # 得分 = 距离权重 × 画面内未遮挡比例；入镜、像素面积是另外的硬门槛。

@@ -38,13 +38,15 @@ import logging
 from pathlib import Path
 import sys
 
+from falhv2.paths import config_path, runtime_root
+
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SLOW_CONFIG = REPO_ROOT / "configs" / "slow_system.yaml"
-DEFAULT_FAST_CONFIG = REPO_ROOT / "configs" / "fast_system.yaml"
+REPO_ROOT = runtime_root()
+DEFAULT_SLOW_CONFIG = config_path("slow_system.yaml")
+DEFAULT_FAST_CONFIG = config_path("fast_system.yaml")
 
 
 def _print_json(data) -> None:
@@ -62,10 +64,10 @@ def _legacy_task_cli(argv: list[str]) -> int:
     config = load_config(opts.config)
     task = opts.task
     if task == "anchors-plan":
-        from falhv2.anchor_planners.cli import main as run
+        from falhv2.capabilities.anchor_planning.cli import main as run
         return run(remaining, config)
     if task == "safe-regions":
-        from falhv2.anchor_planners.regions_extractor import main as run
+        from falhv2.capabilities.anchor_planning.regions_extractor import main as run
         return run(
             remaining,
             scene_path=config.MAP_PATH,
@@ -74,13 +76,13 @@ def _legacy_task_cli(argv: list[str]) -> int:
             svg_path=config.SAFE_REGIONS_SVG_PATH,
         )
     if task == "map-editor":
-        from falhv2.tools.map_editor import main as run
+        from falhv2.map_maintainer.visualization.map_editor import main as run
         return run(remaining, page_path=config.EDITOR_PAGE, map_path=config.MAP_PATH)
     if task == "camera-parameters":
-        from falhv2.tools.camera_parameters import main as run
+        from falhv2.map_maintainer.visualization.camera_parameters import main as run
         return run(remaining, output_path=config.CAMERA_EXPORT_PATH, camera_path=config.CAMERA_PATH)
     if task == "find-object":
-        from falhv2.object_search.cli import search
+        from falhv2.capabilities.visual_search.offline_search.cli import search
         return search(
             remaining,
             store=config.SNAPSHOT_STORE,
@@ -93,7 +95,7 @@ def _legacy_task_cli(argv: list[str]) -> int:
 
 def plan(scene, robot_config, camera_config, **options):
     """Preserved Python API entry point for direct offline scene planning."""
-    from falhv2.anchor_planners.planning import plan as plan_scene
+    from falhv2.capabilities.anchor_planning.planning import plan as plan_scene
     from falhv2.config import load_config
 
     if options.get("project_config") is None:
@@ -196,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.command
 
     if cmd == "fast-daemon":
-        from falhv2.fast_system.run_daemon import main as run_fast
+        from falhv2.map_maintainer.object.maintainer import main as run_fast
 
         fast_argv = ["--config", str(args.fast_config)]
         if args.world_db is not None:
@@ -216,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "valen-serve":
-        from falhv2.slow_system.valen_search.cuda_server import serve_valen_cuda
+        from falhv2.capabilities.visual_search.cuda_server import serve_valen_cuda
 
         return serve_valen_cuda(
             host=args.host,

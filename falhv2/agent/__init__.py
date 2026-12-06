@@ -1,5 +1,5 @@
-"""Embodied Search Agent Tool Layer & Deterministic Workflows."""
-from .tools import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit
-from .workflows import run_active_find
+"""Decision-engine contract; legacy capability exports remain for callers."""
+from .base import AgentDecisionEngine, UnconfiguredAgentError
+from falhv2.capabilities import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit, run_active_find
 
-__all__ = ["OPENAI_TOOL_SCHEMAS", "SearchAgentToolkit", "run_active_find"]
+__all__ = ["AgentDecisionEngine", "UnconfiguredAgentError", "OPENAI_TOOL_SCHEMAS", "SearchAgentToolkit", "run_active_find"]

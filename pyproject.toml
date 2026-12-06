@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "falhv2"
+version = "2.0.0"
+description = "Robot-independent dual-map object search system"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26,<2",
+  "scipy>=1.15,<2",
+  "opencv-python>=4.10,<5",
+  "Pillow>=12,<13",
+  "PyYAML>=6,<7",
+  "pyzmq>=27,<28",
+  "msgpack>=1.2,<2",
+  "requests>=2.3,<3",
+]
+
+[project.scripts]
+falhv2 = "falhv2.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["falhv2*"]
+
+[tool.setuptools.package-data]
+falhv2 = [
+  "map_maintainer/visualization/assets/*.html",
+  "map_maintainer/visualization/*.html",
+  "map_maintainer/visualization/assets/semantic_search/*.json",
+  "resources/configs/*.yaml",
+  "resources/configs/robots/*.yaml",
+  "resources/configs/profiles/*.json",
+]

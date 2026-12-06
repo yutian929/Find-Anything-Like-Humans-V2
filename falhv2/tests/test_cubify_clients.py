@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from falhv2.robot_adapters.base import CameraIntrinsics, RGBDFrame
-from falhv2.model_clients import build_cubify_anything
-from falhv2.model_clients.cubify_anything import (
+from falhv2.robot_adapter.offline.base import CameraIntrinsics, RGBDFrame
+from falhv2.capabilities.visual_search.model_clients import build_cubify_anything
+from falhv2.capabilities.visual_search.model_clients.cubify_anything import (
     gravity_rotation, make_result, threshold, validate_frame)
-from falhv2.model_clients.cubify_anything import (
+from falhv2.capabilities.visual_search.model_clients.cubify_anything import (
     decode_frame, decode_result, encode_frame, encode_result)
-from falhv2.robot_adapters.anchor_map import from_anchor_map_frame
+from falhv2.robot_adapter.offline.anchor_map import from_anchor_map_frame
 
 
 def sample_frame(width=16, height=12):
@@ -133,7 +133,7 @@ class CubifyConfigurationTests(unittest.TestCase):
         from unittest.mock import patch
         config=dict(mode="remote",url="http://127.0.0.1:18765",timeout=7,
                     score_threshold=.61,path="/missing/weights")
-        with patch("falhv2.model_clients.cubify_anything.CubifyAnythingLocal") as local:
+        with patch("falhv2.capabilities.visual_search.model_clients.cubify_anything.CubifyAnythingLocal") as local:
             client=build_cubify_anything(config)
             try:
                 self.assertEqual(client.server_url,config["url"])
@@ -148,7 +148,7 @@ class CubifyConfigurationTests(unittest.TestCase):
         config=dict(mode="local",path="/explicit/weights",max_side=512,
                     score_threshold=.42,url="http://host:8093")
         before=dict(config)
-        with patch("falhv2.model_clients.cubify_anything.CubifyAnythingLocal") as local:
+        with patch("falhv2.capabilities.visual_search.model_clients.cubify_anything.CubifyAnythingLocal") as local:
             build_cubify_anything(config)
             kwargs=local.call_args.kwargs
             self.assertEqual(kwargs["path"],config["path"])

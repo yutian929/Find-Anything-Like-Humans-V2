@@ -1,4 +1,4 @@
-"""Common zero-heavy-dependency contracts and unified SQLite WorldDatabase."""
+"""Shared data models and compatibility exports for the L3 storage API."""
 from .models import (
     OPTICAL_TO_FLU,
     CameraIntrinsics,
@@ -10,13 +10,16 @@ from .models import (
     build_planner_camera_config,
     pose_2d_to_matrix,
 )
-from .world_db import (
-    SCHEMA_VERSION,
-    VALID_INSTANCE_STATES,
-    VALID_VIEW_STATUSES,
-    WorldDatabase,
-    WorldFastWriter,
-)
+
+_STORAGE_EXPORTS = {"SCHEMA_VERSION", "VALID_INSTANCE_STATES", "VALID_VIEW_STATUSES",
+                    "WorldDatabase", "WorldFastWriter"}
+
+
+def __getattr__(name):
+    if name in _STORAGE_EXPORTS:
+        from importlib import import_module
+        return getattr(import_module("falhv2.contracts.world_db"), name)
+    raise AttributeError(name)
 
 __all__ = [
     "OPTICAL_TO_FLU",

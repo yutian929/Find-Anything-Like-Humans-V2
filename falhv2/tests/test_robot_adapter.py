@@ -9,7 +9,7 @@ import msgpack
 import numpy as np
 import zmq
 
-from falhv2.robot_adapters.anchor_map import (
+from falhv2.robot_adapter.offline.anchor_map import (
     AnchorMapRobot, decode_explore_map, decode_rgbd_pose_message)
 
 

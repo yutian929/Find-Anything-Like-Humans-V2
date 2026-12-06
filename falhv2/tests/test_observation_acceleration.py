@@ -7,8 +7,8 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from falhv2.anchor_planners import observation_model as model
-from falhv2.anchor_planners.anchor_candidates import Station, generate_candidates
+from falhv2.capabilities.anchor_planning import observation_model as model
+from falhv2.capabilities.anchor_planning.anchor_candidates import Station, generate_candidates
 from test_observation_model import box, camera_config as base_camera_config
 
 

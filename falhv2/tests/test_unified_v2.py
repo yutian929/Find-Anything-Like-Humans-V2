@@ -20,7 +20,7 @@ from falhv2.contracts import (
     WorldFastWriter,
     pose_2d_to_matrix,
 )
-from falhv2.fast_system.snapshot_maintainer import SnapshotMaintainer
+from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.main import main as cli_main
 
 
@@ -330,7 +330,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
 
         # Verify offline vector_query returns structured offline status instead of crashing
         vq_res = toolkit.dispatch_tool("vector_query", {"query": "水杯"})
-        self.assertEqual(vq_res["status"], "fast_system_offline")
+        self.assertEqual(vq_res["status"], "object_map_offline")
 
 
 if __name__ == "__main__":
