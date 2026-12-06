@@ -19,8 +19,8 @@
 在仓库根目录、具备 CuTR 依赖的 Python 环境中：
 
 ```python
-from falhv2.model_clients import build_cubify_anything
-from falhv2.robot_adapters.anchor_map import from_anchor_map_frame
+from falhv2.capabilities.visual_search.model_clients import build_cubify_anything
+from falhv2.robot_adapter.offline.anchor_map import from_anchor_map_frame
 
 client = build_cubify_anything(model_config)  # model_config 由调用方传入
 try:
@@ -42,7 +42,7 @@ Lenovo 已找到上述权重（396866874 字节）和源码；`depth` conda 环�
 
 只使用远程客户端或运行轻量接口测试：
 ```bash
-python -m pip install -r falhv2/model_clients/requirements.txt
+python -m pip install -r falhv2/capabilities/visual_search/model_clients/requirements.txt
 ```
 本地推理还需要匹配设备的 PyTorch / torchvision、timm 及所用 CuTR 源码的依赖。
 已有 Lenovo `depth` 环境可直接使用；不要为离线锚点规划强制安装 GPU 依赖。
@@ -84,7 +84,7 @@ HTTP 超时不会取消服务端已开始的 GPU 推理；本地调用是同步�
 ## 验证
 
 ```bash
-python -B -m unittest falhv2.tests.test_cubify_clients -v
+python -B -m unittest discover -s tests/legacy -p 'test_cubify_clients.py' -v
 ```
 
 测试覆盖 RGB/深度转换、位姿与重力、地图 AABB、损坏或错帧的协议消息和配置校验。

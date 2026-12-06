@@ -20,14 +20,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
-from falhv2.contracts import (
+from falhv2.robot_adapter.models import (
     CameraIntrinsics,
     RGBDFrame,
-    WorldDatabase,
-    WorldFastWriter,
     as_rigid_transform,
     base_xy_yaw_from_transform,
 )
+from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
 
 
 class SnapshotMaintainer:

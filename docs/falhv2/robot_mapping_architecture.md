@@ -1,7 +1,7 @@
 # 真实机器人建图与锚点选择的代码架构
 
 更新：2026-11-24。外部快系统负责持续建图并导出场景快照。
-FALHv2 使用 `python falhv2/main.py --task anchors-plan --scene /path/to/falhv2_scene.json` 读取快照并离线规划。
+FALHv2 使用 `python falhv2/capabilities/legacy_cli.py --task anchors-plan --scene /path/to/falhv2_scene.json` 读取快照并离线规划。
 
 以下保留 2026-10-28 的初始架构讨论及当日验收记录；其中的地图维护模块已移除。
 
@@ -130,7 +130,7 @@ position 为 AABB 中心。快照 metadata 记录导出策略和源版本，
 
 - 重构前后 Python unittest 均为 106 项通过。
 - 地图编辑器与锚点展示两组 Node 测试通过。
-- 在 falhv2 内直接执行 python -B main.py，全流程完成：10644 候选站位，
+- 在 falhv2 内直接执行 python -B capabilities/legacy_cli.py，全流程完成：10644 候选站位，
   28 个目标；基线 5 站 14 张，结果 4 站 10 张，28/28 覆盖。
 - 96x96 复核通过，完成一次同成本修复，保留原候选池字典序最优证明。
 - data 中 JSON 的 SHA-256 在运行前后保持一致。

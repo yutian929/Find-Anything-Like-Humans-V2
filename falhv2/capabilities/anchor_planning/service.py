@@ -9,7 +9,8 @@ from typing import Any
 
 from falhv2.capabilities.anchor_planning.anchor_export import export_plan, export_safe_regions
 from falhv2.capabilities.anchor_planning.planning import plan as run_planner
-from falhv2.contracts import GridData, WorldDatabase
+from falhv2.robot_adapter.models import GridData
+from falhv2.map_maintainer.storage.world_store import WorldDatabase
 from falhv2.robot_adapter.ros2 import sync_live_map_to_db
 
 
@@ -61,7 +62,7 @@ def plan_anchors_from_db(
     if not summary["has_grid"] and p_cfg.get("auto_sync_ros_map_if_missing", False):
         if db.split:
             from falhv2.robot_adapter.client import RobotAdapterClient
-            from falhv2.contracts import GridData
+            from falhv2.robot_adapter.models import GridData
             db.upsert_grid(GridData(**RobotAdapterClient().get_occupancy_grid()))
         else:
             sync_live_map_to_db(db.path, ros_cfg=ros_cfg, timeout_s=5.0)

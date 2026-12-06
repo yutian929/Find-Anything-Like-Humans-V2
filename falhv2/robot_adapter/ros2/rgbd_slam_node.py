@@ -33,13 +33,13 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from falhv2.contracts import (
+from falhv2.robot_adapter.models import (
     CameraIntrinsics,
     CameraMount,
     GridData,
-    WorldDatabase,
     build_planner_camera_config,
 )
+from falhv2.map_maintainer.storage.world_store import WorldDatabase
 
 
 @dataclass(frozen=True)

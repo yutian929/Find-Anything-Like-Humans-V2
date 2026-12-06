@@ -124,15 +124,15 @@
 conda activate test
 python -B falhv2/anchor_experiments/run.py --method object
 python -B falhv2/anchor_experiments/run.py --method position --strategy uniform \
-  --output falhv2/outputs/anchor_experiment/uniform_plan.json
+  --output outputs/anchor_experiment/uniform_plan.json
 python -B falhv2/anchor_experiments/run.py --method position --strategy random --seed 6 \
-  --output falhv2/outputs/anchor_experiment/random_plan.json
+  --output outputs/anchor_experiment/random_plan.json
 ```
 
 默认读取实验用户地图快照、`config/robot.example.json` 和 `config/camera.d435i.json`；可以用 `--scene`、`--robot`、`--camera` 替换。输出 JSON 与同名 SVG 均在 Git 忽略的 outputs；加 `--save-supports` 可另存完整 A2 稀疏覆盖关系。可用 `--no-refine` 对照不补点的方法，`--max-stations` 设置候选计算限制；限制触发时会如实保留覆盖缺口。
 
 ```bash
-python -B -m unittest discover -s falhv2/tests -p 'test_anchor*.py' -v
+python -B -m unittest discover -s tests/legacy -p 'test_anchor*.py' -v
 python -B falhv2/anchor_experiments/benchmark.py
 python -B falhv2/anchor_experiments/summarize.py
 ```

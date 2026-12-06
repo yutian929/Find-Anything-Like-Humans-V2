@@ -3,8 +3,8 @@
 候选观察默认按目标物体使用 **4 个进程**并行，每个任务仍读取全部物体作为遮挡体。也可选择线程或立即回退串行：
 
 ```bash
-python -B falhv2/main.py --task anchors-plan --observation-executor threads --observation-workers 4
-python -B falhv2/main.py --task anchors-plan --observation-workers 1
+python -B falhv2/capabilities/legacy_cli.py --task anchors-plan --observation-executor threads --observation-workers 4
+python -B falhv2/capabilities/legacy_cli.py --task anchors-plan --observation-workers 1
 ```
 
 任务结果按原物体顺序合并，MILP 和最终复核保持原流程。三轮完整运行中位数 **23.19 s → 13.86 s（减少 40.2%）**，候选生成 **13.97 s → 4.71 s**；完整 supports、评分、热图、诊断和最终方案一致。4 线程单次为 15.72 s，因此默认选择 4 进程。实验对照与参数说明见[逐物体并行记录](../docs/falhv2/parallel_observation_20261026.md)。
@@ -19,7 +19,7 @@ python -m pip install -r falhv2/requirements.txt
 依赖统一在 `requirements.txt` 中维护，包含 Open3D。默认射线后端仍为 NumPy Float64；Open3D 为显式实验选项，最终原密度及高密度复核始终使用 NumPy Float64：
 
 ```bash
-python -B falhv2/main.py --task anchors-plan --ray-backend open3d --output falhv2/outputs/open3d/anchor_plan.json
+python -B falhv2/capabilities/legacy_cli.py --task anchors-plan --ray-backend open3d --output outputs/open3d/anchor_plan.json
 ```
 
 Open3D 使用 Float32；当时的样例地图有少量候选评分差异，且包含启动成本的实测未优于 NumPy，因此不自动切换后端。`configuration.candidate_ray_backend` 和 `verification_ray_backend` 记录实际实现。分阶段过程、精度边界、批次/线程与混合求交实验见[现成库优化记录](../docs/falhv2/library_acceleration_20261026.md)。
@@ -94,7 +94,7 @@ cd /home/hri/yutian/Find-Anything-Like-Humans-V2
 顶层路径参数如 MAP_PATH、OUTPUT_DIR 的相对路径以所选配置文件目录为基准。
 
 ```bash
-python falhv2/main.py --task anchors-plan --config /path/to/experiment.py
+python falhv2/capabilities/legacy_cli.py --task anchors-plan --config /path/to/experiment.py
 ```
 
 `main(argv)` 解析命令行、按选定路径读取三份 JSON，再调用 `plan(...)`，最后导出结果。
@@ -134,7 +134,7 @@ main.py 通过 [config/defaults.py](config/defaults.py) 统一管理默认路径
 启动本地服务：
 
 ```bash
-python falhv2/main.py --task map-editor
+python falhv2/capabilities/legacy_cli.py --task map-editor
 ```
 
 浏览器打开 `http://127.0.0.1:8765`，可通过 `--port` 指定其他端口。
@@ -143,7 +143,7 @@ python falhv2/main.py --task map-editor
 2. 拖动画障碍或未知区域，用擦除工具恢复空闲格。
 3. 设置中心高度 z、X/Y 尺寸和竖直高度，选择“放置物体”并点击地图。XY 点击位置是 Box 中心。
 4. 选择已有物体后可修改中心高度和三轴尺寸，也可撤销、删除。旧点物体选中后点击“应用尺寸到所选物体”补全 AABB。
-5. 保存地图为 JSON，可将导出的 `map.json` 放入 `falhv2/data/` 作为默认地图；打开已有地图时也从该目录选择。
+5. 保存地图为 JSON，可将导出的 `map.json` 放入 `falhv2/resources/demo_scene/` 作为默认地图；打开已有地图时也从该目录选择。
 
 大地图可使用 **1–64 格宽的方形笔刷**连续涂抹，界面同时显示对应的米制宽度。也可选择**矩形填充**，从一个角拖到另一个角，预览后松开鼠标完成整块填充。两种方式都适用于障碍、未知区域和擦除，每次拖动均可一次撤销。例如 0.05 米/格时，10 格笔刷宽度为 0.5 米。
 
@@ -175,7 +175,7 @@ python falhv2/main.py --task map-editor
 运行示例：
 
 ```bash
-python -B falhv2/main.py --task safe-regions
+python -B falhv2/capabilities/legacy_cli.py --task safe-regions
 ```
 
 默认读取 `data/map.json` 和 `data/robot.json`，缺失时报错。需要使用其他地图时通过 `--scene` 显式指定。`outputs/` 和备份目录 `outputs_/` 不纳入版本控制；删除 outputs 不影响正式输入。
@@ -183,11 +183,11 @@ python -B falhv2/main.py --task safe-regions
 也可显式指定输入和输出：
 
 ```bash
-python -B falhv2/main.py --task safe-regions \
-  --scene falhv2/data/map.json \
-  --robot falhv2/data/robot.json \
-  --output falhv2/outputs/safe_regions.json \
-  --svg falhv2/outputs/safe_regions.svg
+python -B falhv2/capabilities/legacy_cli.py --task safe-regions \
+  --scene falhv2/resources/demo_scene/map.json \
+  --robot falhv2/resources/demo_scene/robot.json \
+  --output outputs/safe_regions.json \
+  --svg outputs/safe_regions.svg
 ```
 
 **输入：** 栅格地图，以及机器人的足迹长、宽和安全距离。A1 无需起点、终点、物体分布或相机参数；读取编辑器导出的场景时，只使用其中的 `grid`。
@@ -217,10 +217,10 @@ A1 不再生成全覆盖扫描路线，区域中的每个安全格中心直接�
 使用 conda `test` 环境中的 RealSense Python SDK `pyrealsense2` 直接读取标定。当前已安装 `2.59.1.11053`；新环境可运行 `python -m pip install pyrealsense2`。在仓库根目录执行：
 
 ```bash
-python -B falhv2/main.py --task camera-parameters
+python -B falhv2/capabilities/legacy_cli.py --task camera-parameters
 ```
 
-默认读取 RGB **1280×720、BGR8、30 FPS** 对应的内参，保存到本地 `falhv2/outputs/camera.d435i.json`。脚本查询设备标定，不启动视频采集；后续实际图像应使用相同的分辨率及几何处理。
+默认读取 RGB **1280×720、BGR8、30 FPS** 对应的内参，保存到本地 `outputs/camera.d435i.json`。脚本查询设备标定，不启动视频采集；后续实际图像应使用相同的分辨率及几何处理。
 
 [`data/camera.d435i.json`](data/camera.d435i.json) 使用与读取结果完全相同的精简结构，作为后续 A2 的默认输入。当前已复制一份真机内参，并已填写安装位置 `[0.23, 0, 0.5]` m、零安装角及 0.2–3 m 观察距离；实际采集效果待验证。新用户读取的文件仍用 `null` 标记人工项。交给其他用户时，按以下步骤准备自己的配置：
 
@@ -242,10 +242,10 @@ python -B falhv2/main.py --task camera-parameters
 支持通过 `--width`、`--height`、`--fps`、`--format` 指定实际拍摄模式，`--serial` 选择设备；列出支持的 RGB 模式：
 
 ```bash
-python -B falhv2/main.py --task camera-parameters --list-modes
+python -B falhv2/capabilities/legacy_cli.py --task camera-parameters --list-modes
 ```
 
-在 `falhv2` 目录内运行时省略命令中的 `falhv2/` 即可。深度流可通过 `--stream depth --width 640 --height 480 --output falhv2/outputs/camera.depth.json` 另存；后续 RGB 观察模型使用 RGB 配置。
+在 `falhv2` 目录内运行时省略命令中的 `falhv2/` 即可。深度流可通过 `--stream depth --width 640 --height 480 --output outputs/camera.depth.json` 另存；后续 RGB 观察模型使用 RGB 配置。
 
 裁切、缩放或去畸变后，应使用对应的新内参。畸变模型与系数保持 SDK 返回值。标定含义参考 [RealSense SDK API](https://github.com/realsenseai/librealsense/blob/master/examples/sensor-control/api_how_to.h)及[投影说明](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0)。
 
@@ -254,7 +254,7 @@ python -B falhv2/main.py --task camera-parameters --list-modes
 在仓库根目录运行统一入口：
 
 ```bash
-python -B falhv2/main.py --task anchors-plan
+python -B falhv2/capabilities/legacy_cli.py --task anchors-plan
 ```
 
 默认输入与 A1 一致：读取 `data/map.json`、`data/robot.json`，相机读取 `data/camera.d435i.json`。脚本内部调用 A1 重新计算安全区域并直接生成站位，不读取已有规划输出，因此可独立运行。无需机器人起始位姿、起终点或指定锚点数量。
@@ -262,14 +262,14 @@ python -B falhv2/main.py --task anchors-plan
 也可显式指定编辑器保存的地图和配置：
 
 ```bash
-python -B falhv2/main.py \
-  --scene falhv2/data/map.json \
-  --robot falhv2/data/robot.json \
-  --camera falhv2/data/camera.d435i.json \
-  --output falhv2/outputs/anchor_plan.json
+python -B falhv2/capabilities/legacy_cli.py \
+  --scene falhv2/resources/demo_scene/map.json \
+  --robot falhv2/resources/demo_scene/robot.json \
+  --camera falhv2/resources/demo_scene/camera.d435i.json \
+  --output outputs/anchor_plan.json
 ```
 
-在 `falhv2` 目录内可以直接运行 `python -B main.py`，在仓库根目录也支持 `python -B -m falhv2.main`。`--yaw-step-deg` 设置底盘拍摄方向间隔，默认 30°，即每站检查 12 个方向。相机安装高度和俯仰固定，底盘可原地转向。
+在 `falhv2` 目录内可以直接运行 `python -B capabilities/legacy_cli.py`，在仓库根目录也支持 `python -B -m falhv2.capabilities.legacy_cli`。`--yaw-step-deg` 设置底盘拍摄方向间隔，默认 30°，即每站检查 12 个方向。相机安装高度和俯仰固定，底盘可原地转向。
 
 ### 处理流程
 
@@ -358,12 +358,12 @@ python -B falhv2/main.py \
 在 `test` 环境、仓库根目录运行：
 
 ```bash
-python -B -m unittest discover -s falhv2/tests -v
-node falhv2/tests/test_editor_ui.cjs
-node falhv2/tests/test_anchor_viewer.cjs
+python -B -m unittest discover -s tests/legacy -v
+node tests/legacy/test_editor_ui.cjs
+node tests/legacy/test_anchor_viewer.cjs
 ```
 
-Python 测试另覆盖两阶段字典序目标、独立动作子集穷举、限时/异常兜底、几何复核、高密度缺口修复及最优性证明的适用范围。原加权贪心测试显式验证旧基线。Python 测试覆盖安全区域、相机几何、俯仰与径向范围解析核对、预筛与独立投影对照、内外边界得分、0.5 合格门槛、加权动态贪心、几何裁切入镜比例、热力图与最终动作得分一致性、覆盖缺口及 CLI 导出。Node.js 测试覆盖编辑器、单物体热图、叠加扣票、轮次回放和最佳朝向展示。新求解器重点测试可运行 `python -B -m unittest discover -s falhv2/tests -p 'test_anchor_optimizer.py' -v`。
+Python 测试另覆盖两阶段字典序目标、独立动作子集穷举、限时/异常兜底、几何复核、高密度缺口修复及最优性证明的适用范围。原加权贪心测试显式验证旧基线。Python 测试覆盖安全区域、相机几何、俯仰与径向范围解析核对、预筛与独立投影对照、内外边界得分、0.5 合格门槛、加权动态贪心、几何裁切入镜比例、热力图与最终动作得分一致性、覆盖缺口及 CLI 导出。Node.js 测试覆盖编辑器、单物体热图、叠加扣票、轮次回放和最佳朝向展示。新求解器重点测试可运行 `python -B -m unittest discover -s tests/legacy -p 'test_anchor_optimizer.py' -v`。
 
 统一入口测试另覆盖默认离线规划和显式任务调度、A1 只计算一次、配置路径与输入文件保持、从其他工作目录运行脚本、包入口，以及自定义输出文件名不会被安全区域文件覆盖。
 
@@ -371,6 +371,6 @@ Python 测试另覆盖两阶段字典序目标、独立动作子集穷举、限�
 
 后续子任务沿用 `test` 环境。实现新模块时，在本 README 补充其运行命令、输入输出与依赖要求，并同步更新任务状态。详细研究设计和验收记录维护在上方链接的研究文档中。
 
-模型客户端接口测试需额外安装 `falhv2/model_clients/requirements.txt`，无需 torch 或权重。
+模型客户端接口测试需额外安装 `falhv2/capabilities/visual_search/model_clients/requirements.txt`，无需 torch 或权重。
 
 机器人适配器测试需安装 `pyzmq`、`msgpack`、`requests`，测试使用本地模拟发布器和 HTTP 服务，无需连接真实机器人。

@@ -1,9 +1,10 @@
 """项目路径与实验默认参数。物理标定、地图和机器人参数仍读取 data/ JSON。"""
 from pathlib import Path
+from falhv2.paths import runtime_root
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / 'data'
-OUTPUT_DIR = ROOT / 'outputs'
+ROOT = Path(__file__).resolve().parents[3]
+DATA_DIR = ROOT / 'resources' / 'demo_scene'
+OUTPUT_DIR = runtime_root() / 'outputs'
 
 # 持久输入：三个文件集中放在 data/。
 MAP_PATH = DATA_DIR / 'map.json'

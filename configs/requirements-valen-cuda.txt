@@ -1,7 +1,7 @@
 # Valen native-CUDA stack verified on RealMan Orin on 2026-12-01.
-# Install falhv2/requirements.txt first.
+# Install configs/requirements-legacy-planning.txt first for offline experiments.
 # NVIDIA aarch64 torch/torchvision wheels are platform-specific and are listed
-# in VALEN_CUDA_ENV.md instead of this pip requirements file.
+# in docs/falhv2/VALEN_CUDA_ENV.md instead of this pip requirements file.
 transformers==5.5.0
 accelerate==1.10.0
 huggingface-hub==1.33.0

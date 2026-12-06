@@ -85,18 +85,18 @@ python -B -u falhv2/anchor_selector.py --save-supports
 **75 项 Python 测试、两组 Node.js 交互测试全部通过。** 测试包括贪心反例严格改善、锚点优先于照片、第二阶段重新选站、25 个固定种子小实例的独立动作子集穷举、等价化简、空/缺口目标、限时和异常兜底、原模型几何复核、高密度重选、预算耗尽、三次重试上限，以及原池最优性不能被删边子问题证明替代。前端测试覆盖静态热图、新旧方案切换、基线回放、证明状态和高密度复核提示。
 
 ```bash
-python -B -m unittest discover -s falhv2/tests -v
-node falhv2/tests/test_editor_ui.cjs
-node falhv2/tests/test_anchor_viewer.cjs
+python -B -m unittest discover -s tests/legacy -v
+node tests/legacy/test_editor_ui.cjs
+node tests/legacy/test_anchor_viewer.cjs
 ```
 
-本地运行产物在 Git 忽略的 `falhv2/outputs/`，可按上述命令重新生成：
+本地运行产物在 Git 忽略的 `outputs/`，可按上述命令重新生成：
 
-- [交互查看页面](../../falhv2/outputs/anchor_plan.html)
-- [主计划与完整求解状态](../../falhv2/outputs/anchor_plan.json)
-- [SVG 总览](../../falhv2/outputs/anchor_plan.svg)
-- [未改写的完整候选支持与热图](../../falhv2/outputs/anchor_plan.supports.json)
-- [独立复核、初次失败诊断、输入及几何源码哈希](../../falhv2/outputs/lexicographic_validation_20261024.json)
+- [交互查看页面](../../outputs/anchor_plan.html)
+- [主计划与完整求解状态](../../outputs/anchor_plan.json)
+- [SVG 总览](../../outputs/anchor_plan.svg)
+- [未改写的完整候选支持与热图](../../outputs/anchor_plan.supports.json)
+- [独立复核、初次失败诊断、输入及几何源码哈希](../../outputs/lexicographic_validation_20261024.json)
 
 本次输入 SHA-256：
 

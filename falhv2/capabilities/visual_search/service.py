@@ -12,7 +12,7 @@ import uuid
 import cv2
 import numpy as np
 
-from falhv2.contracts import WorldDatabase
+from falhv2.map_maintainer.storage.world_store import WorldDatabase
 
 
 def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: dict[str, Any]) -> list[float] | None:

@@ -32,4 +32,7 @@ falhv2 = [
   "resources/configs/*.yaml",
   "resources/configs/robots/*.yaml",
   "resources/configs/profiles/*.json",
+  "resources/demo_scene/*.json",
+  "resources/demo_scene/snapshots/*.json",
+  "resources/demo_scene/snapshots/anchors/*/*/*/*",
 ]

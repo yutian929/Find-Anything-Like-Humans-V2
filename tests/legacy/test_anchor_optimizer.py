@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from falhv2.capabilities.anchor_planning import anchor_optimizer as solver
 from falhv2.capabilities.anchor_planning import anchor_selector as selector
 from falhv2.capabilities.anchor_planning import anchor_verification as verification
-from falhv2 import main as entrypoint
+import falhv2.capabilities.legacy_cli as entrypoint
 def instance(supports, scores=None, targets=None):
     stations = [selector.Station(i, 1, (0, j), (j, 0)) for j, i in enumerate(sorted(supports))]
     n = max((y for ds in supports.values() for y in ds), default=0) + 1

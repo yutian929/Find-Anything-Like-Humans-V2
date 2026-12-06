@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     if command in ("valen-search", "vector-query") and remainder and not remainder[0].startswith("-"):
         remainder = ["--query", remainder[0], *remainder[1:]]
 
-    from falhv2.main import main as legacy_main
+    from falhv2.capabilities.legacy_cli import main as legacy_main
     return legacy_main(["--config", str(DEFAULT_CONFIG), command, *remainder])
 
 

@@ -1,4 +1,4 @@
-"""Zero-heavy-dependency data contracts shared across ROS2 bridge, fast system, slow system, and Agent."""
+"""Robot-neutral frame, grid, pose and calibration data contracts."""
 from __future__ import annotations
 
 from dataclasses import dataclass

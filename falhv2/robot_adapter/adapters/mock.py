@@ -24,7 +24,7 @@ class MockRobotAdapter(RobotAdapterBase):
         return str(self.config.get("stream_endpoint", DEFAULT_STREAM_ENDPOINT))
 
     def start(self) -> None:
-        from falhv2.contracts.models import GridData
+        from falhv2.robot_adapter.models import GridData
         self.config.setdefault("grid", asdict(GridData.from_ros_occupancy_grid(
             data=[0] * 100, width=10, height=10, resolution=0.1,
             origin_x=0, origin_y=0, map_id="mock")))
@@ -73,7 +73,7 @@ class MockRobotAdapter(RobotAdapterBase):
         import msgpack
         import numpy as np
         import zmq
-        from falhv2.contracts.models import CameraMount, pose_2d_to_matrix
+        from falhv2.robot_adapter.models import CameraMount, pose_2d_to_matrix
 
         try:
             with zmq.Context() as context, context.socket(zmq.PUB) as publisher:

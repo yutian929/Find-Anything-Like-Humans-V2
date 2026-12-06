@@ -10,9 +10,9 @@ import unittest
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2] / "falhv2"
 sys.path.insert(0, str(ROOT.parent))
-from falhv2.main import plan
+from falhv2.capabilities.legacy_cli import plan
 from falhv2.capabilities.anchor_planning.observation_model import PointCamera
 from falhv2.capabilities.anchor_planning.anchor_candidates import stations_from_regions
 from test_anchor_common import config
@@ -92,7 +92,7 @@ class AnchorSelectorTests(unittest.TestCase):
             for name, data in [('scene', scene), ('robot', self.robot()), ('camera', config())]:
                 (folder/f'{name}.json').write_text(json.dumps(data))
             output = folder/'anchor_plan.json'
-            run = subprocess.run([sys.executable, '-B', str(ROOT/'main.py'), '--task', 'anchors-plan',
+            run = subprocess.run([sys.executable, '-B', str(ROOT/'capabilities/legacy_cli.py'), '--task', 'anchors-plan',
                 '--scene', str(folder/'scene.json'), '--robot', str(folder/'robot.json'),
                 '--camera', str(folder/'camera.json'), '--output', str(output)],
                 capture_output=True, text=True)

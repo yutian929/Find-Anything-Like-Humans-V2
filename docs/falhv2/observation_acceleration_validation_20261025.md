@@ -1,6 +1,6 @@
 # 观察计算与复核重选加速验收
 
-日期：2026-10-25。基线为提交 `26ffa72`，比较对象为本次工作区实现。统一入口仍为 `python -B falhv2/main.py`。本轮提升首次完整规划速度，没有减少候选站位、方向、采样密度或观察门槛，也没有依赖历史候选缓存。
+日期：2026-10-25。基线为提交 `26ffa72`，比较对象为本次工作区实现。统一入口仍为 `python -B falhv2/capabilities/legacy_cli.py`。本轮提升首次完整规划速度，没有减少候选站位、方向、采样密度或观察门槛，也没有依赖历史候选缓存。
 
 ## 1. 实测结果
 
@@ -72,15 +72,15 @@
 
 ```bash
 conda activate test
-python -B -m unittest discover -s falhv2/tests -v
-node falhv2/tests/test_editor_ui.cjs
-node falhv2/tests/test_anchor_viewer.cjs
-/usr/bin/time -v python -B falhv2/main.py
+python -B -m unittest discover -s tests/legacy -v
+node tests/legacy/test_editor_ui.cjs
+node tests/legacy/test_anchor_viewer.cjs
+/usr/bin/time -v python -B falhv2/capabilities/legacy_cli.py
 ```
 
 本次每次运行使用 `--output` 写入不同临时目录，以隔离输出并保留对照。原始日志、完整结果、基线源码快照和比较脚本位于 `/tmp/falhv2-speed-20261025/`。三次测量全部重新计算观察候选，没有读取之前运行的 supports。
 
-默认 `falhv2/outputs/` 已更新为第三次新版本运行的结果。汇总证据保存在 [acceleration_validation_20261025.json](../../falhv2/outputs/acceleration_validation_20261025.json)。该生成文件按仓库约定被 Git 忽略，关键测量与结论已记录在本文。
+默认 `outputs/` 已更新为第三次新版本运行的结果。汇总证据保存在 [acceleration_validation_20261025.json](../../outputs/acceleration_validation_20261025.json)。该生成文件按仓库约定被 Git 忽略，关键测量与结论已记录在本文。
 
 本次输入 SHA-256 与前次验收一致：
 

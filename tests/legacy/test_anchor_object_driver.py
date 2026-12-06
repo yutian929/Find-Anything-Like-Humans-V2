@@ -65,7 +65,7 @@ class ObjectDriverTests(unittest.TestCase):
         self.assertIn("edge", result.supports[19][0])
 
     def test_shared_camera_with_rotated_translated_mount_matches_dense(self):
-        config = json.loads((Path(__file__).resolve().parents[1] / "data/camera.d435i.json").read_text())
+        config = json.loads((Path(__file__).resolve().parents[2] / "falhv2/resources/demo_scene/camera.d435i.json").read_text())
         config["mount"] = {"position_in_base_m": [0.6, -0.35, 1.1], "roll_deg": 12.0, "pitch_deg": 22.0, "yaw_deg": -31.0}
         config["observation_quality"] = {"min_distance_m": 0.2, "max_distance_m": 3.0}
         camera = PointCamera(config)

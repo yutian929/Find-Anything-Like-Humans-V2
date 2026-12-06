@@ -30,17 +30,16 @@ import numpy as np
 import torch
 import yaml
 
-from falhv2.contracts import (
+from falhv2.robot_adapter.models import (
     CameraIntrinsics,
     CameraMount,
-    WorldDatabase,
-    WorldFastWriter,
     build_planner_camera_config,
 )
+from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
 from falhv2.robot_adapter.ros2 import Ros2BridgeProcess
 from falhv2.map_maintainer.object.store import encode_tracker, restore_tracker
 
-from falhv2.map_maintainer.object.models import (
+from falhv2.map_maintainer.object.perception import (
     CubifyDetector,
     DinoV3Encoder,
     NvbloxProcess,
@@ -51,8 +50,8 @@ from falhv2.map_maintainer.object.models import (
     TextRegionEncoder,
     YoloPersonSegmenter,
 )
-from falhv2.map_maintainer.object.models.comparison_filter import ComparisonDepthFilter
-from falhv2.map_maintainer.object.models.sam2_box_prompts import Sam2BoxPrompter
+from falhv2.map_maintainer.object.perception.comparison_filter import ComparisonDepthFilter
+from falhv2.map_maintainer.object.perception.sam2_box_prompts import Sam2BoxPrompter
 from falhv2.map_maintainer.object.refinement import BoxPositionRefiner, RegionReconciler, SpatialMaskRefiner
 from falhv2.map_maintainer.object.runtime_support import FrameGeometry, FrameReceiver, frame_to_cubify_sample
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
@@ -63,7 +62,7 @@ from falhv2.map_maintainer.visualization import RerunVisualizer
 from falhv2.map_maintainer.visualization.semantic_search import SemanticSearchViewer
 
 
-DEFAULT_CONFIG = config_path("fast_system.yaml")
+DEFAULT_CONFIG = config_path("perception.yaml")
 
 
 def parse_args(argv=None):
@@ -230,7 +229,7 @@ def run_daemon(cfg: dict) -> int:
             try:
                 _ = siglip2.tokenizer
             except Exception as exc:
-                print(f"[fast_system] tokenizer warmup warning: {exc}", flush=True)
+                print(f"[object_map] tokenizer warmup warning: {exc}", flush=True)
 
         instance_manager = InstanceManager(cfg.get("instance_tracking", {}))
         if world_db.split and not bool(world_cfg.get("reset_instances_on_start", False)):
@@ -291,7 +290,7 @@ def run_daemon(cfg: dict) -> int:
         processed = 0
         camera_calibrated = False
         terminal_cfg = cfg["runtime"].get("terminal_output", {})
-        print(f"[fast_system] ready; world_db={world_db.path} session={world_writer.session_id[:8]}", flush=True)
+        print(f"[object_map] ready; world_db={world_db.path} session={world_writer.session_id[:8]}", flush=True)
 
         while True:
             bridge.check()
@@ -608,7 +607,7 @@ def run_daemon(cfg: dict) -> int:
 
             if processed % int(cfg["runtime"].get("print_every", 10)) == 0 and bool(terminal_cfg.get("frame", True)):
                 print(
-                    f"[fast_system #{processed}] boxes={len(boxes)} kept={len(keep_indices)} "
+                    f"[object_map #{processed}] boxes={len(boxes)} kept={len(keep_indices)} "
                     f"candidates={len(instance_manager.candidates)} globals={len(instance_manager.globals)} "
                     f"depth={depth_ms:.1f}ms cubify={cubify_ms:.1f}ms total={total_ms:.1f}ms",
                     flush=True,
@@ -619,7 +618,7 @@ def run_daemon(cfg: dict) -> int:
                 break
         return 0
     except KeyboardInterrupt:
-        print("[fast_system] stopped", flush=True)
+        print("[object_map] stopped", flush=True)
         return 0
     finally:
         if vector_server is not None:

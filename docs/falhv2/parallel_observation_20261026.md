@@ -51,11 +51,11 @@
 ```bash
 conda activate test
 # 默认 config.py：4 进程。
-python -B falhv2/main.py
+python -B falhv2/capabilities/legacy_cli.py
 # 显式选择 4 线程。
-python -B falhv2/main.py --observation-executor threads --observation-workers 4
+python -B falhv2/capabilities/legacy_cli.py --observation-executor threads --observation-workers 4
 # 立即回退到原串行计算；不创建任何池。
-python -B falhv2/main.py --observation-workers 1
+python -B falhv2/capabilities/legacy_cli.py --observation-workers 1
 ```
 
 配置项是 `OBSERVATION_WORKERS=4`、`OBSERVATION_EXECUTOR='processes'`，CLI 优先。
@@ -86,7 +86,7 @@ python -B falhv2/main.py --observation-workers 1
 
 验收范围：全部 supports、scores、热图、最佳物体诊断、基线与最终 anchors、覆盖和最优性字段，
 以及排除耗时/并行元数据的统计字段完全一致。最终仍为 **4 站10张、28/28 覆盖**，高密度复核通过。
-106 项 Python 测试和 2 套 Node 测试通过；第三轮默认并行输出已更新到 falhv2/outputs。
+106 项 Python 测试和 2 套 Node 测试通过；第三轮默认并行输出已更新到 outputs。
 另对双物体小场景运行 Open3D 的串行/2 进程正式 CLI：实际启动 spawn 工作进程，
 完整 supports、评分、诊断和最终方案一致，Float64 高密度复核通过。
 

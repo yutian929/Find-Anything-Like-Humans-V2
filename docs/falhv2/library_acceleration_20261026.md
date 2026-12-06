@@ -91,9 +91,9 @@ threads=0 为 Open3D 自动线程，1 为显式单线程。
 ```bash
 conda activate test
 # 正常完整运行：默认 NumPy，128 批次。
-python -B falhv2/main.py
+python -B falhv2/capabilities/legacy_cli.py
 # 显式实验原生 Float32 候选；最终几何复核和高密度复核仍为 NumPy Float64。
-python -B falhv2/main.py --ray-backend open3d --output falhv2/outputs/open3d/anchor_plan.json
+python -B falhv2/capabilities/legacy_cli.py --ray-backend open3d --output outputs/open3d/anchor_plan.json
 ```
 
 `main.plan(..., ray_backend='open3d')` 也可选择实验后端。
@@ -123,8 +123,8 @@ python -B falhv2/main.py --ray-backend open3d --output falhv2/outputs/open3d/anc
 - 100 项 Python 测试及 2 套 Node 编辑器/查看器测试通过。
 - 新增数组跨批次/空输入、双精度阈值、原生求交及独立验证调度用例。
 - 实验阶段验证过 NumPy、Open3D、混合三种基准模式；随后按目录整理要求删除独立 benchmarks 目录，保留测量结果与临时实验日志。
-- 将第三轮最终默认版的六个产物更新到 falhv2/outputs；输入文件未修改。
+- 将第三轮最终默认版的六个产物更新到 outputs；输入文件未修改。
 
 逐次时间、输入 SHA256、环境版本、浮点差异与对照结果见
 [机器可读验收记录](library_acceleration_20261026.json)。临时日志与冻结源码位于
-`/tmp/falhv2-libraries-20261026/`；JSON 验收记录同时复制到 `falhv2/outputs/`。
+`/tmp/falhv2-libraries-20261026/`；JSON 验收记录同时复制到 `outputs/`。

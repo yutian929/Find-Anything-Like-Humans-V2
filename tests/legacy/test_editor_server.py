@@ -11,7 +11,7 @@ from falhv2.map_maintainer.visualization.map_editor import EditorHandler
 class EditorServerTests(unittest.TestCase):
     def request(self, path):
         handler = object.__new__(EditorHandler)
-        handler.server = SimpleNamespace(page_path=Path(__file__).resolve().parents[1]/"map_maintainer/visualization/assets/map_editor.html")
+        handler.server = SimpleNamespace(page_path=Path(__file__).resolve().parents[2]/"falhv2/map_maintainer/visualization/assets/map_editor.html")
         handler.path = path
         handler.wfile = io.BytesIO()
         response = {"headers": {}}

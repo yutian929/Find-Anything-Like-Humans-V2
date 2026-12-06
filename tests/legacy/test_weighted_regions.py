@@ -12,7 +12,7 @@ from falhv2.capabilities.anchor_planning.anchor_candidates import CandidateResul
 from falhv2.capabilities.anchor_planning.observation_model import PointCamera
 from falhv2.capabilities.anchor_planning.anchor_selector import select_anchors_greedy as select_anchors
 from falhv2.capabilities.anchor_planning.anchor_export import viewer_data
-from falhv2.main import plan
+from falhv2.capabilities.legacy_cli import plan
 from falhv2.capabilities.anchor_planning.observation_model import BoxObserver, ObservationSettings
 from falhv2.capabilities.anchor_planning.observation_region import camera_poses, radial_envelope, radial_weight
 from test_anchor_common import config

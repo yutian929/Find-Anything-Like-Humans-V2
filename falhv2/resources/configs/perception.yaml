@@ -1,5 +1,5 @@
 input:
-  rgbd_endpoint: ipc://@l2_rgbd_live
+  rgbd_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
   rgbd_topic: rgbd.pose
   grid_topic: slam.grid
   mask_endpoint: ipc:///tmp/nvblox_dynamic_mask.ipc
@@ -8,30 +8,13 @@ input:
   mask_cache_size: 128
   mask_wait_ms: 0
 ros_bridge:
-  launch: true
-  setup_scripts:
-  - /opt/ros/humble/setup.bash
-  - /rm_app/sensors/install/setup.bash
-  - /rm_app/rm_slam_nav/install/setup.bash
-  domain_id: 0
-  localhost_only: true
-  rmw_implementation: rmw_fastrtps_cpp
-  fastdds_profile: /rm_app/sensors/config/dds/fastdds-camera-localhost.xml
-  camera_namespace: /head_cam
-  map_topic: /map
-  odom_topic: /odom
-  target_frame: map
-  base_frame: base_footprint
-  map_id: null
-  sync_slop_ms: 15.0
-  tf_timeout_ms: 150.0
-  depth_scale_m: 0.001
+  launch: false
 world_db:
-  path: ./data/world/world.sqlite3
+  path: ./data/maps/object.db
   states:
   - present
   map_id: null
-  reset_instances_on_start: true
+  reset_instances_on_start: false
 snapshot_maintainer:
   enabled: true
   xy_tol_m: 0.1
@@ -50,7 +33,7 @@ snapshot_maintainer:
 vector_query_api:
   enabled: true
   host: 127.0.0.1
-  port: 8082
+  port: 18761
   default_threshold: 0.1
 nvblox:
   launch: false

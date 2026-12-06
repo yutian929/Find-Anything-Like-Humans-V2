@@ -150,9 +150,9 @@
 
 ## 5. 当前数据能做到哪一步
 
-已有[地图编辑器](../../falhv2/map_editor.py)、旧版 A1 路径规划器（现由[安全区域提取](../../falhv2/regions_extractor.py)替代）。A1 使用半栅格 EDT 做保守障碍膨胀、OpenCV 四连通标记提取区域，再通过区间分解、往复扫描和 A* 连接生成路线；输出前检查覆盖、四邻接连续性与净空。机器人尺寸与安全距离见[配置](../../falhv2/data/robot.json)。
+已有[地图编辑器](../../falhv2/map_editor.py)、旧版 A1 路径规划器（现由[安全区域提取](../../falhv2/regions_extractor.py)替代）。A1 使用半栅格 EDT 做保守障碍膨胀、OpenCV 四连通标记提取区域，再通过区间分解、往复扫描和 A* 连接生成路线；输出前检查覆盖、四邻接连续性与净空。机器人尺寸与安全距离见[配置](../../falhv2/resources/demo_scene/robot.json)。
 
-主线地图统一从 `data/map.json` 读取，路线单元测试使用代码内固定小场景。包含 28 个稳定 ID 与三维中心点的固定实验快照保留在 `experiment/anchor-candidate-drivers` 分支；主线直接读取编辑器保存的地图，无尺寸要求。当前地图保存在 `falhv2/data/map.json`，机器人和相机配置同样由 data 提供；`config.py` 统一管理默认路径。运行结果保存在 Git 忽略的 outputs，可随时删除并重新生成；不再自动读取 outputs 或回退到示例。
+主线地图统一从 `data/map.json` 读取，路线单元测试使用代码内固定小场景。包含 28 个稳定 ID 与三维中心点的固定实验快照保留在 `experiment/anchor-candidate-drivers` 分支；主线直接读取编辑器保存的地图，无尺寸要求。当前地图保存在 `falhv2/resources/demo_scene/map.json`，机器人和相机配置同样由 data 提供；`config.py` 统一管理默认路径。运行结果保存在 Git 忽略的 outputs，可随时删除并重新生成；不再自动读取 outputs 或回退到示例。
 
 中心点能支持方向、视场和距离判断；三维点投影仍是二维点，无法据此推断物体图像宽高。首版保持中心点输入，不构建 AABB、不引入尺寸假设或像素阈值。以后另有实际尺寸或包围盒时，才研究成像尺度条件。
 

@@ -15,13 +15,13 @@ from urllib.request import urlopen
 
 import yaml
 
-from falhv2.contracts import WorldDatabase
+from falhv2.map_maintainer.storage.world_store import WorldDatabase
 from falhv2.robot_adapter.client import RobotAdapterClient
 from falhv2.capabilities.visual_search import HttpValenClient, build_valen_client, search_snapshots_in_db
 from falhv2.paths import config_path, resolve_path
 
 
-DEFAULT_SLOW_CONFIG = config_path("slow_system.yaml")
+DEFAULT_SLOW_CONFIG = config_path("legacy_capabilities.yaml")
 
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -187,7 +187,7 @@ class CapabilityRegistry:
 
     def sync_ros_map(self, timeout_s: float = 5.0) -> dict[str, Any]:
         if self.robot_client:
-            from falhv2.contracts import GridData
+            from falhv2.robot_adapter.models import GridData
             self.db.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
             self.db.update_camera_calibration(self.robot_client.get_camera_calibration())
         else:

@@ -11,17 +11,16 @@ import unittest
 import numpy as np
 
 from falhv2.agent import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit, run_active_find
-from falhv2.contracts import (
+from falhv2.robot_adapter.models import (
     CameraIntrinsics,
     CameraMount,
     GridData,
     RGBDFrame,
-    WorldDatabase,
-    WorldFastWriter,
     pose_2d_to_matrix,
 )
+from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
-from falhv2.main import main as cli_main
+from falhv2.capabilities.legacy_cli import main as cli_main
 
 
 def _box_corners(lo, hi):

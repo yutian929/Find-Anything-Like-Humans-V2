@@ -31,7 +31,7 @@ A1 计算安全区域，物体视觉覆盖由 A2/A3 判断；选站后的避障�
 
 ### 共用模型与数据
 
-- [x] 实现 [D435i 标定导出脚本](../../falhv2/camera_parameters.py)，通过 conda `test` 中的 `pyrealsense2` 读取真机 RGB 1280×720、30 FPS 内参与畸变信息；读取结果保存于本地 outputs，与 `falhv2/data/camera.d435i.json` 使用相同精简结构；用户人工补全 `null` 标记的安装位姿和有效观察距离后，自行放入 data 作为默认参数。尚未验证实际图像采集，安装外参与有效观察距离待测量。
+- [x] 实现 [D435i 标定导出脚本](../../falhv2/camera_parameters.py)，通过 conda `test` 中的 `pyrealsense2` 读取真机 RGB 1280×720、30 FPS 内参与畸变信息；读取结果保存于本地 outputs，与 `falhv2/resources/demo_scene/camera.d435i.json` 使用相同精简结构；用户人工补全 `null` 标记的安装位姿和有效观察距离后，自行放入 data 作为默认参数。尚未验证实际图像采集，安装外参与有效观察距离待测量。
 - [x] 实验分支保留 200×200、28 个物体点的固定快照；主线使用编辑器保存的 `data/map_aabb.json`，不再复制实验地图。
 - [ ] 确认相机图像尺寸、内参或视场角、相对底盘的位置与朝向、去畸变状态、允许拍摄动作。首版固定安装高度和俯仰，通过底盘原地转向拍摄。当前配置已由用户填写安装位置 `[0.23,0,0.5]` m、零安装角和 0.2–3 m 距离，实际采集条件仍待确认。
 - [x] 在 `anchor_selector.py` 建立 `q(i,θ,o)`：动作可执行、相机坐标变换、前后关系、水平/垂直视场、距离及物体点高度。旧点图保留该模式。完整 AABB 地图由 `observation_model.py` 评估入镜、遮挡和像素面积门槛，不声称真实成像质量达标。
@@ -66,7 +66,7 @@ A1 计算安全区域，物体视觉覆盖由 A2/A3 判断；选站后的避障�
 
 ```bash
 conda activate test
-python -B falhv2/anchor_selector.py --scene falhv2/data/map_aabb.json --save-supports
+python -B falhv2/anchor_selector.py --scene falhv2/resources/demo_scene/map_aabb.json --save-supports
 ```
 
 默认固定读取 `data/map_aabb.json`、`data/robot.json`、`data/camera.d435i.json`，缺失时报错；其他输入必须显式指定。内部重算安全区域，不要求起始位姿，也不复用已有输出。结果为 `outputs/anchor_plan.json/.html/.svg`；支持矩阵另存为 `.supports.json`。HTML 可直接离线打开并导出当前地图 PNG。历史实验快照结果为 3 站、10 张照片、28/28 点覆盖；当前输出以实际输入为准。

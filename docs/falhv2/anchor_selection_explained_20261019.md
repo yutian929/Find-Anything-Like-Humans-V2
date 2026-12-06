@@ -57,9 +57,9 @@
 
 | 输入 | 当前默认文件 | 提供的信息 |
 |---|---|---|
-| 场景 | [map_aabb.json](../../falhv2/data/map_aabb.json) | 二维栅格、物体中心和三维 AABB |
-| 机器人 | [robot.json](../../falhv2/data/robot.json) | 底盘宽、长、安全距离 |
-| 相机 | [camera.d435i.json](../../falhv2/data/camera.d435i.json) | 图像尺寸、内参、安装位置与角度、观察距离；可选质量门槛 |
+| 场景 | [map_aabb.json](../../falhv2/resources/demo_scene/map_aabb.json) | 二维栅格、物体中心和三维 AABB |
+| 机器人 | [robot.json](../../falhv2/resources/demo_scene/robot.json) | 底盘宽、长、安全距离 |
+| 相机 | [camera.d435i.json](../../falhv2/resources/demo_scene/camera.d435i.json) | 图像尺寸、内参、安装位置与角度、观察距离；可选质量门槛 |
 
 ### 3.1 一张地图里有两套不同用途的信息
 
@@ -517,10 +517,10 @@ python -B falhv2/anchor_selector.py --save-supports
 
 | 文件 | 怎么用 |
 |---|---|
-| `falhv2/outputs/anchor_plan.json` | 查看正式计划、配置、统计、逐物体指标 |
-| `falhv2/outputs/anchor_plan.html` | 用浏览器离线打开，交互查看地图、锚点和投影 |
-| `falhv2/outputs/anchor_plan.svg` | 查看静态诊断图 |
-| `falhv2/outputs/anchor_plan.supports.json` | 加 `--save-supports` 时生成，检查方向级合格关系 |
+| `outputs/anchor_plan.json` | 查看正式计划、配置、统计、逐物体指标 |
+| `outputs/anchor_plan.html` | 用浏览器离线打开，交互查看地图、锚点和投影 |
+| `outputs/anchor_plan.svg` | 查看静态诊断图 |
+| `outputs/anchor_plan.supports.json` | 加 `--save-supports` 时生成，检查方向级合格关系 |
 
 如果还需要 A1 单独的安全区域 JSON 和 SVG，另运行：
 
@@ -543,7 +543,7 @@ python -B falhv2/regions_extractor.py
 ```bash
 python -B falhv2/anchor_selector.py \
   --yaw-step-deg 15 \
-  --output falhv2/outputs/anchor_plan_15deg.json
+  --output outputs/anchor_plan_15deg.json
 ```
 
 15° 会从每站 12 个方向增加到 24 个方向，计算成本会上升；可能发现 30° 网格漏掉的合格角度，但不能保证最终贪心结果的锚点数必然更少。

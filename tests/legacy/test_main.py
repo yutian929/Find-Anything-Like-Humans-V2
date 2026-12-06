@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2] / "falhv2"
 sys.path.insert(0, str(ROOT.parent))
-from falhv2 import main as entrypoint
+import falhv2.capabilities.legacy_cli as entrypoint
 from falhv2.capabilities.anchor_planning import planning
-from falhv2.config import defaults as settings
+from falhv2.capabilities.anchor_planning.legacy_config import defaults as settings
 from falhv2.capabilities.anchor_planning import regions_extractor
 from falhv2.capabilities.anchor_planning import anchor_candidates
 from falhv2.capabilities.anchor_planning.observation_model import BoxObserver
@@ -63,8 +63,8 @@ class MainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             _, _, inputs = self.inputs(folder)
-            variants = [([str(ROOT / 'main.py')], folder),
-                        (['-m', 'falhv2.main'], ROOT.parent)]
+            variants = [([str(ROOT / 'capabilities/legacy_cli.py')], folder),
+                        (['-m', 'falhv2.capabilities.legacy_cli'], ROOT.parent)]
             for index, (command, cwd) in enumerate(variants):
                 with self.subTest(command=command):
                     # An A1-looking plan name must not be overwritten by the A1 export.

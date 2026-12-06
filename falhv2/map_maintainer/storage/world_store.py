@@ -22,7 +22,7 @@ import uuid
 import cv2
 import numpy as np
 
-from falhv2.contracts.models import (
+from falhv2.robot_adapter.models import (
     CameraIntrinsics,
     GridData,
     RGBDFrame,

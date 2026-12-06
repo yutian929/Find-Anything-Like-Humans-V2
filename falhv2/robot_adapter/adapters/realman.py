@@ -51,7 +51,7 @@ class RealManAdapter(RobotAdapterBase):
     def get_camera_calibration(self) -> dict[str, Any]:
         # Live TF and CameraInfo take precedence over the configured fallback.
         if self._receiver is not None and self._receiver.latest_frame_meta is not None:
-            from falhv2.contracts import CameraIntrinsics, CameraMount, build_planner_camera_config
+            from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
             import numpy as np
 
             meta = self._receiver.latest_frame_meta

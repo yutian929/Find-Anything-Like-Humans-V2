@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for FALHv2 (Fast System + Slow System + Agent Tool Layer).
+"""Compatibility CLI for offline planning and earlier command names.
 
 Examples:
   # Check unified world.sqlite3 & service status
@@ -38,15 +38,15 @@ import logging
 from pathlib import Path
 import sys
 
-from falhv2.paths import config_path, runtime_root
-
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from falhv2.paths import config_path, runtime_root
 
 
 REPO_ROOT = runtime_root()
-DEFAULT_SLOW_CONFIG = config_path("slow_system.yaml")
-DEFAULT_FAST_CONFIG = config_path("fast_system.yaml")
+DEFAULT_SLOW_CONFIG = config_path("legacy_capabilities.yaml")
+DEFAULT_FAST_CONFIG = config_path("perception.yaml")
 
 
 def _print_json(data) -> None:
@@ -55,7 +55,7 @@ def _print_json(data) -> None:
 
 def _legacy_task_cli(argv: list[str]) -> int:
     """Backwards-compatible support for legacy `--task <name>` invocations."""
-    from falhv2.config import load_config
+    from falhv2.capabilities.anchor_planning.legacy_config import load_config
 
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--config", type=Path)
@@ -96,7 +96,7 @@ def _legacy_task_cli(argv: list[str]) -> int:
 def plan(scene, robot_config, camera_config, **options):
     """Preserved Python API entry point for direct offline scene planning."""
     from falhv2.capabilities.anchor_planning.planning import plan as plan_scene
-    from falhv2.config import load_config
+    from falhv2.capabilities.anchor_planning.legacy_config import load_config
 
     if options.get("project_config") is None:
         options["project_config"] = load_config()
@@ -108,7 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="falhv2",
         description="FALHv2 Unified Fast/Slow Mapping, Valen Post-Retrieval & Agent Tool CLI",
     )
-    parser.add_argument("--config", type=Path, default=DEFAULT_SLOW_CONFIG, help="Path to configs/slow_system.yaml")
+    parser.add_argument("--config", type=Path, default=DEFAULT_SLOW_CONFIG, help="Path to configs/legacy_capabilities.yaml")
     parser.add_argument("--world-db", type=Path, default=None, help="Override path to world.sqlite3")
 
     sub = parser.add_subparsers(dest="command", required=True)

@@ -10,14 +10,14 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from falhv2 import main as entrypoint
+import falhv2.capabilities.legacy_cli as entrypoint
 from falhv2.capabilities.anchor_planning.cli import read_input
 from falhv2.capabilities.anchor_planning.planning import configured_camera, planning_audit
 from falhv2.capabilities.anchor_planning import anchor_verification as verification
 from falhv2.capabilities.anchor_planning.anchor_candidates import yaw_grid
 from falhv2.capabilities.anchor_planning.observation_model import PointCamera
 from falhv2.capabilities.anchor_planning import regions_extractor
-from falhv2.config import defaults as settings
+from falhv2.capabilities.anchor_planning.legacy_config import defaults as settings
 from test_anchor_common import config as camera_config
 from falhv2.capabilities.anchor_planning.observation_model import BoxObserver, ObservationSettings
 from falhv2.capabilities.anchor_planning.observation_region import radial_weight
@@ -149,16 +149,16 @@ class ConfigTests(unittest.TestCase):
 class ConfigBoundaryTests(unittest.TestCase):
     def test_only_main_imports_project_config(self):
         import ast
-        root=Path(__file__).resolve().parents[1]
+        root=Path(__file__).resolve().parents[2] / "falhv2"
         violations=[]
         for path in root.rglob("*.py"):
             rel=path.relative_to(root)
-            if rel.parts[0] in ("config","tests") or rel.as_posix()=="main.py":
+            if rel.parts[:3] == ("capabilities", "anchor_planning", "legacy_config") or rel.as_posix()=="capabilities/legacy_cli.py":
                 continue
             for node in ast.walk(ast.parse(path.read_text())):
                 names=([node.module or ""] if isinstance(node,ast.ImportFrom)
                        else [a.name for a in node.names] if isinstance(node,ast.Import) else [])
-                if any(name=="config" or name.startswith("config.") or name.startswith("falhv2.config")
+                if any(name=="config" or name.startswith("config.") or name.startswith("falhv2.capabilities.anchor_planning.legacy_config")
                        for name in names):
                     violations.append(str(rel))
         self.assertEqual(violations,[])
@@ -169,7 +169,7 @@ class ConfigBoundaryTests(unittest.TestCase):
             "import sys; import falhv2.capabilities.visual_search.model_clients.cubify_anything; "
             "import falhv2.capabilities.anchor_planning.anchor_verification; "
             "import falhv2.map_maintainer.visualization.map_editor; import falhv2.map_maintainer.visualization.camera_parameters; "
-            "assert not any(n == 'falhv2.config' or n.startswith('falhv2.config.') for n in sys.modules)"
+            "assert not any(n == 'falhv2.capabilities.anchor_planning.legacy_config' or n.startswith('falhv2.capabilities.anchor_planning.legacy_config.') for n in sys.modules)"
         )
         result=subprocess.run([sys.executable,"-c",source],
                               cwd=Path(__file__).resolve().parents[2],capture_output=True,text=True)

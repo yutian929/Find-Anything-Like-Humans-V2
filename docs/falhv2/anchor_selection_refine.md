@@ -308,7 +308,7 @@ conda activate test
 python -B falhv2/anchor_selector.py --save-supports
 ```
 
-默认生成 `falhv2/outputs/anchor_plan.json/.html/.svg`，以及 `anchor_plan.supports.json`。直接打开 HTML 即可离线查看。
+默认生成 `outputs/anchor_plan.json/.html/.svg`，以及 `anchor_plan.supports.json`。直接打开 HTML 即可离线查看。
 
 页面提供：
 
@@ -384,4 +384,4 @@ python -B falhv2/anchor_selector.py --save-supports
 
 最终 14 个动作的全部 28 个物体，使用 96×96 网格重新估计遮挡后，合格分类与默认设置完全一致，仍覆盖 28 个目标；复核中所选合格观察的最低得分约为 0.500663。该值接近 0.5 门槛，实际采集仍需要核对位姿、物体模型与观察效果。此复核没有把完整候选矩阵全部重算为高密度。
 
-运行产物为 `falhv2/outputs/anchor_plan.json/.html/.svg/.supports.json`，高密度复核摘要为 `falhv2/outputs/anchor_weighted_validation.json`，包含输入 SHA-256。53 项 Python 测试、锚点查看器与地图编辑器两组 Node.js 测试通过；离线页面另在实际无头浏览器检查了桌面/390 px 窄屏、单物体选择与热图绘制。
+运行产物为 `outputs/anchor_plan.json/.html/.svg/.supports.json`，高密度复核摘要为 `outputs/anchor_weighted_validation.json`，包含输入 SHA-256。53 项 Python 测试、锚点查看器与地图编辑器两组 Node.js 测试通过；离线页面另在实际无头浏览器检查了桌面/390 px 窄屏、单物体选择与热图绘制。

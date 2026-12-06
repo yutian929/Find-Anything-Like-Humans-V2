@@ -41,7 +41,7 @@ bash robot.sh down
 
 - `configs/robots/realman.yaml` 只配置 RealMan 话题、标定和平台参数。
 - `configs/falhv2.yaml` 配置机器人中立的接口地址、双地图、算法与服务参数。
-- `configs/fast_system.yaml` 保留感知模型和推理参数，当前由 L3 装配时覆盖其中的机器人接口设置。
+- `configs/perception.yaml` 保存感知模型和推理参数；L3 通过机器人适配接口取得传感与地图数据。
 - `data/maps/object.db` 保存栅格、全局物体和变更事件；`data/maps/object_refs/` 保存版本化的物体引用特征与点云。
 - `data/maps/snapshot.db` 保存锚点、视角、新鲜度与快照索引；`data/maps/snapshots/` 保存 RGB-D 快照文件。
 
@@ -50,8 +50,10 @@ bash robot.sh down
 ## 验证
 
 ```bash
-python -B -m unittest discover -s falhv2/tests
+python -B -m unittest discover -s tests/legacy
 python -B -m unittest discover -s tests
+node tests/legacy/test_editor_ui.cjs
+node tests/legacy/test_anchor_viewer.cjs
 ```
 
 兼容旧的统一库读取接口与部分旧命令，但新部署应使用上述两个独立数据库和新入口。

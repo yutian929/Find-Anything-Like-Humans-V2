@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from falhv2.capabilities.anchor_planning.observation_model import PointCamera
 from falhv2.capabilities.anchor_planning.anchor_candidates import Station, CandidateResult, generate_candidates
 from falhv2.capabilities.anchor_planning.anchor_selector import select_anchors_greedy as select_anchors
-from falhv2.main import plan
+from falhv2.capabilities.legacy_cli import plan
 from falhv2.capabilities.anchor_planning.observation_model import BoxObserver, ObservationSettings, ray_box_entry, validate_objects
 from test_anchor_common import config
 
@@ -168,7 +168,7 @@ class BoxObservationTests(unittest.TestCase):
         self.assertEqual(select_anchors(one, stations, ['a'])['anchors'][0]['observations'][0]['yaw_index'], 1)
 
     def test_aabb_cli_exports_metrics_without_touching_inputs(self):
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2] / "falhv2"
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             scene = {'grid': {'rows': ['....']*4, 'origin': [0, -2], 'resolution': 1},
@@ -178,7 +178,7 @@ class BoxObservationTests(unittest.TestCase):
                 (folder/f'{name}.json').write_text(json.dumps(value))
             before = (folder/'map.json').read_bytes()
             output = folder/'plan.json'
-            run = subprocess.run([sys.executable, '-B', str(root/'main.py'), '--task', 'anchors-plan', '--scene', str(folder/'map.json'),
+            run = subprocess.run([sys.executable, '-B', str(root/'capabilities/legacy_cli.py'), '--task', 'anchors-plan', '--scene', str(folder/'map.json'),
                 '--robot', str(folder/'robot.json'), '--camera', str(folder/'camera.json'), '--output', str(output),
                 '--save-supports'], text=True, capture_output=True)
             self.assertEqual(run.returncode, 0, run.stderr)

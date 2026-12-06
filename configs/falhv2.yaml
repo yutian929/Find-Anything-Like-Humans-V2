@@ -7,7 +7,7 @@ maps:
   snapshots_dir: ./data/maps/snapshots
   object_refs_dir: ./data/maps/object_refs
 map_maintainer:
-  perception_config: ./configs/fast_system.yaml
+  perception_config: ./configs/perception.yaml
   reset_objects_on_start: false
 outputs_dir: ./outputs
 planner:

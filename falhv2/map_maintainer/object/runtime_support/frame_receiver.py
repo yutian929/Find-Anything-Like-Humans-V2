@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
-from falhv2.contracts.models import GridData
+from falhv2.robot_adapter.models import GridData
 from .zmq_protocol import DynamicMaskFrame, RGBDPoseFrame, decode_dynamic_mask, decode_rgbd
 
 

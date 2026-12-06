@@ -201,9 +201,9 @@ optimization:
 | 新增 `falhv2/anchor_optimizer.py` | 独立覆盖模型、两阶段 MILP、验证与状态处理 |
 | `falhv2/anchor_selector.py` | 保留旧贪心、接入新默认选择器、统一组装动作、基线兜底、CLI 与结果字段 |
 | `falhv2/anchor_selector.html` | 新旧方案对照、最优性显示、按方法区分回放 |
-| 新增 `falhv2/tests/test_anchor_optimizer.py` | 反例、两级优先级、独立穷举、异常/限时和映射测试 |
+| 新增 `tests/legacy/test_anchor_optimizer.py` | 反例、两级优先级、独立穷举、异常/限时和映射测试 |
 | 现有选择器、加权区域、观察模型及公共测试 | 将旧算法专属断言绑定基线，更新默认求解及 schema 断言，保留几何验证 |
-| `falhv2/tests/test_anchor_viewer.cjs` | 新算法无贪心回放、基线回放、优化状态和切换行为 |
+| `tests/legacy/test_anchor_viewer.cjs` | 新算法无贪心回放、基线回放、优化状态和切换行为 |
 | `falhv2/README.md` 与研究交接文档 | 新目标、命令、输出和经实测的改进/证明情况 |
 
 建议按以下顺序实现，便于每步独立审查：

@@ -1,7 +1,7 @@
 """Select anchors from qualified candidates; retain the weighted greedy baseline.
 
 Geometry, pipeline orchestration, verification and exports live in separate modules.
-Run the complete pipeline through falhv2.main; this module only selects anchors.
+Run the complete pipeline through falhv2.capabilities.legacy_cli; this module only selects anchors.
 """
 from __future__ import annotations
 
