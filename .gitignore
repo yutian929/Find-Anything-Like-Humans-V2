@@ -7,9 +7,11 @@ __pycache__/
 .pytest_cache/
 
 # Runtime world state, generated outputs, and local benchmark datasets
+/.run/
 /outputs/
 /benchmarks/
 /data/world/
+/data/maps/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
