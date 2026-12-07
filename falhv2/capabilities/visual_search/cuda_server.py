@@ -16,7 +16,7 @@ def serve_valen_cuda(
     host: str = "127.0.0.1",
     port: int = 18765,
     hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
-    hf_home: str = "/home/realman/ssd/models_weights/huggingface",
+    hf_home: str = "huggingface",
     device: str = "cuda",
 ) -> int:
     print(f"[valen_cuda_server] loading {hf_model_id} on {device} ...", flush=True)
@@ -74,7 +74,7 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18765)
     parser.add_argument("--model-id", default="Valen-Team/Valen-Decision-1.5-0.8B")
-    parser.add_argument("--hf-home", default="/home/realman/ssd/models_weights/huggingface")
+    parser.add_argument("--hf-home", default="huggingface")
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args(argv)
     return serve_valen_cuda(

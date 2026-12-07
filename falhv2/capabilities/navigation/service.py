@@ -9,6 +9,8 @@ from typing import Any
 
 def get_robot_pose(client: Any, config: dict) -> dict:
     if client is None:
+        if not config.get("nav_action") and not config.get("use_legacy_ros2"):
+            raise RuntimeError("Robot adapter client is not configured; start L2 with `bash robot.sh <robot>`")
         from falhv2.robot_adapter.ros2 import Ros2Navigator
         client = Ros2Navigator(config)
     return client.get_pose()
@@ -45,6 +47,8 @@ def navigate_to(db: Any, client: Any, config: dict, *, station_index: int | None
         target_x, target_y = float(x), float(y)
         yaw_rad = math.radians(float(0 if yaw_deg is None else yaw_deg))
     if client is None:
+        if not config.get("nav_action") and not config.get("use_legacy_ros2"):
+            raise RuntimeError("Robot adapter client is not configured; start L2 with `bash robot.sh <robot>`")
         from falhv2.robot_adapter.ros2 import Ros2Navigator
         client = Ros2Navigator(config)
     result = client.navigate_to_pose(target_x, target_y, yaw_rad,

@@ -21,7 +21,7 @@ from falhv2.capabilities.visual_search import HttpValenClient, build_valen_clien
 from falhv2.paths import config_path, resolve_path
 
 
-DEFAULT_SLOW_CONFIG = config_path("legacy_capabilities.yaml")
+DEFAULT_SLOW_CONFIG = config_path("falhv2.yaml")
 
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -37,7 +37,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "valen_search",
-            "description": "Primary object search tool: run two-stage Valen VLM post-retrieval (whole-image inspect + crop verify) over anchor snapshots stored in world.sqlite3 and estimate 3D map coordinates.",
+            "description": "Primary object search tool: run two-stage Valen VLM post-retrieval (whole-image inspect + crop verify) over anchor snapshots stored in snapshot.db and estimate 3D map coordinates.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -79,7 +79,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "plan_anchors",
-            "description": "Generate or update the anchor observation skeleton in world.sqlite3 from the current 2D occupancy grid and present 3D object AABBs using lexicographic MILP.",
+            "description": "Generate or update the anchor observation skeleton in snapshot.db from the current 2D occupancy grid and present 3D object AABBs using lexicographic MILP.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -171,7 +171,7 @@ class CapabilityRegistry:
 
     def get_world_status(self) -> dict[str, Any]:
         summary = self.db.get_world_summary()
-        vec_endpoint = str(self.cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:8082/v1/vector_query"))
+        vec_endpoint = str(self.cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
         vec_health_url = vec_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         valen_endpoint = str(self.cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
         valen_health_url = valen_endpoint.split("/v1/")[0].rstrip("/") + "/health"
@@ -184,6 +184,12 @@ class CapabilityRegistry:
             "valen_auto_cuda_fallback": bool(self.cfg.get("valen", {}).get("auto_cuda_fallback", True)),
         }
         return summary
+
+    def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
+        result: dict[str, Any] = {"object_map": self.db.reset_objects()}
+        if reset_snapshots:
+            result["snapshot_map"] = self.db.reset_snapshots()
+        return result
 
     def sync_ros_map(self, timeout_s: float = 5.0) -> dict[str, Any]:
         if self.robot_client:

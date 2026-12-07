@@ -5,7 +5,7 @@
   * Base layer: `grid_map` (from ROS2 /map OccupancyGrid) + live camera calibration
   * Map 1: `global_instances` (Category-free 3D Object Distribution Map)
   * Map 2: `anchor_views` / `snapshots` via SnapshotMaintainer (opportunistic capture + staleness marking)
-- Exposes standalone `vector_query` HTTP endpoint on 127.0.0.1:8082 (and optional Viser UI on 8080)
+- Exposes standalone `vector_query` HTTP endpoint on 127.0.0.1:18761 (and optional Viser UI on 8080)
 """
 from __future__ import annotations
 
@@ -36,7 +36,6 @@ from falhv2.robot_adapter.models import (
     build_planner_camera_config,
 )
 from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
-from falhv2.robot_adapter.ros2 import Ros2BridgeProcess
 from falhv2.map_maintainer.object.store import encode_tracker, restore_tracker
 
 from falhv2.map_maintainer.object.perception import (
@@ -160,7 +159,11 @@ def run_daemon(cfg: dict) -> int:
     world_db = WorldDatabase(db_path, snapshots_dir=snapshots_dir,
                              snapshot_db_path=snapshot_db_path, object_refs_dir=refs_dir)
 
-    bridge = Ros2BridgeProcess(cfg.get("ros_bridge", {}), cfg["input"])
+    ros_bridge_cfg = cfg.get("ros_bridge", {})
+    bridge = None
+    if bool(ros_bridge_cfg.get("launch", False)):
+        from falhv2.robot_adapter.ros2 import Ros2BridgeProcess
+        bridge = Ros2BridgeProcess(ros_bridge_cfg, cfg["input"])
     nvblox = NvbloxProcess(cfg["nvblox"], cfg["input"])
     receiver: FrameReceiver | None = None
     world_writer: WorldFastWriter | None = None
@@ -180,7 +183,8 @@ def run_daemon(cfg: dict) -> int:
         nvblox.start()
         receiver = FrameReceiver(cfg["input"])
         receiver.start()
-        bridge.start()
+        if bridge is not None:
+            bridge.start()
 
         refiner = (
             TensorRTDepthRefiner(cfg["models"]["depth_engine"])
@@ -275,7 +279,7 @@ def run_daemon(cfg: dict) -> int:
                 s_cfg["preset_directory"] = str(REPO_ROOT / pdir)
             search_viewer = SemanticSearchViewer(s_cfg)
 
-        vector_server = VectorQueryServer(cfg.get("vector_query_api", {"enabled": True, "port": 8082}))
+        vector_server = VectorQueryServer(cfg.get("vector_query_api", {"enabled": True, "port": 18761}))
 
         if depth_edge_filter is not None and sam2.device.type == "cuda":
             depth_filter_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="depth-filter")
@@ -288,6 +292,11 @@ def run_daemon(cfg: dict) -> int:
 
         last_frame_id = -1
         processed = 0
+        checkpoint_interval = max(1, int(world_cfg.get("checkpoint_interval_frames", 30)))
+        last_checkpoint_sig: tuple[int, int, int] | None = None
+        last_checkpoint_frame = -checkpoint_interval
+        last_tracking_snapshot: dict | None = None
+        last_map_id: str | None = None
         camera_calibrated = False
         terminal_cfg = cfg["runtime"].get("terminal_output", {})
         print(f"[object_map] ready; world_db={world_db.path} session={world_writer.session_id[:8]}", flush=True)
@@ -563,11 +572,24 @@ def run_daemon(cfg: dict) -> int:
                     if cam_cfg is not None:
                         camera_calibrated = True
 
+                last_tracking_snapshot = tracking_snapshot
+                last_map_id = frame.meta.get("map_id")
+                checkpoint_blob = None
+                if world_db.split:
+                    cur_sig = (
+                        len(instance_manager.globals),
+                        sum(int(g.geometry_version) for g in instance_manager.globals.values()),
+                        sum(len(g.references) for g in instance_manager.globals.values()),
+                    )
+                    if cur_sig != last_checkpoint_sig or (processed - last_checkpoint_frame) >= checkpoint_interval:
+                        checkpoint_blob = encode_tracker(instance_manager)
+                        last_checkpoint_sig = cur_sig
+                        last_checkpoint_frame = processed
                 world_writer.submit_instances(
                     tracking_snapshot,
-                    map_id=frame.meta.get("map_id"),
+                    map_id=last_map_id,
                     camera_config=cam_cfg,
-                    checkpoint_blob=encode_tracker(instance_manager) if world_db.split else None,
+                    checkpoint_blob=checkpoint_blob,
                 )
                 if cfg["rerun"].get("mode", "off") != "off" and cfg["visualization"].get("streams", {}).get("global_instances_3d", True):
                     global_reference_clouds = instance_manager.global_reference_clouds()
@@ -624,6 +646,15 @@ def run_daemon(cfg: dict) -> int:
         if vector_server is not None:
             vector_server.close()
         if world_writer is not None:
+            if world_db.split and last_tracking_snapshot is not None:
+                try:
+                    world_writer.submit_instances(
+                        last_tracking_snapshot,
+                        map_id=last_map_id,
+                        checkpoint_blob=encode_tracker(instance_manager),
+                    )
+                except Exception:
+                    pass
             world_writer.close()
         if depth_filter_executor is not None:
             depth_filter_executor.shutdown(wait=True)
@@ -634,7 +665,8 @@ def run_daemon(cfg: dict) -> int:
         if receiver is not None:
             receiver.close()
         nvblox.stop()
-        bridge.stop()
+        if bridge is not None:
+            bridge.stop()
 
 
 def main(argv=None) -> int:

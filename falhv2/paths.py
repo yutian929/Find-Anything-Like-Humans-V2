@@ -9,6 +9,7 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 SOURCE_ROOT = PACKAGE_DIR.parent
 PACKAGED_CONFIGS = PACKAGE_DIR / "resources" / "configs"
+DEFAULT_MODELS_DIR = Path("/home/realman/ssd/models_weights")
 
 
 def runtime_root() -> Path:
@@ -35,3 +36,21 @@ def resolve_path(raw: str | Path) -> Path:
         return preferred
     packaged = PACKAGED_CONFIGS.joinpath(*path.parts[1:])
     return packaged if packaged.exists() else preferred
+
+
+def models_root(configured: str | Path | None = None) -> Path:
+    """Resolve the shared model-weights root (env > config > default)."""
+    env_dir = os.environ.get("FALHV2_MODELS_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return DEFAULT_MODELS_DIR
+
+
+def resolve_model_path(raw: str | Path, *, models_dir: str | Path | None = None) -> str:
+    """Resolve a model weight path relative to models_dir unless already absolute."""
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return str(path)
+    return str((models_root(models_dir) / path).resolve())

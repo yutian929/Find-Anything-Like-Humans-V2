@@ -5,6 +5,33 @@ mkdir -p .run
 action=${1:-status}
 shift || true
 
+find_falhv2() {
+  if [[ -n "${FALHV2_BIN:-}" && -x "$FALHV2_BIN" ]]; then echo "$FALHV2_BIN"; return; fi
+  for cand in     "$HOME/miniconda3/envs/falhv2/bin/falhv2"     "$HOME/anaconda3/envs/falhv2/bin/falhv2"     "$(command -v falhv2 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      echo "$cand"; return
+    fi
+  done
+  echo "error: could not find falhv2 CLI (try: conda activate falhv2 && pip install -e .)" >&2
+  exit 1
+}
+
+FALHV2_CMD=$(find_falhv2)
+PYTHON_BIN="$(dirname "$FALHV2_CMD")/python"
+
+read_ports() {
+  "$PYTHON_BIN" -c '
+import yaml
+from urllib.parse import urlparse
+cfg = yaml.safe_load(open("configs/falhv2.yaml", encoding="utf-8")) or {}
+vp = urlparse(cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query")).port or 18761
+lp = urlparse(cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions")).port or 18765
+print(vp, lp)
+' 2>/dev/null || echo "18761 18765"
+}
+
+read -r VEC_PORT VALEN_PORT < <(read_ports)
+
 active() {
   local service=$1 pidfile=".run/$1.pid" pid
   [[ -f "$pidfile" ]] || return 1
@@ -31,15 +58,15 @@ stop() {
   local service=$1
   if active "$service"; then
     kill "$(cat ".run/$service.pid")"
-    for _ in $(seq 1 15); do active "$service" || break; sleep 1; done
+    for _ in $(seq 1 15); do active || break; sleep 1; done
   fi
   rm -f ".run/$service.pid"
 }
 
 case "$action" in
   up)
-    start map-daemon falhv2 map-daemon "$@"
-    if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve falhv2 valen-serve; fi
+    start map-daemon "$FALHV2_CMD" map-daemon "$@"
+    if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" valen-serve; fi
     ready=0
     for _ in $(seq 1 120); do
       if ! active map-daemon || { [[ ${FALHV2_START_VALEN:-1} == 1 ]] && ! active valen-serve; }; then
@@ -47,7 +74,7 @@ case "$action" in
         stop valen-serve; stop map-daemon
         exit 1
       fi
-      if healthy 18761 && { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy 18765; }; then
+      if healthy "$VEC_PORT" && { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy "$VALEN_PORT"; }; then
         ready=1; break
       fi
       sleep 1
@@ -57,15 +84,15 @@ case "$action" in
       stop valen-serve; stop map-daemon
       exit 1
     fi
-    echo 'FALHv2 services ready'
+    echo "FALHv2 services ready (vector_query:$VEC_PORT, valen:$VALEN_PORT)"
     ;;
   down) stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
   status)
     for service in map-daemon valen-serve; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
     done
-    falhv2 status
+    "$FALHV2_CMD" status
     ;;
   logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log ;;
-  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-objects]' >&2; exit 2 ;;
+  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-objects|--keep-objects]' >&2; exit 2 ;;
 esac

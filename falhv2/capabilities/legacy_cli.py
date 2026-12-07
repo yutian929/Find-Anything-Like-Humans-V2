@@ -5,7 +5,7 @@ Examples:
   # Check unified world.sqlite3 & service status
   python -m falhv2 status
 
-  # Start Fast System daemon (in `conda activate map`)
+  # Start Fast System daemon (in `conda activate falhv2`)
   python -m falhv2 fast-daemon
 
   # Start persistent Valen CUDA HTTP server (in `conda activate falhv2`)
@@ -131,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vserve.add_argument("--host", default="127.0.0.1")
     p_vserve.add_argument("--port", type=int, default=18765)
     p_vserve.add_argument("--model-id", default="Valen-Team/Valen-Decision-1.5-0.8B")
-    p_vserve.add_argument("--hf-home", default="/home/realman/ssd/models_weights/huggingface")
+    p_vserve.add_argument("--hf-home", default="huggingface")
     p_vserve.add_argument("--device", default="cuda")
 
     p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from world.sqlite3 and publish back to SQLite")

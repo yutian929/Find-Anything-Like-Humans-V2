@@ -141,7 +141,7 @@ class NativeCudaValenClient(_BaseValenMixin):
     def __init__(
         self,
         hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
-        hf_home: str = "/home/realman/ssd/models_weights/huggingface",
+        hf_home: str = "huggingface",
         device: str = "cuda",
     ):
         self.hf_model_id = hf_model_id
@@ -173,7 +173,7 @@ class NativeCudaValenClient(_BaseValenMixin):
     def get_shared(
         cls,
         hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
-        hf_home: str = "/home/realman/ssd/models_weights/huggingface",
+        hf_home: str = "huggingface",
         device: str = "cuda",
     ) -> "NativeCudaValenClient":
         key = (hf_model_id, device)
@@ -217,5 +217,5 @@ def build_valen_client(valen_cfg: dict[str, Any]):
 
     return NativeCudaValenClient.get_shared(
         hf_model_id=str(valen_cfg.get("hf_model_id", "Valen-Team/Valen-Decision-1.5-0.8B")),
-        hf_home=str(valen_cfg.get("hf_home", "/home/realman/ssd/models_weights/huggingface")),
+        hf_home=resolve_model_path(str(valen_cfg.get("hf_home", "huggingface")), models_dir=cfg.get("models_dir")),
     )

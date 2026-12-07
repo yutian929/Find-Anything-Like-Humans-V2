@@ -1,3 +1,4 @@
+models_dir: /home/realman/ssd/models_weights
 input:
   rgbd_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
   rgbd_topic: rgbd.pose
@@ -43,11 +44,11 @@ nvblox:
   component_size: 2000
   print_every: 30
 models:
-  cubify: /home/realman/ssd/models_weights/cubifyanything/cutr_rgbd.pth
-  sam2: /home/realman/ssd/models_weights/sam2/sam2.1-hiera-small
-  siglip2: /home/realman/ssd/models_weights/SigLIP2/ViT-B-16-SigLIP2-256
-  yolo_seg: /home/realman/ssd/models_weights/yolo/yolo26s-seg.pt
-  depth_engine: /home/realman/ssd/models_weights/lingbot-depth-trt/640x480/lingbot_depth_nt1200_fp16_qkv_opt2.engine
+  cubify: cubifyanything/cutr_rgbd.pth
+  sam2: sam2/sam2.1-hiera-small
+  siglip2: SigLIP2/ViT-B-16-SigLIP2-256
+  yolo_seg: yolo/yolo26s-seg.pt
+  depth_engine: lingbot-depth-trt/640x480/lingbot_depth_nt1200_fp16_qkv_opt2.engine
 depth_refinement:
   enabled: true
 depth_edge_filter:

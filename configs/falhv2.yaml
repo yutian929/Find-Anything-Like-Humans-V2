@@ -1,6 +1,7 @@
 robot_adapter:
   rpc_endpoint: http://127.0.0.1:18760
   stream_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
+models_dir: /home/realman/ssd/models_weights
 maps:
   object_db: ./data/maps/object.db
   snapshot_db: ./data/maps/snapshot.db
@@ -9,6 +10,7 @@ maps:
 map_maintainer:
   perception_config: ./configs/perception.yaml
   reset_objects_on_start: false
+  checkpoint_interval_frames: 30
 outputs_dir: ./outputs
 planner:
   yaw_step_deg: 30.0
@@ -24,7 +26,7 @@ valen:
   endpoint: http://127.0.0.1:18765/v1/decisions
   model_alias: valen-0.8b
   hf_model_id: Valen-Team/Valen-Decision-1.5-0.8B
-  hf_home: /home/realman/ssd/models_weights/huggingface
+  hf_home: huggingface
   auto_cuda_fallback: false
   predicate_min: 0.65
   bbox_min: 0.50

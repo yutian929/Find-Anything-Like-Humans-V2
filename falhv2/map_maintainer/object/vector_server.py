@@ -32,7 +32,7 @@ class VectorQueryServer:
     def __init__(self, cfg: dict[str, Any]):
         self.enabled = bool(cfg.get("enabled", True))
         self.host = str(cfg.get("host", "127.0.0.1"))
-        self.port = int(cfg.get("port", 8082))
+        self.port = int(cfg.get("port", 18761))
         self.default_threshold = float(cfg.get("default_threshold", 0.10))
         self._jobs: queue.Queue[_QueryJob] = queue.Queue(maxsize=16)
         self._stats_lock = threading.Lock()

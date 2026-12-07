@@ -1,5 +1,12 @@
-"""Decision-engine contract; legacy capability exports remain for callers."""
-from .base import AgentDecisionEngine, UnconfiguredAgentError
-from falhv2.capabilities import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit, run_active_find
+from falhv2.capabilities.registry import OPENAI_TOOL_SCHEMAS, CapabilityRegistry as SearchAgentToolkit
+from falhv2.capabilities.workflows import run_active_find
+from .base import AgentDecisionEngine, StubAgentDecisionEngine, UnconfiguredAgentError
 
-__all__ = ["AgentDecisionEngine", "UnconfiguredAgentError", "OPENAI_TOOL_SCHEMAS", "SearchAgentToolkit", "run_active_find"]
+__all__ = [
+    "AgentDecisionEngine",
+    "StubAgentDecisionEngine",
+    "UnconfiguredAgentError",
+    "OPENAI_TOOL_SCHEMAS",
+    "SearchAgentToolkit",
+    "run_active_find",
+]

@@ -571,6 +571,51 @@ class WorldDatabase:
         finally:
             Path(temp_name).unlink(missing_ok=True)
 
+    def reset_objects(self) -> dict[str, Any]:
+        """Explicitly clear persisted global instances, events, and tracking checkpoints."""
+        self.ensure_initialized()
+        now = time.time_ns()
+        with closing(self._connect_rw()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = conn.execute("DELETE FROM global_instances").rowcount
+                conn.execute("DELETE FROM object_events")
+                if self.split:
+                    conn.execute("DELETE FROM tracking_checkpoint")
+                conn.execute(
+                    "UPDATE world_meta SET instance_revision = instance_revision + 1, updated_at_ns = ? WHERE id = 1",
+                    (now,),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        if self.split and self.object_refs_dir.is_dir():
+            for child in self.object_refs_dir.iterdir():
+                if child.is_file():
+                    child.unlink(missing_ok=True)
+        return {"cleared_instances": int(deleted or 0), "object_db": str(self.path)}
+
+    def reset_snapshots(self) -> dict[str, Any]:
+        """Explicitly clear anchor plans and snapshot records in snapshot.db."""
+        self.ensure_initialized()
+        with closing(self._connect_rw(snapshot=True)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                views = conn.execute("DELETE FROM anchor_views").rowcount
+                snaps = conn.execute("DELETE FROM snapshots").rowcount
+                conn.execute("DELETE FROM anchor_plan_meta")
+                conn.execute("DELETE FROM snapshot_control")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return {
+            "cleared_anchor_views": int(views or 0),
+            "cleared_snapshots": int(snaps or 0),
+            "snapshot_db": str(self.snapshot_path),
+        }
+
     def prune_object_refs(self, *, retain_seconds: float = 30.0) -> None:
         """Reclaim old generations after in-flight readers have had time to open them."""
         if not self.object_refs_dir.is_dir():
@@ -633,7 +678,7 @@ class WorldDatabase:
                 meta = conn.execute("SELECT * FROM world_meta WHERE id = 1").fetchone()
                 grid = conn.execute("SELECT * FROM grid_map WHERE id = 1").fetchone()
                 if grid is None:
-                    raise ValueError("world.sqlite3 has no 2D grid_map yet; wait for ROS2 /map or import a map")
+                    raise ValueError("object.db has no 2D grid_map yet; wait for ROS2 /map or import a map")
                 inst_rows = conn.execute(
                     f"""SELECT global_id, state, min_x, min_y, min_z, max_x, max_y, max_z, obb_corners_json
                         FROM global_instances

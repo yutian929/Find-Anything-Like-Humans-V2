@@ -6,6 +6,20 @@ pidfile=.run/robot-adapter.pid
 namefile=.run/robot-adapter.name
 logfile=.run/robot-adapter.log
 
+find_python() {
+  if [[ -n "${FALHV2_PYTHON:-}" && -x "$FALHV2_PYTHON" ]]; then echo "$FALHV2_PYTHON"; return; fi
+  for cand in     "$HOME/miniconda3/envs/falhv2/bin/python"     "$HOME/anaconda3/envs/falhv2/bin/python"     "$(command -v python 2>/dev/null || true)"     "$(command -v python3 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]] && "$cand" -c "import falhv2" 2>/dev/null; then
+      echo "$cand"; return
+    fi
+  done
+  echo "error: could not find a Python environment with falhv2 installed (try: conda activate falhv2)" >&2
+  exit 1
+}
+
+PYTHON_BIN=$(find_python)
+PORT=${FALHV2_ROBOT_PORT:-18760}
+
 active() {
   [[ -f "$pidfile" ]] || return 1
   local pid
@@ -27,13 +41,13 @@ case "$action" in
     [[ -n "$robot" ]] || { echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2; }
     [[ -f "configs/robots/$robot.yaml" || "$robot" == mock ]] || { echo "unknown robot: $robot" >&2; exit 2; }
     if active; then echo "robot adapter already running (pid $(cat "$pidfile"))"; exit 0; fi
-    nohup python -m falhv2.robot_adapter.service "$robot" > "$logfile" 2>&1 < /dev/null &
+    nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" --port "$PORT" > "$logfile" 2>&1 < /dev/null &
     echo $! > "$pidfile"
     echo "$robot" > "$namefile"
     ready=0
     for _ in $(seq 1 30); do
       if ! active; then cat "$logfile"; exit 1; fi
-      if curl -fsS http://127.0.0.1:18760/health 2>/dev/null | python -c 'import json,sys; h=json.load(sys.stdin); sys.exit(0 if h.get("grid_ready") and h.get("rgbd_ready") else 1)' 2>/dev/null; then
+      if curl -fsS "http://127.0.0.1:${PORT}/health" 2>/dev/null | "$PYTHON_BIN" -c 'import json,sys; h=json.load(sys.stdin); sys.exit(0 if h.get("grid_ready") and h.get("rgbd_ready") else 1)' 2>/dev/null; then
         ready=1; break
       fi
       sleep 1
@@ -45,7 +59,7 @@ case "$action" in
       rm -f "$pidfile" "$namefile"
       exit 1
     fi
-    echo "robot adapter $robot running (pid $(cat "$pidfile"))"
+    echo "robot adapter $robot running (pid $(cat "$pidfile"), port $PORT)"
     ;;
   down)
     if active; then

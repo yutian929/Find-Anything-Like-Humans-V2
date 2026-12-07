@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import msgpack
 import zmq
 
@@ -10,8 +11,9 @@ import zmq
 class AdapterTelemetry:
     def __init__(self, endpoint: str):
         self.endpoint = endpoint
-        self.latest_frame_meta = None
-        self.latest_grid = None
+        self.latest_frame_meta: dict | None = None
+        self.latest_frame_mono: float = 0.0
+        self.latest_grid: dict | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="robot-metadata", daemon=True)
 
@@ -38,6 +40,7 @@ class AdapterTelemetry:
                     meta = msgpack.unpackb(parts[1], raw=False)
                     if parts[0] == b"rgbd.pose" and meta.get("type") == "rgbd_pose":
                         self.latest_frame_meta = meta
+                        self.latest_frame_mono = time.monotonic()
                     elif parts[0] == b"slam.grid" and meta.get("type") == "slam_grid":
                         self.latest_grid = {k: v for k, v in meta.items() if k != "type"}
                 except (ValueError, TypeError):
