@@ -48,7 +48,7 @@ Find-Anything-Like-Humans-V2/
 │   │
 │   ├── map_maintainer/              # [L3] 双地图维护层
 │   │   ├── daemon.py                # `falhv2 map-daemon` 常驻守护进程入口
-│   │   ├── object/                  # 地图 1：无类别 3D 物体分布图
+│   │   ├── object_map/              # 地图 1：无类别 3D 物体分布图
 │   │   │   ├── maintainer.py        # 实时感知→追踪→去重→状态更新主循环
 │   │   │   ├── store.py             # ObjectMapStore 门面 & 无 pickle 便携式 Checkpoint
 │   │   │   ├── perception/          # LingBot-Depth / Cubify / SAM2 / SigLIP2 / YOLO / Nvblox
@@ -59,7 +59,7 @@ Find-Anything-Like-Humans-V2/
 │   │   │   ├── maintainer.py        # 到点防模糊抓拍 + 跨地图事件回放标脏 (stale)
 │   │   │   └── store.py             # SnapshotMapStore 门面
 │   │   ├── storage/world_store.py   # SQLite WAL 双库事务协调器（object.db / snapshot.db）
-│   │   └── visualization/           # Rerun / 地图编辑器 / 语义检索可视化
+│   │   └── visualization/           # Rerun / 语义检索可视化
 │   │
 │   └── robot_adapter/               # [L2] 机器人适配层
 │       ├── base.py                  # RobotAdapterBase 抽象基类
@@ -183,6 +183,7 @@ bash robot.sh down
 
 ## 四、配置与双地图持久化
 
+- **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`，物体追踪引用保存在 `object_refs/`。
 - **单一配置源**：所有配置均在 `configs/` 下维护（`falhv2/resources/configs` 为指向 `configs/` 的软链接，避免漂移）。离开源码目录部署时可用 `FALHV2_HOME` 指定数据与自定义配置目录。
 - **默认重启不丢物体**：`configs/falhv2.yaml` 中 `map_maintainer.reset_objects_on_start: false`。物体状态变化或每隔 `checkpoint_interval_frames`（默认 30 帧）以及服务优雅退出时，均会以无 `pickle` 的 `msgpack + zlib` 格式落盘至 `data/maps/object_refs/`；重启时自动校验 SLAM 地图与相机标定签名后再恢复。
 - **跨地图同步**：`object.db` 中的物体增删/位移事件会写入 `object_events`，`snapshot.db` 维护进程按游标回放事件，自动将受影响的锚点视角标为 `stale`。

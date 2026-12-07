@@ -75,9 +75,6 @@ def _legacy_task_cli(argv: list[str]) -> int:
             output_path=config.SAFE_REGIONS_PATH,
             svg_path=config.SAFE_REGIONS_SVG_PATH,
         )
-    if task == "map-editor":
-        from falhv2.map_maintainer.visualization.map_editor import main as run
-        return run(remaining, page_path=config.EDITOR_PAGE, map_path=config.MAP_PATH)
     if task == "camera-parameters":
         from falhv2.map_maintainer.visualization.camera_parameters import main as run
         return run(remaining, output_path=config.CAMERA_EXPORT_PATH, camera_path=config.CAMERA_PATH)
@@ -198,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.command
 
     if cmd == "fast-daemon":
-        from falhv2.map_maintainer.object.maintainer import main as run_fast
+        from falhv2.map_maintainer.object_map.maintainer import main as run_fast
 
         fast_argv = ["--config", str(args.fast_config)]
         if args.world_db is not None:

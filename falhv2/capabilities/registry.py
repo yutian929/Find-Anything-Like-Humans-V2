@@ -15,7 +15,8 @@ from urllib.request import urlopen
 
 import yaml
 
-from falhv2.map_maintainer.storage.world_store import WorldDatabase
+from falhv2.map_maintainer.object_map.store import ObjectMapStore
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.robot_adapter.client import RobotAdapterClient
 from falhv2.capabilities.visual_search import HttpValenClient, build_valen_client, search_snapshots_in_db
 from falhv2.paths import config_path, resolve_path
@@ -151,7 +152,8 @@ class CapabilityRegistry:
             maps["object_db"] if maps.get("object_db") else self.cfg["world_db"]["path"])
         self.db_path = _resolve_repo_path(db_raw)
         self.snapshot_db_path = _resolve_repo_path(maps["snapshot_db"]) if maps.get("snapshot_db") else None
-        self.db = WorldDatabase(self.db_path, snapshot_db_path=self.snapshot_db_path)
+        self.objects = ObjectMapStore(self.db_path)
+        self.snapshots = SnapshotMapStore(self.objects, self.snapshot_db_path or self.db_path.parent / "snapshot.db")
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
         self.robot_profile_path = _resolve_repo_path(self.cfg["profiles"]["robot"]) if self.cfg.get("profiles") else None
         self.camera_profile_path = _resolve_repo_path(self.cfg["profiles"]["camera"]) if self.cfg.get("profiles") else None
@@ -170,7 +172,7 @@ class CapabilityRegistry:
             return False
 
     def get_world_status(self) -> dict[str, Any]:
-        summary = self.db.get_world_summary()
+        summary = self.snapshots.get_world_summary()
         vec_endpoint = str(self.cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
         vec_health_url = vec_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         valen_endpoint = str(self.cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
@@ -186,20 +188,21 @@ class CapabilityRegistry:
         return summary
 
     def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
-        result: dict[str, Any] = {"object_map": self.db.reset_objects()}
+        result: dict[str, Any] = {"object_map": self.objects.reset_objects()}
+        self.snapshots.mark_all_stale("object_map_reset")
         if reset_snapshots:
-            result["snapshot_map"] = self.db.reset_snapshots()
+            result["snapshot_map"] = self.snapshots.reset_snapshots()
         return result
 
     def sync_ros_map(self, timeout_s: float = 5.0) -> dict[str, Any]:
         if self.robot_client:
             from falhv2.robot_adapter.models import GridData
-            self.db.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
-            self.db.update_camera_calibration(self.robot_client.get_camera_calibration())
+            self.objects.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
+            self.objects.update_camera_calibration(self.robot_client.get_camera_calibration())
         else:
             from falhv2.robot_adapter.ros2 import sync_live_map_to_db
             sync_live_map_to_db(self.db_path, ros_cfg=self.cfg.get("ros_nav", {}), timeout_s=timeout_s)
-        return self.db.get_world_summary()
+        return self.snapshots.get_world_summary()
 
     def import_scene(self, scene_json_path: str | Path) -> dict[str, Any]:
         from falhv2.capabilities.anchor_planning import import_scene_json_to_db
@@ -231,7 +234,7 @@ class CapabilityRegistry:
         )
 
     def list_anchors(self, *, status_filter: str | None = None) -> dict[str, Any]:
-        views = self.db.list_anchor_views(status_filter=status_filter)
+        views = self.snapshots.list_anchor_views(status_filter=status_filter)
         return {
             "status_filter": status_filter,
             "count": len(views),
@@ -299,7 +302,7 @@ class CapabilityRegistry:
         dry_run: bool = False,
     ) -> dict[str, Any]:
         from .navigation import navigate_to
-        return navigate_to(self.db, self.robot_client,
+        return navigate_to(self.snapshots, self.robot_client,
             self.cfg.get("navigation") or self.cfg.get("ros_nav", {}),
             station_index=station_index, yaw_index=yaw_index, x=x, y=y,
             yaw_deg=yaw_deg, timeout_s=timeout_s,

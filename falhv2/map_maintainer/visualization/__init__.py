@@ -1,4 +1,4 @@
-"""Visualization and editor tools; GPU dependencies load on demand."""
+"""Visualization tools; GPU dependencies load on demand."""
 
 __all__ = ["RerunVisualizer"]
 

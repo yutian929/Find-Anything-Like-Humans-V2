@@ -1,4 +1,4 @@
-"""Slow-system Anchor Planner service backed by Unified SQLite WorldDatabase."""
+"""Anchor planning across the object and snapshot map stores."""
 from __future__ import annotations
 
 import hashlib
@@ -10,8 +10,8 @@ from typing import Any
 from falhv2.capabilities.anchor_planning.anchor_export import export_plan, export_safe_regions
 from falhv2.capabilities.anchor_planning.planning import plan as run_planner
 from falhv2.robot_adapter.models import GridData
-from falhv2.map_maintainer.storage.world_store import WorldDatabase
-from falhv2.robot_adapter.ros2 import sync_live_map_to_db
+from falhv2.map_maintainer.object_map.store import ObjectMapStore
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -54,20 +54,18 @@ def plan_anchors_from_db(
     output_dir: str | Path | None = None,
     export_artifacts: bool = True,
 ) -> dict[str, Any]:
-    """Read frozen 2D grid + 3D instances from world.sqlite3, plan optimal anchors, and write back to SQLite."""
+    """Plan from object.db and publish anchors to snapshot.db."""
     p_cfg = dict(planner_cfg or {})
-    db = WorldDatabase(db_path, snapshot_db_path=snapshot_db_path)
+    objects = ObjectMapStore(db_path)
+    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
 
-    summary = db.get_world_summary()
+    summary = snapshots.get_world_summary()
     if not summary["has_grid"] and p_cfg.get("auto_sync_ros_map_if_missing", False):
-        if db.split:
-            from falhv2.robot_adapter.client import RobotAdapterClient
-            from falhv2.robot_adapter.models import GridData
-            db.upsert_grid(GridData(**RobotAdapterClient().get_occupancy_grid()))
-        else:
-            sync_live_map_to_db(db.path, ros_cfg=ros_cfg, timeout_s=5.0)
+        from falhv2.robot_adapter.client import RobotAdapterClient
+        from falhv2.robot_adapter.models import GridData
+        objects.upsert_grid(GridData(**RobotAdapterClient().get_occupancy_grid()))
 
-    inputs = db.read_planning_inputs(states=("present",))
+    inputs = objects.read_planning_inputs(states=("present",))
     scene = inputs["scene"]
 
     # Merge live TF/CameraInfo calibration from DB if enabled, keeping distance/quality settings from profile
@@ -96,7 +94,7 @@ def plan_anchors_from_db(
     result["camera_config"] = effective_cam
     result["robot_sha256"] = hashlib.sha256(json.dumps(robot_config, sort_keys=True).encode()).hexdigest()
 
-    pub = db.publish_anchor_plan(
+    pub = snapshots.publish_anchor_plan(
         result,
         grid_revision_used=inputs["grid_revision"],
         instance_revision_used=inputs["instance_revision"],
@@ -151,7 +149,7 @@ def plan_anchors_from_db(
 
 def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path,
                             *, snapshot_db_path: str | Path | None = None) -> dict[str, Any]:
-    """Import an offline FALHv2 scene JSON (grid + objects) into world.sqlite3 for testing/offline planning."""
+    """Import an offline scene into object.db for testing and planning."""
     raw = json.loads(Path(scene_json_path).read_text(encoding="utf-8"))
     grid_raw = raw["grid"]
     rows = tuple(str(r) for r in grid_raw["rows"])
@@ -189,16 +187,18 @@ def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path,
             ]
         globals_list.append({"id": gid, "state": "present", "corners": corners, "geometry_version": 1})
 
-    db = WorldDatabase(db_path, snapshot_db_path=snapshot_db_path)
-    db.start_fast_session(map_id=map_id, reset_instances=True)
-    grid_rev = db.upsert_grid(grid)
-    inst_rev = db.publish_instances(
+    objects = ObjectMapStore(db_path)
+    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
+    objects.start_fast_session(map_id=map_id, reset_instances=True)
+    snapshots.mark_all_stale("object_map_reset")
+    grid_rev = objects.upsert_grid(grid)
+    inst_rev = objects.publish_instances(
         {"frame_id": 1, "timestamp_ns": 1_000_000_000, "globals": globals_list},
         states=("present",),
         map_id=map_id,
     )
     return {
-        "db_path": str(db.path),
+        "db_path": str(objects.path),
         "map_id": map_id,
         "grid_revision": grid_rev,
         "instance_revision": inst_rev,

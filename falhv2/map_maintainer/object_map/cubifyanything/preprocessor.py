@@ -5,11 +5,11 @@ import copy
 import os
 import torch
 
-from falhv2.map_maintainer.object.cubifyanything.measurement import (
+from falhv2.map_maintainer.object_map.cubifyanything.measurement import (
     DepthMeasurementInfo,
     ImageMeasurementInfo)
 
-from falhv2.map_maintainer.object.cubifyanything.batching import (
+from falhv2.map_maintainer.object_map.cubifyanything.batching import (
     Measurement,
     PosedImage,    
     PosedDepth,

@@ -8,9 +8,9 @@ import cv2
 import numpy as np
 import torch
 
-from falhv2.map_maintainer.object.cubifyanything.cubify_transformer import make_cubify_transformer
-from falhv2.map_maintainer.object.cubifyanything.preprocessor import Augmentor, Preprocessor, move_input_to_current_device
-from falhv2.map_maintainer.object.cubifyanything.vit import Attention, ViT
+from falhv2.map_maintainer.object_map.cubifyanything.cubify_transformer import make_cubify_transformer
+from falhv2.map_maintainer.object_map.cubifyanything.preprocessor import Augmentor, Preprocessor, move_input_to_current_device
+from falhv2.map_maintainer.object_map.cubifyanything.vit import Attention, ViT
 
 
 def _device(value: str) -> torch.device:

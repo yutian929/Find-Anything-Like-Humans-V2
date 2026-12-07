@@ -20,7 +20,7 @@ def query_prompts(text, use_templates=True):
         raise ValueError('请输入要查找的物体名称或描述')
     if not use_templates:
         return [text]
-    from falhv2.map_maintainer.object.perception.siglip2_encoder import OPENAI_TEMPLATES
+    from falhv2.map_maintainer.object_map.perception.siglip2_encoder import OPENAI_TEMPLATES
     return [template(text) for template in OPENAI_TEMPLATES]
 
 

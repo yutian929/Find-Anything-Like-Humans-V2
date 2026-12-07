@@ -8,7 +8,7 @@ import torch.nn.functional as F
 from timm.layers import Mlp
 from typing import Union
 
-from falhv2.map_maintainer.object.cubifyanything.batching import BatchedPosedSensor
+from falhv2.map_maintainer.object_map.cubifyanything.batching import BatchedPosedSensor
 
 __all__ = ["ViT"]
 

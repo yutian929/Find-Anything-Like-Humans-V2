@@ -7,17 +7,17 @@ import torch
 from typing import Any, Dict, Generic, List, Optional, Tuple, TypeVar, Union
 from typing_extensions import TypeAlias
 
-from falhv2.map_maintainer.object.cubifyanything.measurement import (
+from falhv2.map_maintainer.object_map.cubifyanything.measurement import (
     MeasurementInfo,
     DepthMeasurementInfo,
     ImageMeasurementInfo)
 
-from falhv2.map_maintainer.object.cubifyanything.sensor import (
+from falhv2.map_maintainer.object_map.cubifyanything.sensor import (
     SensorInfo,
     PosedSensorInfo)
 
-from falhv2.map_maintainer.object.cubifyanything.imagelist import ImageList
-from falhv2.map_maintainer.object.cubifyanything.instances import Instances3D
+from falhv2.map_maintainer.object_map.cubifyanything.imagelist import ImageList
+from falhv2.map_maintainer.object_map.cubifyanything.instances import Instances3D
 
 T = TypeVar("T")
 I = TypeVar("I", bound=MeasurementInfo)

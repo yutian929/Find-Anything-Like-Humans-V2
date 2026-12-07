@@ -16,8 +16,8 @@ import numpy as np
 from falhv2.agent import StubAgentDecisionEngine, UnconfiguredAgentError
 from falhv2.cli import main as cli_main
 from falhv2.map_maintainer.daemon import _parse_endpoint_host_port
-from falhv2.map_maintainer.object.store import ObjectMapStore, encode_tracker, restore_tracker
-from falhv2.map_maintainer.object.tracking.instance_manager import GlobalInstance, OBB, ReferenceView
+from falhv2.map_maintainer.object_map.store import ObjectMapStore, encode_tracker, restore_tracker
+from falhv2.map_maintainer.object_map.tracking.instance_manager import GlobalInstance, OBB, ReferenceView
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.paths import PACKAGED_CONFIGS, resolve_model_path
 from falhv2.robot_adapter.adapters.realman import RealManAdapter
@@ -56,8 +56,8 @@ class AcceptanceFixTests(unittest.TestCase):
     def test_focused_map_stores_and_reset(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            obj_store = ObjectMapStore(root / "object.db", root / "snapshot.db", root / "refs")
-            snap_store = SnapshotMapStore(root / "object.db", root / "snapshot.db", root / "snaps")
+            obj_store = ObjectMapStore(root / "object.db", root / "refs")
+            snap_store = SnapshotMapStore(obj_store, root / "snapshot.db", root / "snaps")
             obj_store.ensure_initialized(map_id="lab")
             res_obj = obj_store.reset_objects()
             res_snap = snap_store.reset_snapshots()
@@ -103,7 +103,7 @@ class AcceptanceFixTests(unittest.TestCase):
 
     def test_l3_maintainer_does_not_import_ros2(self):
         code = (
-            "import sys; import falhv2.map_maintainer.object.maintainer; "
+            "import sys; import falhv2.map_maintainer.object_map.maintainer; "
             "assert not any(m.startswith('falhv2.robot_adapter.ros2') for m in sys.modules)"
         )
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

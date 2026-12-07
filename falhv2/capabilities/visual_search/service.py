@@ -1,4 +1,4 @@
-"""Two-stage Valen post-retrieval over Unified SQLite WorldDatabase snapshots."""
+"""Two-stage Valen post-retrieval over snapshot.db images."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -12,7 +12,8 @@ import uuid
 import cv2
 import numpy as np
 
-from falhv2.map_maintainer.storage.world_store import WorldDatabase
+from falhv2.map_maintainer.object_map.store import ObjectMapStore
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 
 
 def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: dict[str, Any]) -> list[float] | None:
@@ -91,7 +92,8 @@ def search_snapshots_in_db(
     if not query or not (0.0 <= predicate_min <= 1.0 and 0.0 <= bbox_min <= 1.0):
         raise ValueError("Nonempty query and thresholds in [0, 1] are required")
 
-    db = WorldDatabase(db_path, snapshot_db_path=snapshot_db_path)
+    objects = ObjectMapStore(db_path)
+    db = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
     audit: list[dict[str, Any]] = []
 
     slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", query)[:24].strip("_") or "query"

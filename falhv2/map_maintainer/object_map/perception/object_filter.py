@@ -9,7 +9,7 @@ import numpy as np
 
 from .person_filter import PersonSurfaceFilter
 from .map_region_filter import MapRegionFilter
-from falhv2.map_maintainer.object.runtime_support.frame_geometry import FrameGeometry
+from falhv2.map_maintainer.object_map.runtime_support.frame_geometry import FrameGeometry
 
 
 @dataclass(frozen=True)

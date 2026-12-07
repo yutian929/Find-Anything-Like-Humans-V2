@@ -6,7 +6,7 @@ import torch
 
 from typing import Any, Dict, List, Tuple, Union
 
-from falhv2.map_maintainer.object.cubifyanything.orientation import ImageOrientation, rotate_K
+from falhv2.map_maintainer.object_map.cubifyanything.orientation import ImageOrientation, rotate_K
 
 class BaseMeasurementInfo(object):
     def __init__(self, meta=None, **kwargs):

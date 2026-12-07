@@ -7,8 +7,8 @@ import warnings
 
 from typing import Any, Dict, List, Tuple, Union
 
-from falhv2.map_maintainer.object.cubifyanything.measurement import BaseMeasurementInfo
-from falhv2.map_maintainer.object.cubifyanything.orientation import ImageOrientation, get_orientation, rotate_pose
+from falhv2.map_maintainer.object_map.cubifyanything.measurement import BaseMeasurementInfo
+from falhv2.map_maintainer.object_map.cubifyanything.orientation import ImageOrientation, get_orientation, rotate_pose
 
 # Extends some of the ideas of D2's "Instances" to more broad sensors.
 class SensorInfo(object):

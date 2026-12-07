@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from falhv2.map_maintainer.object.runtime_support.frame_geometry import FrameGeometry
+from falhv2.map_maintainer.object_map.runtime_support.frame_geometry import FrameGeometry
 
 
 UNIT_CORNERS = np.asarray([

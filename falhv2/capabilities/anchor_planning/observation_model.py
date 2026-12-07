@@ -154,7 +154,7 @@ def validate_objects(objects):
         ids.add(identifier)
         result.append(record)
     if any('aabb' in obj for obj in result) and not all('aabb' in obj for obj in result):
-        raise ValueError('Mixed point/AABB map: 请先在地图编辑器中为所有物体补全 AABB，避免遗漏遮挡体')
+        raise ValueError('Mixed point/AABB map: 请在场景数据中为所有物体补全 AABB，避免遗漏遮挡体')
     return result
 
 

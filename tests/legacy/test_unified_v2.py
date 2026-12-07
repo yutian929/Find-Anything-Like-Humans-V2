@@ -18,7 +18,9 @@ from falhv2.robot_adapter.models import (
     RGBDFrame,
     pose_2d_to_matrix,
 )
-from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
+from falhv2.map_maintainer.storage.fast_writer import MapWriter
+from falhv2.map_maintainer.object_map.store import ObjectMapStore
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.capabilities.legacy_cli import main as cli_main
 
@@ -58,7 +60,8 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.db_path = self.root / "world" / "world.sqlite3"
-        self.db = WorldDatabase(self.db_path)
+        self.db = ObjectMapStore(self.db_path)
+        self.snapshots = SnapshotMapStore(self.db, self.db_path.parent / "snapshot.db")
 
     def test_camera_mount_roundtrip_matches_l2_tf(self):
         # Live L2 head_cam TF rotation + translation
@@ -115,7 +118,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 }
             ],
         }
-        pub1 = self.db.publish_anchor_plan(plan_payload, grid_revision_used=1, instance_revision_used=1, map_id="room")
+        pub1 = self.snapshots.publish_anchor_plan(plan_payload, grid_revision_used=1, instance_revision_used=1, map_id="room")
         self.assertEqual(pub1["plan_revision"], 1)
 
         intr = CameraIntrinsics(64, 48, 50.0, 50.0, 32.0, 24.0)
@@ -124,29 +127,29 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
         T_base = pose_2d_to_matrix(0.52, 0.49, math.radians(3.0))
         frame1 = RGBDFrame(1, 2_000_000, rgb1, depth, intr, np.eye(4), T_map_base=T_base, map_id="room")
 
-        self.assertEqual(self.db.record_snapshot(0, 0, "visit-A", frame1), "first")
-        self.assertEqual(self.db.record_snapshot(0, 0, "visit-A", frame1), "same_visit")
+        self.assertEqual(self.snapshots.record_snapshot(0, 0, "visit-A", frame1), "first")
+        self.assertEqual(self.snapshots.record_snapshot(0, 0, "visit-A", frame1), "same_visit")
 
         rgb2 = np.full((48, 64, 3), 200, dtype=np.uint8)
         frame2 = RGBDFrame(2, 3_000_000, rgb2, depth, intr, np.eye(4), T_map_base=T_base, map_id="room")
-        self.assertEqual(self.db.record_snapshot(0, 0, "visit-B", frame2), "last")
+        self.assertEqual(self.snapshots.record_snapshot(0, 0, "visit-B", frame2), "last")
 
-        views = self.db.list_anchor_views()
+        views = self.snapshots.list_anchor_views()
         self.assertEqual(views[0]["status"], "fresh")
 
         # Republish an updated plan keeping the same anchor pose -> inherits first & last snapshots!
-        pub2 = self.db.publish_anchor_plan(plan_payload, grid_revision_used=1, instance_revision_used=1, map_id="room")
+        pub2 = self.snapshots.publish_anchor_plan(plan_payload, grid_revision_used=1, instance_revision_used=1, map_id="room")
         self.assertEqual(pub2["plan_revision"], 2)
         self.assertEqual(pub2["inherited_views"], 1)
 
-        with self.db.pin_snapshots_for_search() as (_, _, latest, history):
+        with self.snapshots.pin_snapshots_for_search() as (_, _, latest, history):
             self.assertEqual(len(latest), 1)
             self.assertEqual(len(history), 1)
             self.assertEqual(latest[0]["slot"], "last")
             self.assertEqual(history[0]["slot"], "first")
 
     def test_snapshot_maintainer_steady_capture_and_stale_propagation(self):
-        writer = WorldFastWriter(self.db, states=("present",), map_id="lab")
+        writer = MapWriter(self.db, self.snapshots, states=("present",), map_id="lab")
         try:
             plan_payload = {
                 "anchor_count": 1,
@@ -162,11 +165,11 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                     }
                 ],
             }
-            self.db.publish_anchor_plan(plan_payload, grid_revision_used=1, instance_revision_used=1, map_id="lab")
+            self.snapshots.publish_anchor_plan(plan_payload, grid_revision_used=0, instance_revision_used=0, map_id="lab")
 
             maintainer = SnapshotMaintainer(
                 {"enabled": True, "min_steady_frames": 2, "reload_interval_s": 0.0},
-                self.db,
+                self.snapshots,
                 writer,
             )
             T_base = pose_2d_to_matrix(1.02, 1.98, 0.02)
@@ -189,7 +192,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 "deleted_global_ids": [],
             }
             maintainer.on_frame_and_tracking(raw_moving, depth, track_present)
-            self.assertEqual(self.db.list_anchor_views()[0]["status"], "unvisited")
+            self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "unvisited")
 
             # Now steady for 2 frames -> auto-captures 'fresh'!
             meta_steady = dict(meta_fast, linear_speed_mps=0.0)
@@ -200,10 +203,10 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 maintainer.on_frame_and_tracking(raw_steady, depth, dict(track_present, frame_id=fid, timestamp_ns=ts))
 
             writer.close()
-            self.assertEqual(self.db.list_anchor_views()[0]["status"], "fresh")
+            self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "fresh")
 
             # Reopen writer and simulate global-1 becoming absent -> view must flip to 'stale'!
-            writer2 = WorldFastWriter(self.db, states=("present",), map_id="lab", reset_instances_on_start=False)
+            writer2 = MapWriter(self.db, self.snapshots, states=("present",), map_id="lab", reset_instances_on_start=False)
             maintainer.writer = writer2
             maintainer._known_present = {1: np.array([2.35, 2.0, 0.25])}
             maintainer._last_reload_mono = -1e9
@@ -223,7 +226,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             maintainer.on_frame_and_tracking(raw_away, depth, track_absent)
             writer2.close()
 
-            updated_view = self.db.list_anchor_views()[0]
+            updated_view = self.snapshots.list_anchor_views()[0]
             self.assertEqual(updated_view["status"], "stale")
             self.assertEqual(updated_view["stale_reason"], "instance_absent:global-1")
         finally:
@@ -306,7 +309,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
         T_base = pose_2d_to_matrix(v0["position"][0], v0["position"][1], v0["yaw_rad"])
         T_cam = np.eye(4, dtype=np.float64)
         T_cam[:3, 3] = [1.0, 2.0, 0.8]
-        self.db.record_snapshot(
+        self.snapshots.record_snapshot(
             v0["station_index"],
             v0["yaw_index"],
             "visit-hit",

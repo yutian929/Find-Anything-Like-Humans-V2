@@ -26,11 +26,12 @@ from falhv2.robot_adapter.models import (
     as_rigid_transform,
     base_xy_yaw_from_transform,
 )
-from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+from falhv2.map_maintainer.storage.fast_writer import MapWriter
 
 
 class SnapshotMaintainer:
-    def __init__(self, cfg: dict[str, Any], db: WorldDatabase, writer: WorldFastWriter):
+    def __init__(self, cfg: dict[str, Any], db: SnapshotMapStore, writer: MapWriter):
         self.enabled = bool(cfg.get("enabled", True))
         self.db = db
         self.writer = writer
@@ -55,9 +56,8 @@ class SnapshotMaintainer:
         self._prev_base_pose: tuple[float, float, float] | None = None
         self._steady_streak = 0
         self._known_present: dict[int, np.ndarray] = {}
-        if db.split:
-            self._known_present = {gid: np.asarray(center, dtype=np.float64)
-                                   for gid, center in db.read_present_centers().items()}
+        self._known_present = {gid: np.asarray(center, dtype=np.float64)
+                               for gid, center in db.objects.read_present_centers().items()}
 
     def _maybe_reload_views(self) -> None:
         now = time.monotonic()

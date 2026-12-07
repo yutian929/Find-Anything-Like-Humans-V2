@@ -10,10 +10,10 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation
 
-from falhv2.map_maintainer.object.cubifyanything.boxes import DepthInstance3DBoxes
-from falhv2.map_maintainer.object.cubifyanything.measurement import DepthMeasurementInfo, ImageMeasurementInfo
-from falhv2.map_maintainer.object.cubifyanything.orientation import ImageOrientation, ROT_Z
-from falhv2.map_maintainer.object.cubifyanything.sensor import PosedSensorInfo, SensorArrayInfo
+from falhv2.map_maintainer.object_map.cubifyanything.boxes import DepthInstance3DBoxes
+from falhv2.map_maintainer.object_map.cubifyanything.measurement import DepthMeasurementInfo, ImageMeasurementInfo
+from falhv2.map_maintainer.object_map.cubifyanything.orientation import ImageOrientation, ROT_Z
+from falhv2.map_maintainer.object_map.cubifyanything.sensor import PosedSensorInfo, SensorArrayInfo
 
 
 @dataclass(frozen=True)

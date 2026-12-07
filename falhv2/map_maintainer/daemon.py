@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_frames is not None:
         cfg.setdefault("runtime", {})["max_frames"] = args.max_frames
 
-    from falhv2.map_maintainer.object.maintainer import run_daemon
+    from falhv2.map_maintainer.object_map.maintainer import run_daemon
     return run_daemon(cfg)
 
 

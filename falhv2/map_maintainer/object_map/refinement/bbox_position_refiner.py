@@ -9,7 +9,7 @@ import time
 import cv2
 import numpy as np
 
-from falhv2.map_maintainer.object.runtime_support.frame_geometry import FrameGeometry
+from falhv2.map_maintainer.object_map.runtime_support.frame_geometry import FrameGeometry
 
 
 @dataclass

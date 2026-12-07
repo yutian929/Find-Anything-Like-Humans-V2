@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fast System Daemon:
 - Runs 3D perception & tracking (LingBot TRT -> Depth Edge Filter -> Cubify -> SAM2 -> YOLO -> SigLIP2 -> InstanceManager)
-- Continuously updates Unified SQLite WorldDatabase:
+- Continuously updates separate object.db and snapshot.db stores:
   * Base layer: `grid_map` (from ROS2 /map OccupancyGrid) + live camera calibration
   * Map 1: `global_instances` (Category-free 3D Object Distribution Map)
   * Map 2: `anchor_views` / `snapshots` via SnapshotMaintainer (opportunistic capture + staleness marking)
@@ -35,10 +35,11 @@ from falhv2.robot_adapter.models import (
     CameraMount,
     build_planner_camera_config,
 )
-from falhv2.map_maintainer.storage.world_store import WorldDatabase, WorldFastWriter
-from falhv2.map_maintainer.object.store import encode_tracker, restore_tracker
+from falhv2.map_maintainer.object_map.store import ObjectMapStore, encode_tracker, restore_tracker
+from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+from falhv2.map_maintainer.storage.fast_writer import MapWriter
 
-from falhv2.map_maintainer.object.perception import (
+from falhv2.map_maintainer.object_map.perception import (
     CubifyDetector,
     DinoV3Encoder,
     NvbloxProcess,
@@ -49,14 +50,14 @@ from falhv2.map_maintainer.object.perception import (
     TextRegionEncoder,
     YoloPersonSegmenter,
 )
-from falhv2.map_maintainer.object.perception.comparison_filter import ComparisonDepthFilter
-from falhv2.map_maintainer.object.perception.sam2_box_prompts import Sam2BoxPrompter
-from falhv2.map_maintainer.object.refinement import BoxPositionRefiner, RegionReconciler, SpatialMaskRefiner
-from falhv2.map_maintainer.object.runtime_support import FrameGeometry, FrameReceiver, frame_to_cubify_sample
+from falhv2.map_maintainer.object_map.perception.comparison_filter import ComparisonDepthFilter
+from falhv2.map_maintainer.object_map.perception.sam2_box_prompts import Sam2BoxPrompter
+from falhv2.map_maintainer.object_map.refinement import BoxPositionRefiner, RegionReconciler, SpatialMaskRefiner
+from falhv2.map_maintainer.object_map.runtime_support import FrameGeometry, FrameReceiver, frame_to_cubify_sample
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
-from falhv2.map_maintainer.object.tracking import InstanceManager
-from falhv2.map_maintainer.object.tracking.instance_manager import AuxiliaryChild, pool_features
-from falhv2.map_maintainer.object.vector_server import VectorQueryServer
+from falhv2.map_maintainer.object_map.tracking import InstanceManager
+from falhv2.map_maintainer.object_map.tracking.instance_manager import AuxiliaryChild, pool_features
+from falhv2.map_maintainer.object_map.vector_server import VectorQueryServer
 from falhv2.map_maintainer.visualization import RerunVisualizer
 from falhv2.map_maintainer.visualization.semantic_search import SemanticSearchViewer
 
@@ -156,8 +157,9 @@ def run_daemon(cfg: dict) -> int:
     snapshots_dir = resolve_path(snapshots_dir_raw) if snapshots_dir_raw else None
     refs_dir_raw = cfg.get("maps", {}).get("object_refs_dir")
     refs_dir = resolve_path(refs_dir_raw) if refs_dir_raw else None
-    world_db = WorldDatabase(db_path, snapshots_dir=snapshots_dir,
-                             snapshot_db_path=snapshot_db_path, object_refs_dir=refs_dir)
+    object_store = ObjectMapStore(db_path, object_refs_dir=refs_dir)
+    snapshot_store = SnapshotMapStore(object_store, snapshot_db_path or db_path.parent / "snapshot.db",
+                                      snapshots_dir=snapshots_dir)
 
     ros_bridge_cfg = cfg.get("ros_bridge", {})
     bridge = None
@@ -166,20 +168,20 @@ def run_daemon(cfg: dict) -> int:
         bridge = Ros2BridgeProcess(ros_bridge_cfg, cfg["input"])
     nvblox = NvbloxProcess(cfg["nvblox"], cfg["input"])
     receiver: FrameReceiver | None = None
-    world_writer: WorldFastWriter | None = None
+    world_writer: MapWriter | None = None
     vector_server: VectorQueryServer | None = None
     visualizer: RerunVisualizer | None = None
     search_viewer: SemanticSearchViewer | None = None
     depth_filter_executor: ThreadPoolExecutor | None = None
 
     try:
-        world_writer = WorldFastWriter(
-            world_db,
+        world_writer = MapWriter(
+            object_store, snapshot_store,
             states=world_cfg.get("states", ["present"]),
             map_id=world_cfg.get("map_id"),
-            reset_instances_on_start=bool(world_cfg.get("reset_instances_on_start", not world_db.split)),
+            reset_instances_on_start=bool(world_cfg.get("reset_instances_on_start", not object_store.split)),
         )
-        snapshot_maintainer = SnapshotMaintainer(cfg.get("snapshot_maintainer", {}), world_db, world_writer)
+        snapshot_maintainer = SnapshotMaintainer(cfg.get("snapshot_maintainer", {}), snapshot_store, world_writer)
         nvblox.start()
         receiver = FrameReceiver(cfg["input"])
         receiver.start()
@@ -236,11 +238,12 @@ def run_daemon(cfg: dict) -> int:
                 print(f"[object_map] tokenizer warmup warning: {exc}", flush=True)
 
         instance_manager = InstanceManager(cfg.get("instance_tracking", {}))
-        if world_db.split and not bool(world_cfg.get("reset_instances_on_start", False)):
+        if object_store.split and not bool(world_cfg.get("reset_instances_on_start", False)):
             # The live SLAM identity must be checked before restoring reference clouds.
             deadline = time.monotonic() + 20.0
             while (receiver.latest_grid is None or receiver.latest_rgbd is None) and time.monotonic() < deadline:
-                bridge.check()
+                if bridge is not None:
+                    bridge.check()
                 receiver.get_latest_rgbd(-1, timeout=0.5)
             live_grid = receiver.latest_grid
             if live_grid is None:
@@ -250,13 +253,13 @@ def run_daemon(cfg: dict) -> int:
             live_camera = _extract_camera_config_from_frame(receiver.latest_rgbd)
             if live_camera is None:
                 raise RuntimeError("Live camera calibration unavailable; refusing unsafe object restoration")
-            checkpoint = world_db.load_tracking_checkpoint(
+            checkpoint = object_store.load_tracking_checkpoint(
                 map_id=live_grid.map_id, grid_sha256=live_grid.content_sha256,
                 camera_config=live_camera)
             if checkpoint is not None:
                 count = restore_tracker(instance_manager, checkpoint)
                 print(f"[object_map] restored {count} global instances with references", flush=True)
-            elif world_db.get_world_summary().get("present_objects", 0):
+            elif object_store.get_world_summary().get("present_objects", 0):
                 raise RuntimeError("Object database has instances but no valid tracker checkpoint; use --reset-objects")
         filter_cfg = cfg.get("object_filter", {})
         person_cfg = filter_cfg.get("person", {})
@@ -299,14 +302,15 @@ def run_daemon(cfg: dict) -> int:
         last_map_id: str | None = None
         camera_calibrated = False
         terminal_cfg = cfg["runtime"].get("terminal_output", {})
-        print(f"[object_map] ready; world_db={world_db.path} session={world_writer.session_id[:8]}", flush=True)
+        print(f"[object_map] ready; object_db={object_store.path} session={world_writer.session_id[:8]}", flush=True)
 
         while True:
-            bridge.check()
+            if bridge is not None:
+                bridge.check()
             nvblox.check()
             world_writer.check()
-            if world_db.split:
-                world_db.reconcile_object_events()
+            if object_store.split:
+                snapshot_store.reconcile_object_events()
 
             # Check for SLAM 2D OccupancyGrid updates even when camera is temporarily idle
             grid_update = receiver.pop_changed_grid()
@@ -575,7 +579,7 @@ def run_daemon(cfg: dict) -> int:
                 last_tracking_snapshot = tracking_snapshot
                 last_map_id = frame.meta.get("map_id")
                 checkpoint_blob = None
-                if world_db.split:
+                if object_store.split:
                     cur_sig = (
                         len(instance_manager.globals),
                         sum(int(g.geometry_version) for g in instance_manager.globals.values()),
@@ -646,7 +650,7 @@ def run_daemon(cfg: dict) -> int:
         if vector_server is not None:
             vector_server.close()
         if world_writer is not None:
-            if world_db.split and last_tracking_snapshot is not None:
+            if object_store.split and last_tracking_snapshot is not None:
                 try:
                     world_writer.submit_instances(
                         last_tracking_snapshot,

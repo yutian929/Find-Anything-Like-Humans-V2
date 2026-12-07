@@ -12,7 +12,7 @@ from scipy.ndimage import label as label_volume
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from falhv2.map_maintainer.object.runtime_support.frame_geometry import FrameGeometry
+from falhv2.map_maintainer.object_map.runtime_support.frame_geometry import FrameGeometry
 
 
 _NEIGHBORS = np.asarray([

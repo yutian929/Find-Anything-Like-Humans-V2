@@ -3,7 +3,7 @@ import torch
 from functools import partial
 from torch import nn
 
-from falhv2.map_maintainer.object.cubifyanything.vit import ViT
+from falhv2.map_maintainer.object_map.cubifyanything.vit import ViT
 
 import copy
 import itertools
@@ -15,11 +15,11 @@ import warnings
 
 from torch import nn
 
-from falhv2.map_maintainer.object.cubifyanything.boxes import GeneralInstance3DBoxes, DepthInstance3DBoxes
-from falhv2.map_maintainer.object.cubifyanything.instances import Instances3D
-from falhv2.map_maintainer.object.cubifyanything.measurement import WhitenedDepthMeasurementInfo
-from falhv2.map_maintainer.object.cubifyanything.pos import CameraRayEmbedding
-from falhv2.map_maintainer.object.cubifyanything.transforms import euler_angles_to_matrix
+from falhv2.map_maintainer.object_map.cubifyanything.boxes import GeneralInstance3DBoxes, DepthInstance3DBoxes
+from falhv2.map_maintainer.object_map.cubifyanything.instances import Instances3D
+from falhv2.map_maintainer.object_map.cubifyanything.measurement import WhitenedDepthMeasurementInfo
+from falhv2.map_maintainer.object_map.cubifyanything.pos import CameraRayEmbedding
+from falhv2.map_maintainer.object_map.cubifyanything.transforms import euler_angles_to_matrix
 
 def box_cxcywh_to_xyxy(x):
     x_c, y_c, w, h = x.unbind(-1)

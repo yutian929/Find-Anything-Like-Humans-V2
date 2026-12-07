@@ -39,7 +39,7 @@ from falhv2.robot_adapter.models import (
     GridData,
     build_planner_camera_config,
 )
-from falhv2.map_maintainer.storage.world_store import WorldDatabase
+from falhv2.map_maintainer.object_map.store import ObjectMapStore
 
 
 @dataclass(frozen=True)
@@ -341,7 +341,7 @@ def sync_world_db_once(options) -> int:
         if node.latest_grid_data is None:
             raise TimeoutError(f"Did not receive OccupancyGrid on {options.map_topic} within {options.sync_timeout_s}s")
 
-        db = WorldDatabase(options.sync_world_db_once)
+        db = ObjectMapStore(options.sync_world_db_once)
         grid_rev = db.upsert_grid(node.latest_grid_data)
         cam_synced = False
         if node.color_info is not None and cam_mount is not None:

@@ -168,29 +168,12 @@ class ConfigBoundaryTests(unittest.TestCase):
         source = (
             "import sys; import falhv2.capabilities.visual_search.model_clients.cubify_anything; "
             "import falhv2.capabilities.anchor_planning.anchor_verification; "
-            "import falhv2.map_maintainer.visualization.map_editor; import falhv2.map_maintainer.visualization.camera_parameters; "
+            "import falhv2.map_maintainer.visualization.camera_parameters; "
             "assert not any(n == 'falhv2.capabilities.anchor_planning.legacy_config' or n.startswith('falhv2.capabilities.anchor_planning.legacy_config.') for n in sys.modules)"
         )
         result=subprocess.run([sys.executable,"-c",source],
                               cwd=Path(__file__).resolve().parents[2],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
-
-    def test_two_config_files_dispatch_without_global_mutation(self):
-        from falhv2.map_maintainer.visualization import map_editor
-
-        default_map = settings.MAP_PATH
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for index in (1, 2):
-                config = root / f"experiment{index}.py"
-                config.write_text(f"MAP_PATH = 'map{index}.json'\n")
-                with patch.object(map_editor, "main", return_value=0) as run:
-                    args = ["--config", str(config), "--task", "map-editor", "--port", "8765"]
-                    self.assertEqual(entrypoint.main(args), 0)
-                run.assert_called_once_with(
-                    ["--port", "8765"], page_path=settings.EDITOR_PAGE,
-                    map_path=root / f"map{index}.json")
-                self.assertEqual(settings.MAP_PATH, default_map)
 
     def test_selected_config_controls_actual_planning(self):
         with tempfile.TemporaryDirectory() as folder:
