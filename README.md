@@ -189,6 +189,21 @@ bash robot.sh down
 - **默认重启不丢物体**：`configs/falhv2.yaml` 中 `map_maintainer.reset_objects_on_start: false`。物体状态变化或每隔 `checkpoint_interval_frames`（默认 30 帧）以及服务优雅退出时，均会以无 `pickle` 的 `msgpack + zlib` 格式落盘至 `data/maps/object_refs/`；重启时自动校验 SLAM 地图与相机标定签名后再恢复。
 - **跨地图同步**：`object.db` 中的物体增删/位移事件会写入 `object_events`，`snapshot.db` 维护进程按游标回放事件，自动将受影响的锚点视角标为 `stale`。
 
+### L2 ZMQ 接口与数据对齐
+
+L2 使用两个本机 IPC socket。控制端点 `ipc:///tmp/falhv2_robot_rpc.ipc` 在 `configs/falhv2.yaml` 中设置；传感流端点 `ipc:///tmp/falhv2_robot_stream.ipc` 在 `configs/robots/realman.yaml` 中设置。上层先查询控制端点的 `health`，从响应中取得实际传感流地址。两端点都只接受 `ipc://`，没有 L2 HTTP 端口。
+
+**控制请求（REQ → ROUTER，msgpack）：**每次请求发送一个 msgpack 字典 `{"version": 2, "method": "get_pose", "params": {}}`；响应是 `{"ok": true, "result": {...}}` 或 `{"ok": false, "error": "..."}`。`health` 返回 `protocol_version`、`stream_endpoint`、`grid_ready`、`rgbd_ready`，RealMan 还返回 `bridge_running`；其余方法为 `get_robot_spec`、`get_camera_calibration`、`get_pose`、`get_occupancy_grid`、`navigate_to_pose`。导航参数是 `x`、`y`、`yaw_rad`、`timeout_s`、`settle_s`、`dry_run`，目标坐标默认位于 `map` 帧。
+
+**传感流（PUB → SUB，ZMQ multipart）：**
+
+| Topic | 消息帧 | 内容 |
+| --- | --- | --- |
+| `rgbd.pose` | `[topic, msgpack(meta), rgb_bytes, depth_bytes]` | `meta.type="rgbd_pose"`，另含版本 2、`frame_id`/`timestamp_ns`、图像尺寸、`color_intr`/`depth_intr`、编码、`depth_scale_m`、`T_map_camera`、`T_map_base`、`T_base_camera`、速度、坐标帧名和同步状态。RGB 为按 `height × width × 3` 排列的 `uint8/rgb8`；深度为按 `height × width` 排列的小端 `uint16/z16`，乘 `depth_scale_m` 得米。 |
+| `slam.grid` | `[topic, msgpack(grid)]` | `grid.type="slam_grid"`，另含 `map_id`、`revision`、`width`、`height`、`resolution`、`origin`、`rows`、`content_sha256`、`timestamp_ns`。`rows[0]` 是地图上边（+Y），`.`/`#`/`?` 分别为空闲/占据/未知。栅格更新时发布，并每 2 秒重发最近一份。 |
+
+**对齐规则：**彩色压缩图和深度图按 ROS header 时间戳近似同步，默认最大偏差 `15 ms`。桥接节点用**彩色图时间戳**查询 `map ← camera` 与 `map ← base` 的 TF，最多等 `150 ms`；缺 TF 的帧丢弃。彩色图和深度图必须有一致的相机 frame 与宽高；两路 `CameraInfo` 使用最近收到的值，检查 frame、宽高、内参一致及零畸变，**未按图像时间戳匹配 CameraInfo**。发布前把彩色图解码为 RGB，深度整理为连续小端数组，计算 `T_base_camera = inverse(T_map_base) × T_map_camera`。`frame_id` 和 `timestamp_ns` 均取彩色图时间戳，`sync.depth_timestamp_ns` 保留原深度时间戳。`/odom` 速度使用最新收到的值，**没有按图像时间戳插值**；`slam.grid` 也独立于 RGB-D 发布，并不与每帧图像配对。若 ROS 栅格原点有旋转，发布前会重采样为轴对齐栅格。相机标定请求只接受最近 2 秒的 RGB-D/TF 元数据。
+
 ---
 
 ## 五、运行测试
