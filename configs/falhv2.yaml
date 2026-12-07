@@ -5,11 +5,8 @@ maps:
   object_db: ./data/maps/object.db
   snapshot_db: ./data/maps/snapshot.db
   snapshots_dir: ./data/maps/snapshots
-  object_refs_dir: ./data/maps/object_refs
 map_maintainer:
-  perception_config: ./configs/perception.yaml
   reset_objects_on_start: false
-  checkpoint_interval_frames: 30
 outputs_dir: ./outputs
 planner:
   yaw_step_deg: 30.0

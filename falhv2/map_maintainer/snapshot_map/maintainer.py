@@ -1,27 +1,14 @@
-"""Fast-system maintainer for Map 2 (Anchor Snapshot Map):
-1. Watches active anchor skeleton in world.sqlite3 (auto-reloads on new plan_revision).
-2. Opportunistically & upon arrival captures RGB + LingBot-refined depth when base pose is within
-   planned (station, yaw) tolerance AND motion is steady (anti-blur speed & frame-delta gates).
-3. Propagates cross-map staleness: when Map 1 (Object Distribution Map) marks an instance absent
-   or promotes a new instance inside a fresh anchor view's frustum, marks that anchor view 'stale'.
-"""
+"""Anchor snapshot maintenance from standard map-frame RGB-D frames and object updates."""
 from __future__ import annotations
 
 import math
-from pathlib import Path
-import sys
 import time
 from typing import Any
 import uuid
 
 import numpy as np
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.append(str(REPO_ROOT))
-
 from falhv2.robot_adapter.models import (
-    CameraIntrinsics,
     RGBDFrame,
     as_rigid_transform,
     base_xy_yaw_from_transform,
@@ -82,9 +69,10 @@ class SnapshotMaintainer:
 
     def on_frame_and_tracking(
         self,
-        raw_frame: Any,
-        refined_depth_m: np.ndarray,
+        frame: RGBDFrame,
         tracking_snapshot: dict[str, Any] | None,
+        *,
+        depth_m: np.ndarray | None = None,
     ) -> None:
         if not self.enabled:
             return
@@ -98,18 +86,16 @@ class SnapshotMaintainer:
             self._update_known_instances(tracking_snapshot, emit_stale=True)
 
         # 2. Check robot base pose & motion steadiness for Map 2 auto-capture
-        meta = raw_frame.meta
-        t_base_raw = meta.get("T_map_base")
-        if t_base_raw is None:
+        if frame.T_map_base is None:
             return
         try:
-            T_base = as_rigid_transform(t_base_raw, "T_map_base")
+            T_base = as_rigid_transform(frame.T_map_base, "T_map_base")
         except ValueError:
             return
         bx, by, byaw = base_xy_yaw_from_transform(T_base)
 
-        lin_spd = float(meta.get("linear_speed_mps", 0.0))
-        ang_spd = float(meta.get("angular_speed_rps", 0.0))
+        lin_spd = float(frame.linear_speed_mps)
+        ang_spd = float(frame.angular_speed_rps)
         odom_steady = (lin_spd <= self.max_linear_speed_mps) and (ang_spd <= self.max_angular_speed_rps)
 
         step_steady = True
@@ -141,16 +127,6 @@ class SnapshotMaintainer:
             return
 
         # Check all views within capture tolerance
-        intr_meta = meta["color_intr"]
-        intrinsics = CameraIntrinsics(
-            width=int(intr_meta["width"]),
-            height=int(intr_meta["height"]),
-            fx=float(intr_meta["fx"]),
-            fy=float(intr_meta["fy"]),
-            cx=float(intr_meta["ppx"]),
-            cy=float(intr_meta["ppy"]),
-        )
-
         for v in self._views:
             si, yi = int(v["station_index"]), int(v["yaw_index"])
             key = (si, yi)
@@ -171,16 +147,16 @@ class SnapshotMaintainer:
                 continue
 
             snap_frame = RGBDFrame(
-                frame_id=int(raw_frame.frame_id),
-                timestamp_ns=int(raw_frame.timestamp_ns),
-                rgb=raw_frame.rgb.copy(),
-                depth_m=np.asarray(refined_depth_m, dtype=np.float32).copy(),
-                intrinsics=intrinsics,
-                T_map_camera=raw_frame.T_map_camera.astype(np.float64),
+                frame_id=int(frame.frame_id),
+                timestamp_ns=int(frame.timestamp_ns),
+                rgb=frame.rgb.copy(),
+                depth_m=np.asarray(frame.depth_m if depth_m is None else depth_m, dtype=np.float32).copy(),
+                intrinsics=frame.intrinsics,
+                T_map_camera=frame.T_map_camera.astype(np.float64),
                 T_map_base=T_base,
-                map_id=meta.get("map_id"),
-                camera_frame=str(meta.get("camera_frame", "head_cam_color_optical_frame")),
-                clock_domain="unix",
+                map_id=frame.map_id,
+                camera_frame=frame.camera_frame,
+                clock_domain=frame.clock_domain,
                 linear_speed_mps=lin_spd,
                 angular_speed_rps=ang_spd,
             )

@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from dataclasses import replace
 import unittest
 
 import numpy as np
@@ -175,15 +175,9 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             T_base = pose_2d_to_matrix(1.02, 1.98, 0.02)
             rgb = np.zeros((48, 64, 3), dtype=np.uint8)
             depth = np.ones((48, 64), dtype=np.float32) * 1.5
-            meta_fast = {
-                "color_intr": {"width": 64, "height": 48, "fx": 50.0, "fy": 50.0, "ppx": 32.0, "ppy": 24.0},
-                "T_map_base": T_base.tolist(),
-                "linear_speed_mps": 0.30,  # Moving too fast -> must NOT capture
-                "angular_speed_rps": 0.0,
-                "map_id": "lab",
-            }
-            raw_moving = SimpleNamespace(
-                frame_id=1, timestamp_ns=10_000, rgb=rgb, T_map_camera=np.eye(4), meta=meta_fast
+            raw_moving = RGBDFrame(
+                1, 10_000, rgb, depth, CameraIntrinsics(64, 48, 50.0, 50.0, 32.0, 24.0),
+                np.eye(4), T_map_base=T_base, map_id="lab", linear_speed_mps=0.30,
             )
             track_present = {
                 "frame_id": 1,
@@ -191,16 +185,14 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 "globals": [{"id": 1, "state": "present", "corners": _box_corners([2.2, 1.9, 0.1], [2.5, 2.1, 0.4])}],
                 "deleted_global_ids": [],
             }
-            maintainer.on_frame_and_tracking(raw_moving, depth, track_present)
+            maintainer.on_frame_and_tracking(raw_moving, track_present)
             self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "unvisited")
 
             # Now steady for 2 frames -> auto-captures 'fresh'!
-            meta_steady = dict(meta_fast, linear_speed_mps=0.0)
             for fid, ts in ((2, 20_000), (3, 30_000)):
-                raw_steady = SimpleNamespace(
-                    frame_id=fid, timestamp_ns=ts, rgb=rgb, T_map_camera=np.eye(4), meta=meta_steady
-                )
-                maintainer.on_frame_and_tracking(raw_steady, depth, dict(track_present, frame_id=fid, timestamp_ns=ts))
+                steady = replace(raw_moving, frame_id=fid, timestamp_ns=ts, linear_speed_mps=0.0)
+                maintainer.on_frame_and_tracking(
+                    steady, dict(track_present, frame_id=fid, timestamp_ns=ts))
 
             writer.close()
             self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "fresh")
@@ -216,14 +208,11 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 "globals": [{"id": 1, "state": "absent", "corners": _box_corners([2.2, 1.9, 0.1], [2.5, 2.1, 0.4])}],
                 "deleted_global_ids": [],
             }
-            raw_away = SimpleNamespace(
-                frame_id=4,
-                timestamp_ns=40_000,
-                rgb=rgb,
-                T_map_camera=np.eye(4),
-                meta=dict(meta_steady, T_map_base=pose_2d_to_matrix(0.0, 0.0, 0.0).tolist()),
+            raw_away = replace(
+                raw_moving, frame_id=4, timestamp_ns=40_000, linear_speed_mps=0.0,
+                T_map_base=pose_2d_to_matrix(0.0, 0.0, 0.0),
             )
-            maintainer.on_frame_and_tracking(raw_away, depth, track_absent)
+            maintainer.on_frame_and_tracking(raw_away, track_absent)
             writer2.close()
 
             updated_view = self.snapshots.list_anchor_views()[0]

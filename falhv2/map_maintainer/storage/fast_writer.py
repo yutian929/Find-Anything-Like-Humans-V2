@@ -2,41 +2,13 @@
 from __future__ import annotations
 
 from collections import deque
-from contextlib import closing, contextmanager
-from dataclasses import asdict
 import fcntl
-import hashlib
-import json
-import math
-import os
-from pathlib import Path
-import queue
-import shutil
-import sqlite3
-import tempfile
 import threading
-import time
-from typing import Any, Iterator, Sequence
-import uuid
+from typing import Any, Sequence
 
-import cv2
-import numpy as np
-
-from falhv2.robot_adapter.models import (
-    CameraIntrinsics,
-    GridData,
-    RGBDFrame,
-    as_rigid_transform,
-    base_xy_yaw_from_transform,
-)
-
+from falhv2.robot_adapter.models import GridData, RGBDFrame
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
-from falhv2.map_maintainer.storage.sqlite_common import (
-    SCHEMA_VERSION, VALID_INSTANCE_STATES, VALID_VIEW_STATUSES, _DDL,
-    _instance_to_row, _link_or_copy, _calibration_compatible,
-    _planning_scene_compatible, _object_bounds_compatible,
-)
 
 
 class MapWriter:
@@ -54,7 +26,7 @@ class MapWriter:
         *,
         states: Sequence[str] = ("present",),
         map_id: str | None = None,
-        reset_instances_on_start: bool = True,
+        reset_instances_on_start: bool = False,
     ):
         self.objects = db
         self.snapshots = snapshots
@@ -90,11 +62,10 @@ class MapWriter:
         *,
         map_id: str | None = None,
         camera_config: dict[str, Any] | None = None,
-        checkpoint_blob: bytes | None = None,
     ) -> None:
         self.check()
         with self._cond:
-            self._pending_instances = (tracking_snapshot, map_id or self.map_id, camera_config, checkpoint_blob)
+            self._pending_instances = (tracking_snapshot, map_id or self.map_id, camera_config)
             self._cond.notify()
 
     def enqueue_snapshot(
@@ -143,8 +114,6 @@ class MapWriter:
                 )
                 if self._reset_on_start:
                     self.snapshots.mark_all_stale("object_map_reset")
-                self.objects.prune_object_refs()
-                last_refs_prune = time.monotonic()
                 self._ready.set()
 
                 while True:
@@ -169,14 +138,10 @@ class MapWriter:
                     if grid is not None:
                         self.objects.upsert_grid(grid)
                     if inst is not None:
-                        snap, mid, cam_cfg, checkpoint_blob = inst
+                        snap, mid, cam_cfg = inst
                         self.objects.publish_instances(
                             snap, states=self.states, map_id=mid, camera_config=cam_cfg,
-                            checkpoint_blob=checkpoint_blob,
                         )
-                        if self.objects.split and time.monotonic() - last_refs_prune >= 30:
-                            self.objects.prune_object_refs()
-                            last_refs_prune = time.monotonic()
                     if event is not None:
                         kind, payload = event
                         if kind == "snapshot":

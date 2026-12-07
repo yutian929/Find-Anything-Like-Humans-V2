@@ -17,7 +17,7 @@ Robot-independent dual-map object search CLI.
 
 Core services & maps:
   status                    Show object.db / snapshot.db summary and service health
-  map-daemon                Run persistent dual-map maintainer (--reset-objects / --keep-objects)
+  map-daemon                L3 algorithm entry point (currently unimplemented)
   map-reset                 Reset persisted global_instances (--all to also clear snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
 
@@ -25,7 +25,7 @@ L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
   list-anchors              List planned anchor views and freshness status
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
-  vector-search <query>     Fast SigLIP2 vector search over object.db (alias: vector-query)
+  vector-search <query>     Query configured vector service when installed (alias: vector-query)
   navigate                  Navigate to an anchor (--station/--yaw) or (--x/--y/--yaw-deg)
   pose                      Query current robot pose in map frame
 

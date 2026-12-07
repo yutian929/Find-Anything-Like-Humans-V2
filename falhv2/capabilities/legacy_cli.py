@@ -5,9 +5,6 @@ Examples:
   # Check unified world.sqlite3 & service status
   python -m falhv2 status
 
-  # Start Fast System daemon (in `conda activate falhv2`)
-  python -m falhv2 fast-daemon
-
   # Start persistent Valen CUDA HTTP server (in `conda activate falhv2`)
   python -m falhv2 valen-serve
 
@@ -46,7 +43,6 @@ from falhv2.paths import config_path, runtime_root
 
 REPO_ROOT = runtime_root()
 DEFAULT_SLOW_CONFIG = config_path("legacy_capabilities.yaml")
-DEFAULT_FAST_CONFIG = config_path("perception.yaml")
 
 
 def _print_json(data) -> None:
@@ -118,12 +114,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp = sub.add_parser("import-scene", help="Import an offline scene JSON (grid + objects) into world.sqlite3")
     p_imp.add_argument("--scene", type=Path, required=True)
 
-    p_fast = sub.add_parser("fast-daemon", help="Run Fast System 3D perception & dual-map daemon (conda env `falhv2`)")
-    p_fast.add_argument("--fast-config", type=Path, default=DEFAULT_FAST_CONFIG)
-    p_fast.add_argument("--max-frames", type=int, default=None)
-    p_fast.add_argument("--no-ros-bridge", action="store_true")
-    p_fast.add_argument("--rerun-mode", choices=("off", "connect", "spawn", "save"), default=None)
-
     p_vserve = sub.add_parser("valen-serve", help="Run persistent Native CUDA Valen /v1/decisions server (use in conda env `falhv2`)")
     p_vserve.add_argument("--host", default="127.0.0.1")
     p_vserve.add_argument("--port", type=int, default=18765)
@@ -193,20 +183,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     cmd = args.command
-
-    if cmd == "fast-daemon":
-        from falhv2.map_maintainer.object_map.maintainer import main as run_fast
-
-        fast_argv = ["--config", str(args.fast_config)]
-        if args.world_db is not None:
-            fast_argv.extend(["--world-db", str(args.world_db)])
-        if args.max_frames is not None:
-            fast_argv.extend(["--max-frames", str(args.max_frames)])
-        if args.no_ros_bridge:
-            fast_argv.append("--no-ros-bridge")
-        if args.rerun_mode is not None:
-            fast_argv.extend(["--rerun-mode", args.rerun_mode])
-        return run_fast(fast_argv)
 
     from falhv2.agent import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit, run_active_find
 

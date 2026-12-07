@@ -27,7 +27,6 @@ Find-Anything-Like-Humans-V2/
 │
 ├── configs/                         # 唯一配置源（falhv2/resources/configs 软链指向此处）
 │   ├── falhv2.yaml                  # 全局主配置：L2 地址、models_dir、双库路径、服务端口
-│   ├── perception.yaml              # L3 感知管线参数（深度精修、检测、分割、追踪、滤波）
 │   ├── robots/realman.yaml          # RealMan 专属配置（ROS2 话题、底盘尺寸、实时 CameraInfo 与动态相机 TF）
 │   └── requirements-unified-orin.txt # Jetson Orin 统一环境依赖清单
 │
@@ -49,17 +48,14 @@ Find-Anything-Like-Humans-V2/
 │   ├── map_maintainer/              # [L3] 双地图维护层
 │   │   ├── daemon.py                # `falhv2 map-daemon` 常驻守护进程入口
 │   │   ├── object_map/              # 地图 1：无类别 3D 物体分布图
-│   │   │   ├── maintainer.py        # 实时感知→追踪→去重→状态更新主循环
-│   │   │   ├── store.py             # ObjectMapStore 门面 & 无 pickle 便携式 Checkpoint
-│   │   │   ├── perception/          # LingBot-Depth / Cubify / SAM2 / SigLIP2 / YOLO
-│   │   │   ├── tracking/            # GlobalInstance / OBB / ReferenceView 多视角关联与状态机
-│   │   │   ├── refinement/          # 掩码与 3D 框空间精修
-│   │   │   └── vector_server.py     # HTTP 向量检索服务（默认 :18761）
+│   │   │   ├── contracts.py         # L2 帧输入与完整物体地图输出约定
+│   │   │   ├── maintainer.py        # 新算法接入点（当前未实现）
+│   │   │   └── store.py             # ObjectMapStore：object.db 读写与历史物体查询
 │   │   ├── snapshot_map/            # 地图 2：锚点视觉快照图
 │   │   │   ├── maintainer.py        # 到点防模糊抓拍 + 跨地图事件回放标脏 (stale)
 │   │   │   └── store.py             # SnapshotMapStore 门面
-│   │   ├── storage/world_store.py   # SQLite WAL 双库事务协调器（object.db / snapshot.db）
-│   │   └── visualization/           # Rerun / 语义检索可视化
+│   │   ├── storage/               # SQLite 公共字段与双地图异步写入器
+│   │   └── visualization/         # 相机参数工具与锚点计划页面
 │   │
 │   └── robot_adapter/               # [L2] 机器人适配层
 │       ├── base.py                  # RobotAdapterBase 抽象基类
@@ -74,8 +70,7 @@ Find-Anything-Like-Humans-V2/
 │       └── ros2/                    # RealMan 专属 ROS2 桥接与 Nav2 封装（L3/L4 不直接导入）
 │
 ├── data/maps/                       # 运行时持久化目录（git 忽略）
-│   ├── object.db                    # 2D 栅格、全局物体、变更事件、追踪 Checkpoint 索引
-│   ├── object_refs/                 # 版本化无 pickle 物体引用特征与点云 (msgpack+zlib)
+│   ├── object.db                    # 2D 栅格、全局物体与变更事件
 │   ├── snapshot.db                  # 锚点计划、视角新鲜度、快照索引与游标
 │   └── snapshots/                   # 锚点 RGB-D 快照文件
 │
@@ -131,10 +126,12 @@ export FALHV2_MODELS_DIR=/your/path/to/models_weights
 bash robot.sh realman
 # bash robot.sh mock
 
-# Step 2: 启动与机器人型号无关的 FALHv2 常驻服务（双地图维护 + Valen 服务）
-bash falhv2.sh up
+# Step 2: 新的 L3 算法接入后，再启动双地图维护服务
+# bash falhv2.sh up
 ```
 
+> **当前状态**：旧的物体地图算法已删除，`map-daemon` 会报未实现；L2、离线导图、规划与数据库读取仍可独立使用。新算法接入后可使用以下启动选项：
+>
 > **常用启动选项**：
 > - `FALHV2_START_VALEN=0 bash falhv2.sh up`：仅启动双地图维护，不启动 Valen 服务（节省显存）。
 > - `bash falhv2.sh up --reset-objects`：启动时清空上次持久化的物体实例（默认保留不清空）。
@@ -152,7 +149,7 @@ falhv2 plan-anchors
 # 查看所有锚点视角及快照新鲜度（fresh / stale / unvisited）
 falhv2 list-anchors
 
-# 快速语义向量检索（查询 object.db，毫秒级）
+# 向量服务随旧算法移除，待新算法提供向量端口后使用
 falhv2 vector-search "蓝色马克杯"
 
 # Valen VLM 视觉后检索（查询 snapshot.db 锚点快照，输出 3D 坐标）
@@ -183,10 +180,10 @@ bash robot.sh down
 
 ## 四、配置与双地图持久化
 
-- **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`，物体追踪引用保存在 `object_refs/`。
+- **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`。
 - **单一配置源**：所有配置均在 `configs/` 下维护（`falhv2/resources/configs` 为指向 `configs/` 的软链接，避免漂移）。离开源码目录部署时可用 `FALHV2_HOME` 指定数据与自定义配置目录。
 - **L2 只使用 ZMQ**：`configs/falhv2.yaml` 的 `robot_adapter.rpc_endpoint` 指向本机 IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）；`configs/robots/realman.yaml` 的 `stream_endpoint` 指向 RGB-D 和栅格的 PUB/SUB socket。启动脚本与 L3/L4 均使用控制 socket 查询健康状态和数据流地址。
-- **默认重启不丢物体**：`configs/falhv2.yaml` 中 `map_maintainer.reset_objects_on_start: false`。物体状态变化或每隔 `checkpoint_interval_frames`（默认 30 帧）以及服务优雅退出时，均会以无 `pickle` 的 `msgpack + zlib` 格式落盘至 `data/maps/object_refs/`；重启时自动校验 SLAM 地图与相机标定签名后再恢复。
+- **L3 算法待接入**：旧的物体检测、分割与跟踪实现已移除。`falhv2 map-daemon` 会明确报未实现；接入方式见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。`object.db` 的历史物体保留供新算法对照，当前不再生成跟踪器 checkpoint。
 - **跨地图同步**：`object.db` 中的物体增删/位移事件会写入 `object_events`，`snapshot.db` 维护进程按游标回放事件，自动将受影响的锚点视角标为 `stale`。
 
 ---
@@ -194,7 +191,7 @@ bash robot.sh down
 ## 五、运行测试
 
 ```bash
-# 新架构与验收测试（双地图、L2 Mock ZMQ、便携 Checkpoint、CLI、层级边界）
+# 新架构与验收测试（双地图、L2 Mock ZMQ、CLI、层级边界）
 python -B -m unittest discover -s tests -p "test_*.py" -v
 
 # 历史核心算法回归测试
