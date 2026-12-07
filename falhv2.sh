@@ -58,7 +58,7 @@ stop() {
   local service=$1
   if active "$service"; then
     kill "$(cat ".run/$service.pid")"
-    for _ in $(seq 1 15); do active || break; sleep 1; done
+    for _ in $(seq 1 15); do active "$service" || break; sleep 1; done
   fi
   rm -f ".run/$service.pid"
 }

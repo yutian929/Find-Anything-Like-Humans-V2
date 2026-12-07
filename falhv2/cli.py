@@ -26,7 +26,7 @@ L4 capabilities:
   list-anchors              List planned anchor views and freshness status
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
   vector-search <query>     Fast SigLIP2 vector search over object.db (alias: vector-query)
-  navigate                  Navigate to an anchor (--station/--yaw-index) or (--x/--y/--yaw-deg)
+  navigate                  Navigate to an anchor (--station/--yaw) or (--x/--y/--yaw-deg)
   pose                      Query current robot pose in map frame
 
 L5 agent & developer tools:
