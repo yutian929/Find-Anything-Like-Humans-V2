@@ -31,7 +31,6 @@ class RealManAdapter(RobotAdapterBase):
             "rgbd_endpoint": self.stream_endpoint,
             "rgbd_topic": "rgbd.pose",
             "grid_topic": "slam.grid",
-            "mask_endpoint": self.config.get("mask_endpoint", "ipc:///tmp/nvblox_dynamic_mask.ipc"),
         }
         ros = dict(self.config.get("ros2", {}))
         ros["launch"] = True

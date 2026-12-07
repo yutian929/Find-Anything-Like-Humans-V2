@@ -1,5 +1,4 @@
 stream_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
-mask_endpoint: ipc:///tmp/nvblox_dynamic_mask.ipc
 robot_spec:
   robot:
     footprint_width_m: 0.512
