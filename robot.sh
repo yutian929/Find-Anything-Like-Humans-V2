@@ -18,8 +18,6 @@ find_python() {
 }
 
 PYTHON_BIN=$(find_python)
-PORT=${FALHV2_ROBOT_PORT:-18760}
-
 active() {
   [[ -f "$pidfile" ]] || return 1
   local pid
@@ -41,13 +39,13 @@ case "$action" in
     [[ -n "$robot" ]] || { echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2; }
     [[ -f "configs/robots/$robot.yaml" || "$robot" == mock ]] || { echo "unknown robot: $robot" >&2; exit 2; }
     if active; then echo "robot adapter already running (pid $(cat "$pidfile"))"; exit 0; fi
-    nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" --port "$PORT" > "$logfile" 2>&1 < /dev/null &
+    nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" > "$logfile" 2>&1 < /dev/null &
     echo $! > "$pidfile"
     echo "$robot" > "$namefile"
     ready=0
     for _ in $(seq 1 30); do
       if ! active; then cat "$logfile"; exit 1; fi
-      if curl -fsS "http://127.0.0.1:${PORT}/health" 2>/dev/null | "$PYTHON_BIN" -c 'import json,sys; h=json.load(sys.stdin); sys.exit(0 if h.get("grid_ready") and h.get("rgbd_ready") else 1)' 2>/dev/null; then
+      if "$PYTHON_BIN" -c 'import yaml; from falhv2.paths import config_path; from falhv2.robot_adapter.client import RobotAdapterClient; c=yaml.safe_load(config_path("falhv2.yaml").read_text()); h=RobotAdapterClient(c["robot_adapter"]["rpc_endpoint"], timeout_s=0.8).health(); assert h.get("grid_ready") and h.get("rgbd_ready")' 2>/dev/null; then
         ready=1; break
       fi
       sleep 1
@@ -59,7 +57,7 @@ case "$action" in
       rm -f "$pidfile" "$namefile"
       exit 1
     fi
-    echo "robot adapter $robot running (pid $(cat "$pidfile"), port $PORT)"
+    echo "robot adapter $robot running (pid $(cat "$pidfile"))"
     ;;
   down)
     if active; then

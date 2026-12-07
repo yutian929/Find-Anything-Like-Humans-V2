@@ -18,6 +18,7 @@ import yaml
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.robot_adapter.client import RobotAdapterClient
+from falhv2.robot_adapter.base import DEFAULT_RPC_ENDPOINT, PROTOCOL_VERSION
 from falhv2.capabilities.visual_search import HttpValenClient, build_valen_client, search_snapshots_in_db
 from falhv2.paths import config_path, resolve_path
 
@@ -157,7 +158,7 @@ class CapabilityRegistry:
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
         self.robot_profile_path = _resolve_repo_path(self.cfg["profiles"]["robot"]) if self.cfg.get("profiles") else None
         self.camera_profile_path = _resolve_repo_path(self.cfg["profiles"]["camera"]) if self.cfg.get("profiles") else None
-        self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", "http://127.0.0.1:18760")) if maps else None
+        self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT)) if maps else None
         self._valen_client = None
 
     @property
@@ -178,7 +179,7 @@ class CapabilityRegistry:
         valen_endpoint = str(self.cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
         valen_health_url = valen_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         summary["services"] = {
-            "robot_adapter_online": self._check_http_health(self.robot_client.endpoint + "/health") if self.robot_client else False,
+            "robot_adapter_online": self._robot_adapter_online(),
             "fast_vector_query_online": self._check_http_health(vec_health_url),
             "fast_vector_query_endpoint": vec_endpoint,
             "valen_server_online": self._check_http_health(valen_health_url),
@@ -186,6 +187,14 @@ class CapabilityRegistry:
             "valen_auto_cuda_fallback": bool(self.cfg.get("valen", {}).get("auto_cuda_fallback", True)),
         }
         return summary
+
+    def _robot_adapter_online(self) -> bool:
+        if self.robot_client is None:
+            return False
+        try:
+            return self.robot_client.health(timeout_s=0.8).get("protocol_version") == PROTOCOL_VERSION
+        except Exception:
+            return False
 
     def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
         result: dict[str, Any] = {"object_map": self.objects.reset_objects()}

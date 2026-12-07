@@ -37,9 +37,10 @@ def main(argv: list[str] | None = None) -> int:
 
     app = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
     from falhv2.robot_adapter.client import RobotAdapterClient
+    from falhv2.robot_adapter.base import PROTOCOL_VERSION
     client = RobotAdapterClient(app["robot_adapter"]["rpc_endpoint"])
     health = client.health()
-    if health.get("protocol_version") != 1:
+    if health.get("protocol_version") != PROTOCOL_VERSION:
         raise RuntimeError("Robot adapter protocol version mismatch")
 
     maintainer_cfg = app.get("map_maintainer", {})

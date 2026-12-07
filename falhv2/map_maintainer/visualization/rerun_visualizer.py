@@ -1,4 +1,4 @@
-"""Fixed Rerun layout for RGB-D, Cubify, SAM2, and nvblox outputs."""
+"""Fixed Rerun layout for RGB-D, Cubify, and SAM2 outputs."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -36,7 +36,6 @@ BOX_WALK = np.asarray([0, 1, 2, 3, 0, 4, 5, 6, 7, 4, 5, 1, 2, 6, 7, 3])
 
 FILTER_COLORS = {
     "person": np.asarray([255, 48, 48], dtype=np.uint8),
-    "dynamic": np.asarray([255, 210, 0], dtype=np.uint8),
     "floor": np.asarray([64, 144, 255], dtype=np.uint8),
     "hollow": np.asarray([64, 255, 180], dtype=np.uint8),
     "map_region": np.asarray([180, 96, 255], dtype=np.uint8),
@@ -61,7 +60,7 @@ class RerunVisualizer:
         import rerun.blueprint as rrb
 
         self.rr = rr
-        rr.init("cubify-sam2-nvblox")
+        rr.init("cubify-sam2")
 
         def stream_enabled(name: str) -> bool:
             if name == "dinov3_pca":
@@ -125,7 +124,6 @@ class RerunVisualizer:
                 ("depth_difference", "Raw/refined depth difference", "/camera/depth_difference"),
             ),
             (
-                ("nvblox_mask", "nvblox dynamic mask", "/camera/nvblox"),
                 ("cubify_2d", "Cubify 2D boxes", "/camera/cubify"),
                 ("sam2_masks", "SAM2 masks", "/camera/sam2"),
                 ("sam2_raw_masks", "SAM2 raw masks", "/camera/sam2_raw"),
@@ -135,7 +133,7 @@ class RerunVisualizer:
                 ("person_masks", "YOLO person masks", "/camera/person_masks"),
                 (
                     "excluded_masks",
-                    "Excluded: person red, dynamic yellow, floor blue, hollow green, map region purple",
+                    "Excluded: person red, floor blue, hollow green, map region purple",
                     "/camera/excluded_masks",
                 ),
             ),
@@ -201,7 +199,7 @@ class RerunVisualizer:
             )
         elif mode == "save":
             rr.save(str(Path(
-                rerun_cfg.get("save_path", "cubify_sam2_nvblox.rrd")
+                rerun_cfg.get("save_path", "cubify_sam2.rrd")
             ).expanduser().resolve()))
         else:
             raise ValueError(f"Invalid rerun mode: {mode}")
@@ -211,10 +209,9 @@ class RerunVisualizer:
             rr.AnnotationContext([
                 (0, "not excluded", (0, 0, 0)),
                 (1, "floor", tuple(int(x) for x in FILTER_COLORS["floor"])),
-                (2, "dynamic", tuple(int(x) for x in FILTER_COLORS["dynamic"])),
-                (3, "person", tuple(int(x) for x in FILTER_COLORS["person"])),
-                (4, "hollow", tuple(int(x) for x in FILTER_COLORS["hollow"])),
-                (5, "map region", tuple(int(x) for x in FILTER_COLORS["map_region"])),
+                (2, "person", tuple(int(x) for x in FILTER_COLORS["person"])),
+                (3, "hollow", tuple(int(x) for x in FILTER_COLORS["hollow"])),
+                (4, "map region", tuple(int(x) for x in FILTER_COLORS["map_region"])),
             ]),
             static=True,
         )
@@ -361,15 +358,14 @@ class RerunVisualizer:
 
     @staticmethod
     def _excluded_masks(
-        masks: np.ndarray, person: np.ndarray, dynamic: np.ndarray,
+        masks: np.ndarray, person: np.ndarray,
         floor: np.ndarray, hollow: np.ndarray, height: int, width: int,
         map_region: np.ndarray | None = None,
     ) -> np.ndarray:
         image = np.zeros((height, width), dtype=np.uint8)
-        # Paint low-to-high priority. A person classification always wins over
-        # dynamic (and floor) both for the same box and overlapping masks.
+        # Paint low-to-high priority. A person classification wins for overlapping masks.
         for flags, class_id in (
-            (map_region, 5), (hollow, 4), (floor, 1), (dynamic, 2), (person, 3)
+            (map_region, 4), (hollow, 3), (floor, 1), (person, 2)
         ):
             if flags is None:
                 continue
@@ -520,7 +516,6 @@ class RerunVisualizer:
             ("kept", str(len(task["filtered_corners"]))),
             ("removed", str(len(task["boxes"]) - len(task["filtered_corners"]))),
             ("removed_person", str(np.count_nonzero(task["filter_person"]))),
-            ("removed_dynamic", str(np.count_nonzero(task["filter_dynamic"]))),
             ("removed_floor", str(np.count_nonzero(task["filter_floor"]))),
             ("removed_hollow", str(np.count_nonzero(task["filter_hollow"]))),
             ("removed_map_region", str(np.count_nonzero(task.get("filter_map_region")))),
@@ -530,7 +525,6 @@ class RerunVisualizer:
             ("mask_refine_removed", str(task.get("mask_refine_removed", 0))),
             ("mask_refine_skipped", str(task.get("mask_refine_skipped", 0))),
             ("persons", str(len(task["person_boxes"]))),
-            ("nvblox", "yes" if task["dynamic_mask"] is not None else "unavailable"),
             ("rerun_submitted", str(self.submitted)),
             ("rerun_logged", str(self.logged)),
             ("rerun_dropped", str(self.dropped)),
@@ -557,15 +551,11 @@ class RerunVisualizer:
             ("siglip2", value("siglip2")),
             ("textregion", value("textregion")),
             ("person_filter", value("person_filter")),
-            ("dynamic_filter", value("dynamic_filter")),
             ("floor_filter", value("floor_filter")),
             ("hollow_filter", value("hollow_filter")),
             ("map_region_filter", value("map_region_filter")),
             ("region_relations", value("region_relations")),
             ("process_recording_submit", value("process_recording_submit")),
-            ("nvblox_process", value("nvblox_process")),
-            ("nvblox_e2e", value("nvblox_e2e")),
-            ("mask_wait", value("mask_wait")),
             ("rerun", value("rerun")),
             ("total", value("total")),
         ]
@@ -856,21 +846,12 @@ class RerunVisualizer:
                 "/camera/excluded_masks",
                 rr.SegmentationImage(self._excluded_masks(
                     task["masks"], task["filter_person"],
-                    task["filter_dynamic"], task["filter_floor"],
+                    task["filter_floor"],
                     task["filter_hollow"],
                     *frame.rgb.shape[:2],
                     map_region=task.get("filter_map_region"),
                 )),
             )
-        if active["nvblox_mask"]:
-            dynamic_mask = task["dynamic_mask"]
-            if dynamic_mask is not None and dynamic_mask.shape == frame.depth_m.shape:
-                rr.log(
-                    "/camera/nvblox",
-                    rr.Image(dynamic_mask).compress(jpeg_quality=jpeg_quality),
-                )
-            else:
-                rr.log("/camera/nvblox", rr.Clear(recursive=False))
         if (
             active["pointcloud"] or active["boxes_3d"]
             or active["filtered_boxes_3d"]
@@ -936,9 +917,8 @@ class RerunVisualizer:
         mask_scores: np.ndarray, filtered_corners: np.ndarray,
         filtered_indices: np.ndarray, person_boxes: np.ndarray,
         person_scores: np.ndarray, person_masks: np.ndarray,
-        filter_person: np.ndarray, filter_dynamic: np.ndarray,
+        filter_person: np.ndarray,
         filter_floor: np.ndarray, filter_hollow: np.ndarray,
-        dynamic_mask: np.ndarray | None,
         timings_ms: dict[str, float | None], frame_started: float,
         *, filtered_depth: np.ndarray, depth_difference: np.ndarray | None = None, object_masks: np.ndarray | None = None,
         frame_geometry: FrameGeometry | None = None, sam2_prompts=None,
@@ -959,7 +939,7 @@ class RerunVisualizer:
         self._frame_index += 1
         names = (
             "rgb", "raw_depth", "refined_depth", "depth_difference", "filtered_depth", "cubify_2d", "sam2_boxes_2d", "sam2_masks", "sam2_raw_masks",
-            "nvblox_mask", "person_boxes_2d", "person_masks",
+            "person_boxes_2d", "person_masks",
             "excluded_masks", "pointcloud", "boxes_3d",
             "filtered_boxes_3d", "candidate_instances_3d", "global_instances_3d", "global_checks", "global_validation_2d", "timings", "dinov3_pca",
         )
@@ -992,11 +972,9 @@ class RerunVisualizer:
             "person_scores": person_scores,
             "person_masks": person_masks,
             "filter_person": filter_person,
-            "filter_dynamic": filter_dynamic,
             "filter_floor": filter_floor,
             "filter_hollow": filter_hollow,
             "filter_map_region": filter_map_region,
-            "dynamic_mask": dynamic_mask,
             "timings_ms": dict(timings_ms),
             "active": {
                 name: self._stream_due(name, frame_index) for name in names

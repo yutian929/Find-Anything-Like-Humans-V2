@@ -27,13 +27,6 @@ class RGBDPoseFrame:
     meta: dict[str, Any]
 
 
-@dataclass(frozen=True)
-class DynamicMaskFrame:
-    frame_id: int
-    mask: np.ndarray
-    meta: dict[str, Any]
-
-
 def _as_transform(value: Any, name: str) -> np.ndarray:
     transform = np.asarray(value, dtype=np.float32)
     if transform.shape != (4, 4) or not np.isfinite(transform).all():
@@ -89,28 +82,6 @@ def decode_rgbd(parts: Sequence[bytes], expected_topic: str) -> RGBDPoseFrame:
         depth_m=depth_m,
         T_map_camera=_as_transform(meta["T_map_camera"], "T_map_camera"),
         K=K,
-        meta=meta,
-    )
-
-
-def decode_dynamic_mask(
-    parts: Sequence[bytes], expected_topic: str
-) -> DynamicMaskFrame:
-    if len(parts) != 3:
-        raise ValueError(f"Expected three mask message parts, received {len(parts)}")
-    topic, packed_meta, mask_bytes = parts
-    if topic.decode("utf-8") != expected_topic:
-        raise ValueError(f"Unexpected mask topic: {topic!r}")
-    meta = msgpack.unpackb(packed_meta, raw=False)
-    if meta.get("type") != "nvblox_dynamic_mask":
-        raise ValueError(f"Unsupported mask type: {meta.get('type')!r}")
-    height, width = int(meta["height"]), int(meta["width"])
-    mask = np.frombuffer(mask_bytes, dtype=np.uint8)
-    if height <= 0 or width <= 0 or mask.size != height * width:
-        raise ValueError("Dynamic-mask payload size does not match metadata")
-    return DynamicMaskFrame(
-        frame_id=int(meta["frame_id"]),
-        mask=mask.reshape(height, width).copy(),
         meta=meta,
     )
 

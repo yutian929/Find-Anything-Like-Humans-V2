@@ -3,11 +3,7 @@ input:
   rgbd_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
   rgbd_topic: rgbd.pose
   grid_topic: slam.grid
-  mask_endpoint: ipc:///tmp/nvblox_dynamic_mask.ipc
-  mask_topic: nvblox.dynamic_mask
   receive_hwm: 8
-  mask_cache_size: 128
-  mask_wait_ms: 0
 ros_bridge:
   launch: false
 world_db:
@@ -36,13 +32,6 @@ vector_query_api:
   host: 127.0.0.1
   port: 18761
   default_threshold: 0.1
-nvblox:
-  launch: false
-  executable: /home/realman/ssd/nvblox-orin.7g39EF0E/publisher/nvblox_dynamic_mask_publisher
-  voxel_size_m: 0.05
-  max_depth_m: 7.0
-  component_size: 2000
-  print_every: 30
 models:
   cubify: cubifyanything/cutr_rgbd.pth
   sam2: sam2/sam2.1-hiera-small
@@ -209,8 +198,6 @@ object_filter:
       min_object_pixels: 10
       min_person_pixels: 5
       min_person_ratio: 0.2
-  dynamic:
-    enabled: false
   floor:
     enabled: true
     floor_z_m: 0.0
@@ -443,7 +430,6 @@ visualization:
     sam2_masks: true
     global_validation_2d: true
     sam2_raw_masks: false
-    nvblox_mask: false
     pointcloud: true
     boxes_3d: true
     filtered_boxes_3d: true
@@ -465,7 +451,6 @@ visualization:
     sam2_masks: 1
     global_validation_2d: 1
     sam2_raw_masks: 1
-    nvblox_mask: 1
     pointcloud: 2
     boxes_3d: 1
     filtered_boxes_3d: 1

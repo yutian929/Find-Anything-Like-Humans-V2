@@ -11,7 +11,7 @@
 | **L5 智能体交互决策层** | `falhv2/agent/` | 预留 `AgentDecisionEngine` 决策接口（`falhv2 cmd`），尚未接入大模型 |
 | **L4 业务能力层** | `falhv2/capabilities/` | 锚点规划、Valen 视觉检索、SigLIP2 向量检索、导航控制、OpenAI 工具注册 |
 | **L3 双地图维护层** | `falhv2/map_maintainer/` | 常驻维护 `object.db` 与 `snapshot.db`、便携式实例持久化、向量查询服务 |
-| **L2 机器人适配层** | `falhv2/robot_adapter/` | `RobotAdapterBase` 抽象基类、HTTP RPC (`:18760`) + ZMQ 传感流、`realman` / `mock` 实现 |
+| **L2 机器人适配层** | `falhv2/robot_adapter/` | `RobotAdapterBase` 抽象基类、ZMQ IPC 控制请求与传感流、`realman` / `mock` 实现 |
 | **L1 传感器与机器人平台** | 机器人底层 ROS2 栈 | RGB-D 相机、TF 树、SLAM 定位建图、Nav2 导航（由机器人本体服务提供） |
 
 ---
@@ -43,7 +43,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── anchor_planning/         # 2D 安全区 + 3D 物体覆盖的字典序 MILP 锚点规划
 │   │   ├── visual_search/           # Valen VLM 二阶段视觉后检索 & 本地 CUDA 推理服务
 │   │   ├── vector_search/           # SigLIP2 向量检索客户端（对接 :18761）
-│   │   ├── navigation/              # 基于 L2 RPC 的锚点/坐标导航与位姿查询
+│   │   ├── navigation/              # 基于 L2 ZMQ 请求的锚点/坐标导航与位姿查询
 │   │   └── workflows.py             # 主动找物体组合工作流
 │   │
 │   ├── map_maintainer/              # [L3] 双地图维护层
@@ -51,7 +51,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── object_map/              # 地图 1：无类别 3D 物体分布图
 │   │   │   ├── maintainer.py        # 实时感知→追踪→去重→状态更新主循环
 │   │   │   ├── store.py             # ObjectMapStore 门面 & 无 pickle 便携式 Checkpoint
-│   │   │   ├── perception/          # LingBot-Depth / Cubify / SAM2 / SigLIP2 / YOLO / Nvblox
+│   │   │   ├── perception/          # LingBot-Depth / Cubify / SAM2 / SigLIP2 / YOLO
 │   │   │   ├── tracking/            # GlobalInstance / OBB / ReferenceView 多视角关联与状态机
 │   │   │   ├── refinement/          # 掩码与 3D 框空间精修
 │   │   │   └── vector_server.py     # HTTP 向量检索服务（默认 :18761）
@@ -64,8 +64,8 @@ Find-Anything-Like-Humans-V2/
 │   └── robot_adapter/               # [L2] 机器人适配层
 │       ├── base.py                  # RobotAdapterBase 抽象基类
 │       ├── service.py               # 适配器启动入口（唯一感知机器人型号的模块）
-│       ├── ipc_server.py            # HTTP RPC 服务端（:18760）
-│       ├── client.py                # 机器人无关的 L2 RPC 客户端
+│       ├── ipc_server.py            # ZMQ IPC 控制请求服务端
+│       ├── client.py                # 机器人无关的 L2 ZMQ 请求客户端
 │       ├── telemetry.py             # ZMQ 轻量元数据订阅（实时位姿/栅格缓存）
 │       ├── models.py                # 统一数据结构（GridData / RGBDFrame / CameraIntrinsics）
 │       ├── adapters/                # 具体机器人实现
@@ -185,6 +185,7 @@ bash robot.sh down
 
 - **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`，物体追踪引用保存在 `object_refs/`。
 - **单一配置源**：所有配置均在 `configs/` 下维护（`falhv2/resources/configs` 为指向 `configs/` 的软链接，避免漂移）。离开源码目录部署时可用 `FALHV2_HOME` 指定数据与自定义配置目录。
+- **L2 只使用 ZMQ**：`configs/falhv2.yaml` 的 `robot_adapter.rpc_endpoint` 指向本机 IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）；`configs/robots/realman.yaml` 的 `stream_endpoint` 指向 RGB-D 和栅格的 PUB/SUB socket。启动脚本与 L3/L4 均使用控制 socket 查询健康状态和数据流地址。
 - **默认重启不丢物体**：`configs/falhv2.yaml` 中 `map_maintainer.reset_objects_on_start: false`。物体状态变化或每隔 `checkpoint_interval_frames`（默认 30 帧）以及服务优雅退出时，均会以无 `pickle` 的 `msgpack + zlib` 格式落盘至 `data/maps/object_refs/`；重启时自动校验 SLAM 地图与相机标定签名后再恢复。
 - **跨地图同步**：`object.db` 中的物体增删/位移事件会写入 `object_events`，`snapshot.db` 维护进程按游标回放事件，自动将受影响的锚点视角标为 `stale`。
 
@@ -193,7 +194,7 @@ bash robot.sh down
 ## 五、运行测试
 
 ```bash
-# 新架构与验收测试（双地图、L2 Mock RPC、便携 Checkpoint、CLI、层级边界）
+# 新架构与验收测试（双地图、L2 Mock ZMQ、便携 Checkpoint、CLI、层级边界）
 python -B -m unittest discover -s tests -p "test_*.py" -v
 
 # 历史核心算法回归测试

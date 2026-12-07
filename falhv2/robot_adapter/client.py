@@ -1,27 +1,35 @@
-"""Robot-neutral L2 client used by mapping and capabilities."""
+"""Robot-neutral ZeroMQ client used by mapping and capabilities."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
-from urllib.request import Request, urlopen
 
-from .base import DEFAULT_RPC_ENDPOINT, DEFAULT_STREAM_ENDPOINT, PROTOCOL_VERSION, RobotAdapterBase
+import msgpack
+import zmq
+
+from .base import DEFAULT_RPC_ENDPOINT, PROTOCOL_VERSION, RobotAdapterBase
 
 
 class RobotAdapterClient(RobotAdapterBase):
     def __init__(self, endpoint: str = DEFAULT_RPC_ENDPOINT, timeout_s: float = 8.0):
-        self.endpoint = endpoint.rstrip("/")
+        if not endpoint.startswith("ipc://"):
+            raise ValueError("Robot control endpoint must use local ipc:// transport")
+        self.endpoint = endpoint
         self.timeout_s = timeout_s
 
     def _call(self, method: str, params: dict[str, Any] | None = None, timeout_s: float | None = None) -> dict[str, Any]:
-        body = json.dumps({"version": PROTOCOL_VERSION, "method": method, "params": params or {}}).encode()
-        req = Request(self.endpoint + "/rpc", data=body, headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=timeout_s or self.timeout_s) as response:
-            result = json.load(response)
-        if not result.get("ok"):
-            raise RuntimeError(result.get("error", "robot adapter RPC failed"))
-        return result["result"]
+        body = msgpack.packb({"version": PROTOCOL_VERSION, "method": method,
+                              "params": params or {}}, use_bin_type=True)
+        with zmq.Context.instance().socket(zmq.REQ) as socket:
+            socket.setsockopt(zmq.LINGER, 0)
+            socket.connect(self.endpoint)
+            socket.send(body)
+            if not socket.poll(max(1, int(1000 * (timeout_s if timeout_s is not None else self.timeout_s)))):
+                raise TimeoutError(f"Robot adapter did not respond at {self.endpoint}")
+            response = msgpack.unpackb(socket.recv(), raw=False)
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error", "robot adapter request failed"))
+        return response["result"]
 
     def start(self) -> None:
         raise RuntimeError("RobotAdapterClient cannot start the platform; run robot.sh")
@@ -29,9 +37,8 @@ class RobotAdapterClient(RobotAdapterBase):
     def stop(self) -> None:
         raise RuntimeError("RobotAdapterClient cannot stop the platform; run robot.sh down")
 
-    def health(self) -> dict[str, Any]:
-        with urlopen(self.endpoint + "/health", timeout=self.timeout_s) as response:
-            return json.load(response)
+    def health(self, timeout_s: float | None = None) -> dict[str, Any]:
+        return self._call("health", timeout_s=timeout_s)
 
     def get_robot_spec(self) -> dict[str, Any]:
         return self._call("get_robot_spec")
@@ -52,7 +59,4 @@ class RobotAdapterClient(RobotAdapterBase):
 
     @property
     def stream_endpoint(self) -> str:
-        try:
-            return str(self.health()["stream_endpoint"])
-        except Exception:
-            return DEFAULT_STREAM_ENDPOINT
+        return str(self.health()["stream_endpoint"])

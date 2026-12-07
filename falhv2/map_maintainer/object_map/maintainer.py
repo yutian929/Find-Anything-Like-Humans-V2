@@ -42,7 +42,6 @@ from falhv2.map_maintainer.storage.fast_writer import MapWriter
 from falhv2.map_maintainer.object_map.perception import (
     CubifyDetector,
     DinoV3Encoder,
-    NvbloxProcess,
     ObjectFilterCoordinator,
     PCAColorizer,
     Sam2Segmenter,
@@ -166,7 +165,6 @@ def run_daemon(cfg: dict) -> int:
     if bool(ros_bridge_cfg.get("launch", False)):
         from falhv2.robot_adapter.ros2 import Ros2BridgeProcess
         bridge = Ros2BridgeProcess(ros_bridge_cfg, cfg["input"])
-    nvblox = NvbloxProcess(cfg["nvblox"], cfg["input"])
     receiver: FrameReceiver | None = None
     world_writer: MapWriter | None = None
     vector_server: VectorQueryServer | None = None
@@ -182,7 +180,6 @@ def run_daemon(cfg: dict) -> int:
             reset_instances_on_start=bool(world_cfg.get("reset_instances_on_start", not object_store.split)),
         )
         snapshot_maintainer = SnapshotMaintainer(cfg.get("snapshot_maintainer", {}), snapshot_store, world_writer)
-        nvblox.start()
         receiver = FrameReceiver(cfg["input"])
         receiver.start()
         if bridge is not None:
@@ -307,7 +304,6 @@ def run_daemon(cfg: dict) -> int:
         while True:
             if bridge is not None:
                 bridge.check()
-            nvblox.check()
             world_writer.check()
             if object_store.split:
                 snapshot_store.reconcile_object_events()
@@ -455,17 +451,11 @@ def run_daemon(cfg: dict) -> int:
                     patch_rgb, (frame.rgb.shape[1], frame.rgb.shape[0]), interpolation=cv2.INTER_NEAREST
                 )
 
-            mask_result = receiver.get_mask(frame.frame_id)
-            dynamic_mask = mask_result.mask if mask_result is not None else None
-            if dynamic_mask is not None and dynamic_mask.shape != frame.depth_m.shape:
-                dynamic_mask = None
-
             filter_result = object_filter.evaluate(
                 person_boxes,
                 person_masks,
                 boxes,
                 masks,
-                dynamic_mask,
                 filtered_depth,
                 frame.K,
                 frame.T_map_camera,
@@ -611,8 +601,8 @@ def run_daemon(cfg: dict) -> int:
                 visualizer.log(
                     frame, refined, boxes, detected_corners, scores, masks, mask_scores,
                     working_corners[keep_indices], keep_indices, person_boxes, person_scores,
-                    person_masks, filter_result.person, filter_result.dynamic,
-                    filter_result.floor, filter_result.hollow, dynamic_mask,
+                    person_masks, filter_result.person,
+                    filter_result.floor, filter_result.hollow,
                     timings_ms, started,
                     filtered_depth=filtered_depth,
                     depth_difference=depth_comparison.difference_m,
@@ -668,7 +658,6 @@ def run_daemon(cfg: dict) -> int:
             visualizer.close()
         if receiver is not None:
             receiver.close()
-        nvblox.stop()
         if bridge is not None:
             bridge.stop()
 

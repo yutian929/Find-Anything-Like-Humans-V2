@@ -1,11 +1,9 @@
-"""Receive RGB-D, SLAM 2D OccupancyGrid, and optional nvblox dynamic mask streams over ZeroMQ."""
+"""Receive RGB-D and SLAM 2D OccupancyGrid streams over ZeroMQ."""
 from __future__ import annotations
 
-from collections import OrderedDict
 from pathlib import Path
 import sys
 import threading
-import time
 
 import msgpack
 import zmq
@@ -15,7 +13,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
 from falhv2.robot_adapter.models import GridData
-from .zmq_protocol import DynamicMaskFrame, RGBDPoseFrame, decode_dynamic_mask, decode_rgbd
+from .zmq_protocol import RGBDPoseFrame, decode_rgbd
 
 
 def decode_slam_grid(parts, expected_topic: str) -> GridData:
@@ -50,8 +48,6 @@ class FrameReceiver:
         self.latest_rgbd: RGBDPoseFrame | None = None
         self.latest_grid: GridData | None = None
         self._last_popped_grid_sha: str | None = None
-        self.masks: OrderedDict[int, DynamicMaskFrame] = OrderedDict()
-        self.latest_mask_id = -1
         self.error: Exception | None = None
 
     def start(self) -> None:
@@ -90,35 +86,12 @@ class FrameReceiver:
             self._last_popped_grid_sha = self.latest_grid.content_sha256
             return self.latest_grid
 
-    def get_mask(self, frame_id: int, timeout: float | None = None) -> DynamicMaskFrame | None:
-        wait_seconds = (
-            float(self.cfg.get("mask_wait_ms", 0)) / 1000.0
-            if timeout is None
-            else max(0.0, timeout)
-        )
-        deadline = time.monotonic() + wait_seconds
-        with self.condition:
-            while True:
-                if self.error is not None:
-                    raise RuntimeError("ZMQ receiver stopped") from self.error
-                result = self.masks.pop(frame_id, None)
-                if result is not None:
-                    return result
-                if self.latest_mask_id > frame_id or self.stop_event.is_set():
-                    return None
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return None
-                self.condition.wait(timeout=remaining)
-
     def _receive(self) -> None:
         context = zmq.Context()
         rgb_socket = context.socket(zmq.SUB)
-        mask_socket = context.socket(zmq.SUB)
 
         rgbd_topic = str(self.cfg.get("rgbd_topic", "rgbd.pose"))
         grid_topic = str(self.cfg.get("grid_topic", "slam.grid"))
-        mask_topic = str(self.cfg.get("mask_topic", "nvblox.dynamic_mask"))
 
         rgb_socket.setsockopt(zmq.RCVHWM, int(self.cfg.get("receive_hwm", 8)))
         rgb_socket.setsockopt(zmq.LINGER, 0)
@@ -126,15 +99,8 @@ class FrameReceiver:
         rgb_socket.setsockopt(zmq.SUBSCRIBE, grid_topic.encode("utf-8"))
         rgb_socket.connect(str(self.cfg["rgbd_endpoint"]))
 
-        mask_socket.setsockopt(zmq.RCVHWM, int(self.cfg.get("receive_hwm", 8)))
-        mask_socket.setsockopt(zmq.LINGER, 0)
-        mask_socket.setsockopt(zmq.SUBSCRIBE, mask_topic.encode("utf-8"))
-        mask_socket.connect(str(self.cfg["mask_endpoint"]))
-
         poller = zmq.Poller()
         poller.register(rgb_socket, zmq.POLLIN)
-        poller.register(mask_socket, zmq.POLLIN)
-        mask_limit = int(self.cfg.get("mask_cache_size", 128))
 
         def accept_rgb_or_grid() -> None:
             while True:
@@ -160,35 +126,15 @@ class FrameReceiver:
                 except Exception as exc:
                     print(f"[receiver] discarded malformed message: {exc}", flush=True)
 
-        def accept_mask() -> None:
-            while True:
-                try:
-                    parts = mask_socket.recv_multipart(flags=zmq.NOBLOCK)
-                except zmq.Again:
-                    break
-                try:
-                    res = decode_dynamic_mask(parts, mask_topic)
-                    with self.condition:
-                        self.masks[res.frame_id] = res
-                        self.latest_mask_id = max(self.latest_mask_id, res.frame_id)
-                        while len(self.masks) > mask_limit:
-                            self.masks.popitem(last=False)
-                        self.condition.notify_all()
-                except Exception as exc:
-                    print(f"[receiver] discarded malformed mask: {exc}", flush=True)
-
         try:
             while not self.stop_event.is_set():
                 events = dict(poller.poll(20))
                 if rgb_socket in events:
                     accept_rgb_or_grid()
-                if mask_socket in events:
-                    accept_mask()
         except Exception as exc:
             with self.condition:
                 self.error = exc
                 self.condition.notify_all()
         finally:
             rgb_socket.close(0)
-            mask_socket.close(0)
             context.term()

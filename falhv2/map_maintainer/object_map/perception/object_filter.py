@@ -1,4 +1,4 @@
-"""Parallel person, dynamic, floor, and empty-volume object filters."""
+"""Parallel person, floor, and empty-volume object filters."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,15 +16,12 @@ from falhv2.map_maintainer.object_map.runtime_support.frame_geometry import Fram
 class ObjectFilterResult:
     keep: np.ndarray
     person: np.ndarray
-    dynamic: np.ndarray
     floor: np.ndarray
     hollow: np.ndarray
     person_score: np.ndarray
-    dynamic_score: np.ndarray
     floor_score: np.ndarray
     hollow_score: np.ndarray
     person_ms: float
-    dynamic_ms: float
     floor_ms: float
     hollow_ms: float
     map_region: np.ndarray | None = None
@@ -59,65 +56,6 @@ def _erode(mask: np.ndarray, size: int) -> np.ndarray:
     return cv2.erode(
         mask.astype(np.uint8), np.ones((size, size), np.uint8)
     ).astype(bool)
-
-
-def _dilate(mask: np.ndarray, size: int) -> np.ndarray:
-    size = _odd_kernel(size)
-    if size <= 1:
-        return mask.astype(bool, copy=False)
-    return cv2.dilate(
-        mask.astype(np.uint8), np.ones((size, size), np.uint8)
-    ).astype(bool)
-
-
-class DynamicSurfaceFilter:
-    """Match aligned nvblox and SAM2 masks on valid depth pixels."""
-
-    def __init__(self, cfg: dict):
-        self.cfg = cfg
-
-    def match(
-        self, cubify_masks: np.ndarray, dynamic_mask: np.ndarray | None,
-        person_masks: np.ndarray, depth: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        count = len(cubify_masks)
-        reject = np.zeros(count, dtype=bool)
-        scores = np.zeros(count, dtype=np.float32)
-        if dynamic_mask is None or dynamic_mask.shape != depth.shape or not count:
-            return reject, scores
-
-        mask_cfg = self.cfg.get("mask", {})
-        match_cfg = self.cfg.get("matching", {})
-        dynamic = dynamic_mask.astype(bool)
-        dynamic = _dilate(dynamic, int(mask_cfg.get("dynamic_mask_dilation", 1)))
-        if bool(mask_cfg.get("subtract_person_mask", True)) and len(person_masks):
-            person_union = np.any(person_masks, axis=0)
-            person_union = _dilate(
-                person_union, int(mask_cfg.get("person_mask_dilation", 3))
-            )
-            dynamic &= ~person_union
-
-        valid_depth = (
-            np.isfinite(depth)
-            & (depth >= float(match_cfg.get("min_depth_m", 0.1)))
-            & (depth <= float(match_cfg.get("max_depth_m", 7.0)))
-        )
-        minimum_valid = int(match_cfg.get("min_valid_points", 40))
-        minimum_matches = int(match_cfg.get("min_matching_points", 30))
-        minimum_ratio = float(match_cfg.get("min_object_dynamic_ratio", 0.50))
-        erosion = int(mask_cfg.get("object_mask_erosion", 1))
-        for index, mask in enumerate(cubify_masks):
-            object_valid = _erode(mask, erosion) & valid_depth
-            valid_count = int(np.count_nonzero(object_valid))
-            if valid_count < minimum_valid:
-                continue
-            matching_count = int(np.count_nonzero(object_valid & dynamic))
-            ratio = matching_count / valid_count
-            scores[index] = ratio
-            reject[index] = (
-                matching_count >= minimum_matches and ratio >= minimum_ratio
-            )
-        return reject, scores
 
 
 class CalibratedFloorFilter:
@@ -453,7 +391,6 @@ class ObjectFilterCoordinator:
         person_matching = dict(shared)
         person_matching.update(person_cfg.get("matching", {}))
         self.person_filter = PersonSurfaceFilter(person_matching)
-        self.dynamic_filter = DynamicSurfaceFilter(cfg.get("dynamic", {}))
         self.floor_filter = CalibratedFloorFilter(cfg.get("floor", {}))
         self.hollow_filter = HollowBoxFilter(cfg.get("hollow", {}))
         self.map_region_filter = MapRegionFilter(cfg.get("map_regions", {}))
@@ -461,7 +398,7 @@ class ObjectFilterCoordinator:
     def evaluate(
         self, person_boxes: np.ndarray, person_masks: np.ndarray,
         cubify_boxes: np.ndarray, cubify_masks: np.ndarray,
-        dynamic_mask: np.ndarray | None, filtered_depth: np.ndarray,
+        filtered_depth: np.ndarray,
         K: np.ndarray, T_map_camera: np.ndarray,
         corners: np.ndarray,
         *, frame_geometry: FrameGeometry | None = None,
@@ -472,8 +409,8 @@ class ObjectFilterCoordinator:
         if not bool(self.cfg.get("enabled", False)):
             return ObjectFilterResult(
                 ~disabled, disabled, disabled.copy(), disabled.copy(),
-                disabled.copy(), zero_score, zero_score.copy(), zero_score.copy(),
-                zero_score.copy(), 0.0, 0.0, 0.0, 0.0,
+                zero_score, zero_score.copy(), zero_score.copy(),
+                0.0, 0.0, 0.0,
             )
 
         person_cfg = self.cfg.get("person", {})
@@ -487,16 +424,6 @@ class ObjectFilterCoordinator:
         else:
             person, person_score = disabled, zero_score
         person_ms = (time.perf_counter() - t) * 1000.0
-
-        dynamic_cfg = self.cfg.get("dynamic", {})
-        t = time.perf_counter()
-        if bool(dynamic_cfg.get("enabled", False)):
-            dynamic, dynamic_score = self.dynamic_filter.match(
-                cubify_masks, dynamic_mask, person_masks, filtered_depth
-            )
-        else:
-            dynamic, dynamic_score = disabled.copy(), zero_score.copy()
-        dynamic_ms = (time.perf_counter() - t) * 1000.0
 
         floor_cfg = self.cfg.get("floor", {})
         floor_patch = disabled.copy()
@@ -528,11 +455,11 @@ class ObjectFilterCoordinator:
             frame_geometry=frame_geometry,
         )
         map_region_ms = (time.perf_counter() - t) * 1000.0
-        reject = person | dynamic | floor | hollow | map_region
+        reject = person | floor | hollow | map_region
         return ObjectFilterResult(
-            ~reject, person, dynamic, floor, hollow,
-            person_score, dynamic_score, floor_score, hollow_score,
-            person_ms, dynamic_ms, floor_ms, hollow_ms,
+            ~reject, person, floor, hollow,
+            person_score, floor_score, hollow_score,
+            person_ms, floor_ms, hollow_ms,
             map_region, map_region_score, map_region_ms,
             floor_patch,
         )

@@ -1,72 +1,66 @@
-"""Loopback HTTP control plane for any RobotAdapterBase implementation."""
+"""Local ZeroMQ request/reply control plane for robot adapters."""
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
-from .base import PROTOCOL_VERSION, RobotAdapterBase
+import msgpack
+import zmq
+
+from .base import DEFAULT_RPC_ENDPOINT, PROTOCOL_VERSION, RobotAdapterBase
 
 
 ALLOWED_METHODS = frozenset({"get_robot_spec", "get_camera_calibration", "get_pose",
                              "get_occupancy_grid", "navigate_to_pose"})
+MAX_REQUEST_BYTES = 65536
 
 
-def serve(adapter: RobotAdapterBase, host: str = "127.0.0.1", port: int = 18760) -> None:
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("Robot control RPC must bind to loopback")
+def _dispatch(adapter: RobotAdapterBase, payload: bytes) -> dict[str, Any]:
+    try:
+        if len(payload) > MAX_REQUEST_BYTES:
+            raise ValueError("adapter request exceeds 64 KiB")
+        request = msgpack.unpackb(payload, raw=False)
+        if not isinstance(request, dict):
+            raise ValueError("adapter request must be an object")
+        if request.get("version") != PROTOCOL_VERSION:
+            raise ValueError("unsupported adapter protocol version")
+        method = request.get("method")
+        if method == "health":
+            details = adapter.check_health() if hasattr(adapter, "check_health") else {}
+            result = {"protocol_version": PROTOCOL_VERSION,
+                      "stream_endpoint": adapter.stream_endpoint, **details}
+        elif method in ALLOWED_METHODS:
+            params = request.get("params") or {}
+            if not isinstance(params, dict):
+                raise ValueError("params must be an object")
+            result = getattr(adapter, method)(**params)
+        else:
+            raise ValueError("unknown robot adapter method")
+        return {"ok": True, "result": result}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
-    class Handler(BaseHTTPRequestHandler):
-        def _json(self, status: int, body: dict[str, Any]) -> None:
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
 
-        def do_GET(self) -> None:
-            if self.path != "/health":
-                self._json(404, {"error": "not found"})
-                return
-            try:
-                details = adapter.check_health() if hasattr(adapter, "check_health") else {}
-                self._json(200, {"ok": True, "protocol_version": PROTOCOL_VERSION,
-                                 "stream_endpoint": adapter.stream_endpoint, **details})
-            except Exception as exc:
-                self._json(503, {"ok": False, "error": str(exc)})
-
-        def do_POST(self) -> None:
-            if self.path != "/rpc":
-                self._json(404, {"error": "not found"})
-                return
-            try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if size <= 0 or size > 65536:
-                    raise ValueError("RPC payload size out of range")
-                request = json.loads(self.rfile.read(size))
-                if request.get("version") != PROTOCOL_VERSION:
-                    raise ValueError("unsupported adapter protocol version")
-                method = request.get("method")
-                if method not in ALLOWED_METHODS:
-                    raise ValueError("unknown robot adapter method")
-                params = request.get("params") or {}
-                if not isinstance(params, dict):
-                    raise ValueError("params must be an object")
-                result = getattr(adapter, method)(**params)
-                self._json(200, {"ok": True, "result": result})
-            except (ValueError, TypeError) as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._json(503, {"ok": False, "error": str(exc)})
-
-        def log_message(self, format: str, *args: Any) -> None:
-            return
-
+def serve(adapter: RobotAdapterBase, endpoint: str = DEFAULT_RPC_ENDPOINT) -> None:
+    if not endpoint.startswith("ipc://"):
+        raise ValueError("Robot control endpoint must use local ipc:// transport")
     adapter.start()
     try:
-        with ThreadingHTTPServer((host, port), Handler) as server:
-            server.serve_forever(poll_interval=0.25)
+        with zmq.Context() as context, context.socket(zmq.ROUTER) as socket:
+            socket.setsockopt(zmq.LINGER, 0)
+            socket.setsockopt(zmq.MAXMSGSIZE, MAX_REQUEST_BYTES)
+            socket.bind(endpoint)
+            with ThreadPoolExecutor(max_workers=8, thread_name_prefix="robot-rpc") as pool:
+                pending: dict[Future, list[bytes]] = {}
+                while True:
+                    if socket.poll(50):
+                        parts = socket.recv_multipart()
+                        if len(parts) == 3 and parts[1] == b"":
+                            pending[pool.submit(_dispatch, adapter, parts[2])] = parts[:2]
+                    for future, address in list(pending.items()):
+                        if future.done():
+                            socket.send_multipart([*address, msgpack.packb(future.result(), use_bin_type=True)])
+                            del pending[future]
     finally:
         adapter.stop()

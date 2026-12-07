@@ -1,6 +1,5 @@
 robot_adapter:
-  rpc_endpoint: http://127.0.0.1:18760
-  stream_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
+  rpc_endpoint: ipc:///tmp/falhv2_robot_rpc.ipc
 models_dir: /home/realman/ssd/models_weights
 maps:
   object_db: ./data/maps/object.db
