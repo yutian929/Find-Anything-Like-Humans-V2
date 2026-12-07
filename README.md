@@ -28,7 +28,7 @@ Find-Anything-Like-Humans-V2/
 ├── configs/                         # 唯一配置源（falhv2/resources/configs 软链指向此处）
 │   ├── falhv2.yaml                  # 全局主配置：L2 地址、models_dir、双库路径、服务端口
 │   ├── perception.yaml              # L3 感知管线参数（深度精修、检测、分割、追踪、滤波）
-│   ├── robots/realman.yaml          # RealMan 专属配置（ROS2 话题、底盘尺寸、相机外参回退）
+│   ├── robots/realman.yaml          # RealMan 专属配置（ROS2 话题、底盘尺寸、实时 CameraInfo 与动态相机 TF）
 │   └── requirements-unified-orin.txt # Jetson Orin 统一环境依赖清单
 │
 ├── falhv2/                          # 可安装 Python 包

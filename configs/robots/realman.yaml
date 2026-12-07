@@ -5,19 +5,7 @@ robot_spec:
     footprint_width_m: 0.512
     footprint_length_m: 0.650
     safety_margin_m: 0.08
-camera_calibration:
-  camera:
-    width: 640
-    height: 480
-    fx: 368.4064636230469
-    fy: 368.3174133300781
-    cx: 318.2825927734375
-    cy: 244.37725830078125
-  mount:
-    position_in_base_m: [0.055, -0.075, 1.393]
-    roll_deg: 0.0
-    pitch_deg: 24.5
-    yaw_deg: 0.0
+# Camera intrinsics and moving mount are read from live CameraInfo and timestamped TF.
 ros2:
   setup_scripts:
     - /opt/ros/humble/setup.bash

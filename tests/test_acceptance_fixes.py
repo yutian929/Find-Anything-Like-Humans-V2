@@ -77,6 +77,30 @@ class AcceptanceFixTests(unittest.TestCase):
         self.assertAlmostEqual(pose["y"], -2.25, places=5)
         self.assertAlmostEqual(pose["yaw_rad"], 0.5, places=5)
 
+    def test_realman_camera_calibration_tracks_lift_and_rejects_stale_frames(self):
+        adapter = RealManAdapter({})
+        transform = np.eye(4, dtype=np.float64)
+        transform[2, 3] = 1.39
+        meta = {
+            "color_intr": {"width": 640, "height": 480, "fx": 368.4, "fy": 368.3,
+                           "ppx": 318.3, "ppy": 244.4},
+            "T_base_camera": transform.tolist(),
+        }
+        receiver = SimpleNamespace(latest_frame_meta=meta, latest_frame_mono=time.monotonic())
+        adapter._receiver = receiver
+        first = adapter.get_camera_calibration()
+        self.assertAlmostEqual(first["mount"]["position_in_base_m"][2], 1.39)
+        self.assertAlmostEqual(first["camera"]["fx"], 368.4)
+
+        transform[2, 3] = 1.69
+        receiver.latest_frame_meta = {**meta, "T_base_camera": transform.tolist()}
+        second = adapter.get_camera_calibration()
+        self.assertAlmostEqual(second["mount"]["position_in_base_m"][2], 1.69)
+
+        receiver.latest_frame_mono = time.monotonic() - 3.0
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            adapter.get_camera_calibration()
+
     def test_l3_maintainer_does_not_import_ros2(self):
         code = (
             "import sys; import falhv2.map_maintainer.object.maintainer; "

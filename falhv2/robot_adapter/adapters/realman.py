@@ -9,6 +9,9 @@ from typing import Any
 from falhv2.robot_adapter.base import DEFAULT_STREAM_ENDPOINT, RobotAdapterBase
 
 
+MAX_TELEMETRY_AGE_S = 2.0
+
+
 class RealManAdapter(RobotAdapterBase):
     def __init__(self, config: dict[str, Any]):
         self.config = config
@@ -57,31 +60,35 @@ class RealManAdapter(RobotAdapterBase):
         return dict(self.config["robot_spec"])
 
     def get_camera_calibration(self) -> dict[str, Any]:
-        # Live TF and CameraInfo take precedence over the configured fallback.
-        if self._receiver is not None and self._receiver.latest_frame_meta is not None:
-            from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
-            import numpy as np
+        # The head lift and joints move the camera; a fixed mounting pose is unsafe.
+        if self._receiver is None or self._receiver.latest_frame_meta is None:
+            raise RuntimeError("Live camera calibration unavailable: no RGB-D/TF frame")
+        if time.monotonic() - self._receiver.latest_frame_mono > MAX_TELEMETRY_AGE_S:
+            raise RuntimeError("Live camera calibration unavailable: RGB-D/TF frame is stale")
 
-            meta = self._receiver.latest_frame_meta
-            intr, transform = meta.get("color_intr"), meta.get("T_base_camera")
-            if intr and transform:
-                ci = CameraIntrinsics(
-                    width=int(intr["width"]),
-                    height=int(intr["height"]),
-                    fx=float(intr["fx"]),
-                    fy=float(intr["fy"]),
-                    cx=float(intr["ppx"]),
-                    cy=float(intr["ppy"]),
-                )
-                return build_planner_camera_config(ci, CameraMount.from_T_base_camera(np.asarray(transform)))
-        return dict(self.config["camera_calibration"])
+        from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
+        import numpy as np
+
+        meta = self._receiver.latest_frame_meta
+        intr, transform = meta.get("color_intr"), meta.get("T_base_camera")
+        if intr is None or transform is None:
+            raise RuntimeError("Live camera calibration unavailable: CameraInfo or camera TF is missing")
+        ci = CameraIntrinsics(
+            width=int(intr["width"]),
+            height=int(intr["height"]),
+            fx=float(intr["fx"]),
+            fy=float(intr["fy"]),
+            cx=float(intr["ppx"]),
+            cy=float(intr["ppy"]),
+        )
+        return build_planner_camera_config(ci, CameraMount.from_T_base_camera(np.asarray(transform)))
 
     def get_pose(self) -> dict[str, Any]:
         # Serve live pose directly from ZMQ telemetry (<1ms) when fresh; fall back to ROS2 TF probe only if stale.
         if self._receiver is not None and self._receiver.latest_frame_meta is not None:
             age_s = time.monotonic() - self._receiver.latest_frame_mono
             t_map_base = self._receiver.latest_frame_meta.get("T_map_base")
-            if age_s <= 2.0 and t_map_base is not None:
+            if age_s <= MAX_TELEMETRY_AGE_S and t_map_base is not None:
                 import numpy as np
                 from falhv2.robot_adapter.models import base_xy_yaw_from_transform
 
