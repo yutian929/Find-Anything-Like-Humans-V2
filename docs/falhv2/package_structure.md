@@ -9,4 +9,4 @@
 - `robot_adapter/models.py`：跨层使用的机器人中立数据类型。
 - `map_maintainer/storage/`：双地图数据库实现；`resources/`：安装包内置配置和离线演示数据。
 
-旧的离线规划入口放在 `capabilities/legacy_cli.py`，旧测试集中在仓库根目录 `tests/legacy/`。运行 `falhv2 --help` 查看正式入口；在仓库根目录运行 `tests/` 与 `tests/legacy/` 两组测试。
+当前入口为 `falhv2`，物体地图由无类别 3D 包围盒接口定义。运行 `falhv2 --help` 查看命令；在仓库根目录运行 `tests/` 测试。

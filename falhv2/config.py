@@ -40,8 +40,7 @@ L4_SUBKEYS = {
     "planner": frozenset({
         "yaw_step_deg", "observation_workers", "observation_executor",
         "selection_time_limit_s", "audit_sample_grid", "max_audit_retries",
-        "same_cost_repair_time_limit_s", "use_live_db_camera_calibration",
-        "sync_l2_grid_on_replan",
+        "same_cost_repair_time_limit_s",
     }),
     "valen": frozenset({
         "endpoint", "model_alias", "hf_model_id", "hf_home", "device",
@@ -120,12 +119,9 @@ class Falhv2Config:
     l4: dict[str, Any]
     l5: dict[str, Any]
     platform: dict[str, Any]
-    legacy: dict[str, Any] | None = None
 
     def capability_config(self) -> dict[str, Any]:
-        """Flat view for existing L4 APIs; file ownership remains layer-specific."""
-        if self.legacy is not None:
-            return dict(self.legacy)
+        """Compose the layer-owned configuration for L4 APIs."""
         return {
             **self.runtime,
             **self.l3,
@@ -137,8 +133,6 @@ class Falhv2Config:
         }
 
     def adapter_config(self) -> dict[str, Any]:
-        if self.legacy is not None:
-            raise ValueError("A layered root config is required to start L2")
         ros2 = dict(self.platform.get("ros2", {}))
         ros2.update({key: self.l2[key] for key in L2_TIMING_KEYS})
         return {
@@ -156,17 +150,9 @@ def default_config_path() -> Path:
 
 
 def load_config(path: str | Path | None = None, *, robot_override: str | None = None) -> Falhv2Config:
-    """Read one root config and its explicit layer files.
-
-    Legacy flat configs remain accepted only for the older offline CLI/tests.
-    """
+    """Read one root config and its explicit layer files."""
     root_path = Path(path or default_config_path()).expanduser().resolve()
     root = _read_mapping(root_path)
-    if "layers" not in root and ("world_db" in root or "maps" in root):
-        if robot_override is not None:
-            raise ValueError("A legacy flat config cannot select a robot")
-        return Falhv2Config(root_path, None, {}, {}, {}, {}, {}, {}, legacy=root)
-
     _keys(root, allowed=frozenset({"version", "robot", "layers", "runtime"}),
           required=frozenset({"version", "robot", "layers", "runtime"}), path=root_path)
     if type(root["version"]) is not int or root["version"] != 1:

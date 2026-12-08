@@ -41,7 +41,7 @@ def _make_planner_namespace(planner_cfg: dict[str, Any], quality_defaults: dict[
     )
 
 
-def plan_anchors_from_db(
+def plan_anchors_from_live(
     db_path: str | Path,
     *,
     snapshot_db_path: str | Path | None = None,
@@ -49,37 +49,38 @@ def plan_anchors_from_db(
     robot_config: dict[str, Any],
     camera_config: dict[str, Any],
     planner_cfg: dict[str, Any] | None = None,
-    robot_client: Any | None = None,
-    ros_cfg: dict[str, Any] | None = None,
+    robot_client: Any,
     yaw_step_deg: float | None = None,
     selection_time_limit_s: float | None = None,
     output_dir: str | Path | None = None,
     export_artifacts: bool = True,
 ) -> dict[str, Any]:
-    """Plan from object.db and publish anchors to snapshot.db."""
+    """Plan from the current L2 grid and object-map 3D boxes."""
     p_cfg = dict(planner_cfg or {})
     objects = ObjectMapStore(db_path)
     snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
 
-    if p_cfg.get("sync_l2_grid_on_replan", False):
-        if robot_client is None:
-            raise RuntimeError("L4 anchor replan requires an L2 robot client to fetch the current grid")
-        grid = GridData(**robot_client.get_occupancy_grid())
-        object_summary = objects.get_world_summary()
-        if (object_summary.get("present_objects") and object_summary.get("map_id")
-                and grid.map_id != object_summary["map_id"]):
-            raise RuntimeError("L2 grid map ID differs from saved objects; reset both maps before replanning")
-        objects.upsert_grid(grid)
+    grid = GridData(**robot_client.get_occupancy_grid())
+    object_map = objects.read_boxes()
+    scene_objects = []
+    for box in object_map["boxes"]:
+        corners = box["corners_map"]
+        lower = [min(point[axis] for point in corners) for axis in range(3)]
+        upper = [max(point[axis] for point in corners) for axis in range(3)]
+        scene_objects.append({
+            "id": f"global-{box['id']}",
+            "position": [(lower[axis] + upper[axis]) / 2 for axis in range(3)],
+            "aabb": {"min": lower, "max": upper},
+            "obb": {"corners_map": corners},
+        })
+    scene = {"name": grid.map_id, "grid": grid.to_scene_grid(), "objects": scene_objects}
+    map_id = grid.map_id
+    grid_revision = grid.revision
+    object_revision = object_map["revision"]
+    grid_sha = grid.content_sha256
 
-    inputs = objects.read_planning_inputs(states=("present",))
-    scene = inputs["scene"]
-
-    # Merge live TF/CameraInfo calibration from DB if enabled, keeping distance/quality settings from profile
+    # Planning uses the current calibration returned by L2.
     effective_cam = json.loads(json.dumps(camera_config))
-    if p_cfg.get("use_live_db_camera_calibration", True) and inputs["camera_config"] is not None:
-        live_cam = inputs["camera_config"]
-        effective_cam["camera"] = live_cam["camera"]
-        effective_cam["mount"] = live_cam["mount"]
 
     proj_ns = _make_planner_namespace(p_cfg, effective_cam.get("observation_quality", {}))
     result, regions, stations, candidates = run_planner(
@@ -92,8 +93,7 @@ def plan_anchors_from_db(
     )
     scene_bytes = json.dumps(scene, sort_keys=True).encode("utf-8")
     result["map_sha256"] = hashlib.sha256(scene_bytes).hexdigest()
-    result["grid_sha256"] = hashlib.sha256(
-        json.dumps(scene["grid"], sort_keys=True).encode("utf-8")).hexdigest()
+    result["grid_sha256"] = grid_sha
     result["source_objects"] = [{"id": obj["id"], "aabb": obj["aabb"]}
                                 for obj in scene["objects"]]
     result["camera_sha256"] = hashlib.sha256(json.dumps(effective_cam, sort_keys=True).encode()).hexdigest()
@@ -102,12 +102,9 @@ def plan_anchors_from_db(
 
     pub = snapshots.publish_anchor_plan(
         result,
-        grid_revision_used=inputs["grid_revision"],
-        instance_revision_used=inputs["instance_revision"],
-        map_id=inputs["map_id"],
-        source_scene=scene,
-        source_camera_config=inputs["camera_config"],
-        source_event_id=inputs["event_id"],
+        grid_revision_used=grid_revision,
+        object_revision_used=object_revision,
+        map_id=map_id,
     )
 
     exported_paths: dict[str, str] = {}
@@ -138,9 +135,9 @@ def plan_anchors_from_db(
     return {
         "status": result["status"],
         "plan_revision": pub["plan_revision"],
-        "map_id": inputs["map_id"],
-        "grid_revision_used": inputs["grid_revision"],
-        "instance_revision_used": inputs["instance_revision"],
+        "map_id": map_id,
+        "grid_revision_used": grid_revision,
+        "object_revision_used": object_revision,
         "object_count": len(scene["objects"]),
         "anchor_count": result["anchor_count"],
         "photo_count": result["photo_count"],
@@ -150,64 +147,4 @@ def plan_anchors_from_db(
         "uncovered_object_ids": result["uncovered_object_ids"],
         "optimality": result["optimality"],
         "exports": exported_paths,
-    }
-
-
-def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path,
-                            *, snapshot_db_path: str | Path | None = None,
-                            snapshots_dir: str | Path | None = None) -> dict[str, Any]:
-    """Import an offline scene into object.db for testing and planning."""
-    raw = json.loads(Path(scene_json_path).read_text(encoding="utf-8"))
-    grid_raw = raw["grid"]
-    rows = tuple(str(r) for r in grid_raw["rows"])
-    res = float(grid_raw["resolution"])
-    ox, oy = float(grid_raw["origin"][0]), float(grid_raw["origin"][1])
-    map_id = str(raw.get("object_map", {}).get("map_id") or raw.get("name", "imported_scene"))
-    digest = hashlib.sha256(("\n".join(rows) + f"|{res:.6f}|{ox:.6f}|{oy:.6f}").encode("utf-8")).hexdigest()
-
-    grid = GridData(
-        map_id=map_id,
-        revision=1,
-        width=len(rows[0]),
-        height=len(rows),
-        resolution=res,
-        origin=(ox, oy),
-        rows=rows,
-        content_sha256=digest,
-        timestamp_ns=1_000_000_000,
-    )
-
-    globals_list = []
-    for idx, obj in enumerate(raw.get("objects", ()), start=1):
-        oid = str(obj["id"])
-        gid = int(oid.split("-")[-1]) if oid.startswith("global-") and oid.split("-")[-1].isdigit() else idx
-        if "obb" in obj and "corners_map" in obj["obb"]:
-            corners = obj["obb"]["corners_map"]
-        else:
-            lo = obj["aabb"]["min"]
-            hi = obj["aabb"]["max"]
-            corners = [
-                [x, y, z]
-                for x in (lo[0], hi[0])
-                for y in (lo[1], hi[1])
-                for z in (lo[2], hi[2])
-            ]
-        globals_list.append({"id": gid, "state": "present", "corners": corners, "geometry_version": 1})
-
-    objects = ObjectMapStore(db_path)
-    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
-    objects.start_fast_session(map_id=map_id, reset_instances=True)
-    snapshots.mark_all_stale("object_map_reset")
-    grid_rev = objects.upsert_grid(grid)
-    inst_rev = objects.publish_instances(
-        {"frame_id": 1, "timestamp_ns": 1_000_000_000, "globals": globals_list},
-        states=("present",),
-        map_id=map_id,
-    )
-    return {
-        "db_path": str(objects.path),
-        "map_id": map_id,
-        "grid_revision": grid_rev,
-        "instance_revision": inst_rev,
-        "imported_objects": len(globals_list),
     }

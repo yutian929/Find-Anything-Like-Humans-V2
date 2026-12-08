@@ -29,9 +29,9 @@ class AcceptanceFixTests(unittest.TestCase):
             obj_store = ObjectMapStore(root / "object.db")
             snap_store = SnapshotMapStore(obj_store, root / "snapshot.db", root / "snaps")
             obj_store.ensure_initialized(map_id="lab")
-            res_obj = obj_store.reset_objects()
+            res_obj = obj_store.reset_boxes()
             res_snap = snap_store.reset_snapshots()
-            self.assertEqual(res_obj["cleared_instances"], 0)
+            self.assertEqual(res_obj["cleared_boxes"], 0)
             self.assertEqual(res_snap["cleared_snapshots"], 0)
 
     def test_realman_get_pose_uses_fresh_telemetry(self):

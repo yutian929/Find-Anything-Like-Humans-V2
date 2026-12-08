@@ -128,13 +128,7 @@ Jetson 上必须显式使用 eager attention：
 
 ## 与 FALHv2 CLI 的关系
 
-当前 python falhv2/capabilities/legacy_cli.py --task find-object 仍通过 falhv2/capabilities/visual_search/model_clients/valen.py 请求 http://127.0.0.1:18765/v1/decisions。本文验证的是同一协议的原生 CUDA 进程内推理；尚未把原生模型包装成该 HTTP 服务。
-
-因此：
-
-- 上述 Python 方式可直接做原生 CUDA 推理；
-- 要保持现有 find-object CLI 不变，需要另外启动原生 CUDA /v1/decisions 兼容服务；
-- CPU GGUF 服务仍按 falhv2/map_maintainer/snapshot_map/offline_store/README.md 启动，两者不要混淆。
+当前命令 `falhv2 valen-serve` 从 `configs/L4_capabilities.yaml` 读取模型与服务参数，提供 `/v1/decisions`；`falhv2 visual-search <query>` 通过该服务检索 `snapshot.db` 中的锚点图像。本页上面的模拟输入记录只说明原生 CUDA 推理曾在该环境运行，不代表实体机器人搜索效果。
 
 ## 已知不兼容组合
 

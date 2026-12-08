@@ -11,7 +11,7 @@ def load_algorithm(cfg: dict[str, Any]) -> ObjectMapAlgorithm:
     """Load a module:function factory after config validation and before map reset.
 
     The factory receives the effective L3/L4 config and returns an object with
-    process_frame(frame, grid, previous_objects) -> ObjectMapUpdate.
+    process_frame(frame, grid, previous_boxes) -> ObjectMapUpdate.
     """
     spec = cfg["map_maintainer"].get("object_algorithm_factory")
     if not spec:

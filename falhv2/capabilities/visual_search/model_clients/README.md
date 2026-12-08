@@ -84,7 +84,6 @@ HTTP 超时不会取消服务端已开始的 GPU 推理；本地调用是同步�
 ## 验证
 
 ```bash
-python -B -m unittest discover -s tests/legacy -p 'test_cubify_clients.py' -v
 ```
 
 测试覆盖 RGB/深度转换、位姿与重力、地图 AABB、损坏或错帧的协议消息和配置校验。

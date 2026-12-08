@@ -47,7 +47,6 @@ HTTP timeout_s 是连接/读取超时；RGB-D timeout_s 是等待有效帧的总
 依赖（不需要 RealSense SDK 或 torch）：
 ```bash
 python -m pip install numpy pyzmq msgpack requests
-python -B -m unittest discover -s tests/legacy -p 'test_robot_adapter.py' -v
 ```
 
 open/读取/close 应在同一线程调用；构造对象和导入模块不会连接硬件。

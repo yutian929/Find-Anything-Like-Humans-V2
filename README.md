@@ -55,7 +55,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── object_map/              # 地图 1：无类别 3D 物体分布图
 │   │   │   ├── contracts.py         # L2 帧输入与完整物体地图输出约定
 │   │   │   ├── maintainer.py        # 新算法接入点（当前未实现）
-│   │   │   └── store.py             # ObjectMapStore：object.db 读写与历史物体查询
+│   │   │   └── store.py             # ObjectMapStore：当前无类别 3D 包围盒读写
 │   │   ├── snapshot_map/            # 地图 2：锚点视觉快照图
 │   │   │   ├── maintainer.py        # 仅读取 L2 RGB-D/pose 与锚点计划，到点稳定后抓拍
 │   │   │   └── store.py             # SnapshotMapStore 门面
@@ -75,11 +75,11 @@ Find-Anything-Like-Humans-V2/
 │       └── ros2/                    # RealMan 专属 ROS2 桥接与 Nav2 封装（L3/L4 不直接导入）
 │
 ├── data/maps/                       # 运行时持久化目录（git 忽略）
-│   ├── object.db                    # 2D 栅格、全局物体与变更事件
+│   ├── object.db                    # 当前无类别 3D 物体包围盒
 │   ├── snapshot.db                  # 锚点计划、视角新鲜度、快照索引与游标
 │   └── snapshots/                   # 锚点 RGB-D 快照文件
 │
-└── tests/                           # 单元测试（tests/ 新架构测试 + tests/legacy/ 兼容回归）
+└── tests/                           # 当前架构单元测试
 ```
 
 ---
@@ -143,7 +143,7 @@ bash robot.sh realman
 # bash falhv2.sh up
 ```
 
-> **当前状态**：L3 已有两个并行的 L2 流消费者；旧物体地图算法已删除。`map_maintainer.object_algorithm_factory` 未配置时，`map-daemon` 会在重置任何数据前明确报错。师弟实现符合 `ObjectMapAlgorithm` 的插件后才能启动两条在线路径。L2、离线导图、规划与数据库读取仍可独立使用。
+> **当前状态**：L3 已有两个并行的 L2 流消费者；旧物体地图算法已删除。`map_maintainer.object_algorithm_factory` 未配置时，`map-daemon` 会在重置任何数据前明确报错。师弟实现符合 `ObjectMapAlgorithm` 的插件后才能启动两条在线路径。L2、规划与数据库读取仍可独立使用。
 >
 > **常用启动选项**：
 > - `FALHV2_START_VALEN=0 bash falhv2.sh up`：仅启动双地图维护，不启动 Valen 服务（节省显存）。
@@ -193,13 +193,13 @@ bash robot.sh down
 
 ## 四、配置与双地图持久化
 
-- **两个数据库文件**：L3 在线运行时分别写入 `object.db` 的物体和 `snapshot.db` 的抓拍；L4 重规划时读取物体、从 L2 获取当前栅格并写入 `object.db`，随后把锚点计划写入 `snapshot.db`。RGB/深度文件保存在 `snapshots/`。
+- **两个数据库文件**：L3 在线运行时分别写入 `object.db` 的物体和 `snapshot.db` 的抓拍；L4 重规划时从 `object.db` 读取当前 3D 包围盒，直接从 L2 获取当前栅格与相机参数，随后把锚点计划写入 `snapshot.db`。RGB/深度文件保存在 `snapshots/`。
 - **统一配置入口**：`configs/falhv2.yaml` 只选择机器人、L2～L5 文件与共享运行路径。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
 - **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。L3 抓拍策略已集中配置，但在线物体地图算法仍未接入，配置本身不会启动它。
-- **L3 算法待接入**：旧的物体检测、分割与跟踪实现已移除。`map-daemon` 在未配置物体算法插件时明确报错；接入方式见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。`object.db` 的历史物体保留供新算法对照，当前不再生成跟踪器 checkpoint。
-- **双地图并行**：物体处理器只更新 `object.db`；快照处理器只依据 L2 RGB-D/pose 和已发布的锚点计划抓拍，不读取物体变化事件。机器人位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；数据库保留首次和最新两张。L4 锚点重规划读取当前物体、同步 L2 栅格并发布新计划。L3 只在锚点计划变更标记变化时重读视角列表，不再定时查询 `snapshot.db`。
+- **L3 算法待接入**：旧的物体检测、分割与跟踪实现已移除。`map-daemon` 在未配置物体算法插件时明确报错；接入方式见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。`object.db` 仅保存当前无类别 3D 包围盒，不再保存跟踪器 checkpoint。
+- **双地图并行**：物体处理器只更新 `object.db`；快照处理器只依据 L2 RGB-D/pose 和已发布的锚点计划抓拍，不读取物体变化事件。机器人位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；数据库保留首次和最新两张。L4 锚点重规划读取当前 3D 包围盒、直接使用 L2 栅格与相机参数并发布新计划。L3 只在锚点计划变更标记变化时重读视角列表，不再定时查询 `snapshot.db`。
 
 ---
 
@@ -209,10 +209,4 @@ bash robot.sh down
 # 新架构与验收测试（双地图、L2 Mock ZMQ、CLI、层级边界）
 python -B -m unittest discover -s tests -p "test_*.py" -v
 
-# 历史核心算法回归测试
-python -B -m unittest discover -s tests/legacy -p "test_*.py"
-
-# 前端编辑器与锚点查看器测试
-node tests/legacy/test_editor_ui.cjs
-node tests/legacy/test_anchor_viewer.cjs
 ```

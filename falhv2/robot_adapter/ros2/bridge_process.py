@@ -77,34 +77,3 @@ class Ros2BridgeProcess:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
-
-
-def sync_live_map_to_db(db_path: str | Path, ros_cfg: dict[str, Any] | None = None, timeout_s: float = 5.0) -> None:
-    """Run one-shot ROS2 sync to populate /map OccupancyGrid + live camera calibration into world.sqlite3."""
-    cfg = ros_cfg or {}
-    py_args = [
-        str(BRIDGE_NODE_SCRIPT),
-        "--camera-namespace",
-        str(cfg.get("camera_namespace", "/head_cam")),
-        "--map-topic",
-        str(cfg.get("map_topic", "/map")),
-        "--target-frame",
-        str(cfg.get("target_frame", "map")),
-        "--base-frame",
-        str(cfg.get("base_frame", "base_footprint")),
-        "--sync-world-db-once",
-        str(Path(db_path).expanduser().resolve()),
-        "--sync-timeout-s",
-        str(timeout_s),
-    ]
-    if cfg.get("map_id"):
-        py_args.extend(["--map-id", str(cfg["map_id"])])
-    cmd = build_ros2_bash_cmd(
-        py_args,
-        setup_scripts=cfg.get("setup_scripts", DEFAULT_SETUP_SCRIPTS),
-        domain_id=int(cfg.get("domain_id", 0)),
-        localhost_only=bool(cfg.get("localhost_only", True)),
-        rmw_implementation=str(cfg.get("rmw_implementation", "rmw_fastrtps_cpp")),
-        fastdds_profile=cfg.get("fastdds_profile", DEFAULT_FASTDDS_PROFILE),
-    )
-    subprocess.run(cmd, check=True)

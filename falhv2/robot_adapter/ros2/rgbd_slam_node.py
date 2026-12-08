@@ -2,7 +2,6 @@
 """ROS2 Bridge Node for RealMan L2:
 - Synchronizes /head_cam RGB + Depth + TF (map<-camera AND map<-base_footprint) + /odom speed -> ZMQ 'rgbd.pose'
 - Subscribes to /rm_app/rm_slam_nav's /map (OccupancyGrid, TRANSIENT_LOCAL) -> ZMQ 'slam.grid' (with periodic heartbeat)
-- Supports --sync-world-db-once for standalone 2D map & camera calibration bootstrapping into world.sqlite3
 """
 from __future__ import annotations
 
@@ -33,14 +32,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from falhv2.robot_adapter.models import (
-    CameraIntrinsics,
-    CameraMount,
-    GridData,
-    build_planner_camera_config,
-)
+from falhv2.robot_adapter.models import GridData
 from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
-from falhv2.map_maintainer.object_map.store import ObjectMapStore
 
 
 @dataclass(frozen=True)
@@ -339,56 +332,6 @@ class L2RgbdSlamBridge(Node):
         self.get_logger().info(f"{stats} pending={len(self.pending)} grid_ready={grid_ok}")
 
 
-def sync_world_db_once(options) -> int:
-    """One-shot ROS2 probe: fetch live /map OccupancyGrid and /head_cam intrinsics+mount into world.sqlite3."""
-    rclpy.init(args=[])
-    node = L2RgbdSlamBridge(options, publisher=None)
-    try:
-        deadline = time.monotonic() + float(options.sync_timeout_s)
-        cam_mount: CameraMount | None = None
-        while time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.1)
-            if node.color_info is not None and cam_mount is None:
-                try:
-                    tf_bc = node.tf_buffer.lookup_transform(
-                        options.base_frame, node.color_info.header.frame_id, Time()
-                    )
-                    cam_mount = CameraMount.from_T_base_camera(transform_to_matrix(tf_bc))
-                except TransformException:
-                    pass
-            if node.latest_grid_data is not None and node.color_info is not None and cam_mount is not None:
-                break
-
-        if node.latest_grid_data is None:
-            raise TimeoutError(f"Did not receive OccupancyGrid on {options.map_topic} within {options.sync_timeout_s}s")
-
-        db = ObjectMapStore(options.sync_world_db_once)
-        grid_rev = db.upsert_grid(node.latest_grid_data)
-        cam_synced = False
-        if node.color_info is not None and cam_mount is not None:
-            ci = node.color_info
-            intr = CameraIntrinsics(
-                width=int(ci.width),
-                height=int(ci.height),
-                fx=float(ci.k[0]),
-                fy=float(ci.k[4]),
-                cx=float(ci.k[2]),
-                cy=float(ci.k[5]),
-            )
-            cam_cfg = build_planner_camera_config(intr, cam_mount)
-            db.update_camera_calibration(cam_cfg)
-            cam_synced = True
-        print(
-            f"[ros2_bridge] synced world_db={db.path} grid_rev={grid_rev} "
-            f"size={node.latest_grid_data.width}x{node.latest_grid_data.height} camera_synced={cam_synced}",
-            flush=True,
-        )
-        return 0
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
-
-
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="ipc://@l2_rgbd_live")
@@ -406,17 +349,12 @@ def parse_args():
     parser.add_argument("--max-future-ms", type=float, default=100.0)
     parser.add_argument("--tf-timeout-ms", type=float, default=150.0)
     parser.add_argument("--depth-scale-m", type=float, default=0.001)
-    parser.add_argument("--sync-world-db-once", type=Path, default=None)
-    parser.add_argument("--sync-timeout-s", type=float, default=5.0)
     return parser.parse_args()
 
 
 def main() -> int:
     options = parse_args()
     cv2.setNumThreads(1)
-    if options.sync_world_db_once is not None:
-        return sync_world_db_once(options)
-
     if not options.endpoint.startswith("ipc://"):
         raise SystemExit("--endpoint must use ipc:// for local subscribers")
 

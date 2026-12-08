@@ -1,32 +1,4 @@
-#!/usr/bin/env python3
-"""Compatibility CLI for offline planning and earlier command names.
-
-Examples:
-  # Check unified world.sqlite3 & service status
-  python -m falhv2 status
-
-  # Start persistent Valen CUDA HTTP server (in `conda activate falhv2`)
-  python -m falhv2 valen-serve
-
-  # One-shot sync of live ROS2 /map + /head_cam calibration into world.sqlite3
-  python -m falhv2 sync-ros-map
-
-  # Plan observation anchors from world.sqlite3
-  python -m falhv2 plan-anchors
-
-  # Search snapshots with Valen (primary post-retrieval)
-  python -m falhv2 valen-search --query "蓝色马克杯"
-
-  # Query live Fast System SigLIP2 vectors (independent vector search)
-  python -m falhv2 vector-query --query "蓝色马克杯"
-
-  # Navigate robot to an anchor (or dry-run check)
-  python -m falhv2 navigate --station 0 --yaw 3 --dry-run
-
-  # Inspect / invoke LLM Function-Calling tools directly
-  python -m falhv2 tool-schemas
-  python -m falhv2 tool-call get_world_status
-"""
+"""L4 capability command-line interface."""
 from __future__ import annotations
 
 import argparse
@@ -36,65 +8,12 @@ from pathlib import Path
 import sys
 from urllib.parse import urlparse
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from falhv2.config import default_config_path, load_config
-from falhv2.paths import resolve_model_path, runtime_root
-
-
-REPO_ROOT = runtime_root()
+from falhv2.paths import resolve_model_path
 
 
 def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
-
-
-def _legacy_task_cli(argv: list[str]) -> int:
-    """Backwards-compatible support for legacy `--task <name>` invocations."""
-    from falhv2.capabilities.anchor_planning.legacy_config import load_config
-
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--config", type=Path)
-    parser.add_argument("--task", required=True)
-    opts, remaining = parser.parse_known_args(argv)
-    config = load_config(opts.config)
-    task = opts.task
-    if task == "anchors-plan":
-        from falhv2.capabilities.anchor_planning.cli import main as run
-        return run(remaining, config)
-    if task == "safe-regions":
-        from falhv2.capabilities.anchor_planning.regions_extractor import main as run
-        return run(
-            remaining,
-            scene_path=config.MAP_PATH,
-            robot_path=config.ROBOT_PATH,
-            output_path=config.SAFE_REGIONS_PATH,
-            svg_path=config.SAFE_REGIONS_SVG_PATH,
-        )
-    if task == "camera-parameters":
-        from falhv2.map_maintainer.visualization.camera_parameters import main as run
-        return run(remaining, output_path=config.CAMERA_EXPORT_PATH, camera_path=config.CAMERA_PATH)
-    if task == "find-object":
-        from falhv2.capabilities.visual_search.offline_search.cli import search
-        return search(
-            remaining,
-            store=config.SNAPSHOT_STORE,
-            endpoint=config.VALEN_ENDPOINT,
-            model=config.VALEN_MODEL,
-            output=config.OUTPUT_DIR / "searches",
-        )
-    raise ValueError(f"Unknown legacy task: {task}")
-
-
-def plan(scene, robot_config, camera_config, **options):
-    """Preserved Python API entry point for direct offline scene planning."""
-    from falhv2.capabilities.anchor_planning.planning import plan as plan_scene
-    from falhv2.capabilities.anchor_planning.legacy_config import load_config
-
-    if options.get("project_config") is None:
-        options["project_config"] = load_config()
-    return plan_scene(scene, robot_config, camera_config, **options)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -103,17 +22,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="FALHv2 Unified Fast/Slow Mapping, Valen Post-Retrieval & Agent Tool CLI",
     )
     parser.add_argument("--config", type=Path, default=default_config_path(), help="Path to configs/falhv2.yaml")
-    parser.add_argument("--world-db", type=Path, default=None, help="Override path to world.sqlite3")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="Show world.sqlite3 state (grid, objects, anchors, snapshots) and service health")
+    sub.add_parser("status", help="Show L2 grid, object boxes, snapshots and service health")
 
-    p_sync = sub.add_parser("sync-ros-map", help="One-shot sync of live ROS2 /map + /head_cam calibration into world.sqlite3")
-    p_sync.add_argument("--timeout-s", type=float, default=5.0)
-
-    p_imp = sub.add_parser("import-scene", help="Import an offline scene JSON (grid + objects) into world.sqlite3")
-    p_imp.add_argument("--scene", type=Path, required=True)
+    sub.add_parser("live-map", help="Read current L2 grid and camera calibration")
 
     p_vserve = sub.add_parser("valen-serve", help="Run persistent Native CUDA Valen /v1/decisions server (use in conda env `falhv2`)")
     p_vserve.add_argument("--host")
@@ -122,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vserve.add_argument("--hf-home")
     p_vserve.add_argument("--device")
 
-    p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from world.sqlite3 and publish back to SQLite")
+    p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from current L2 grid and object.db boxes")
     p_plan.add_argument("--yaw-step-deg", type=float, default=None)
     p_plan.add_argument("--selection-time-limit-s", type=float, default=None)
     p_plan.add_argument("--no-export", action="store_true")
@@ -130,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list-anchors", help="List planned anchor views and freshness status (unvisited/fresh/stale)")
     p_list.add_argument("--status", choices=("unvisited", "fresh", "stale"), default=None)
 
-    p_valen = sub.add_parser("valen-search", help="Primary search: run two-stage Valen VLM search over world.sqlite3 snapshots")
+    p_valen = sub.add_parser("valen-search", help="Primary search: run two-stage Valen VLM search over snapshot.db images")
     p_valen.add_argument("--query", "-q", required=True, help="Target object description")
     p_valen.add_argument("--predicate-min", type=float, default=None)
     p_valen.add_argument("--bbox-min", type=float, default=None)
@@ -175,12 +89,6 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     argv = sys.argv[1:] if argv is None else list(argv)
 
-    # Preserve backwards compatibility if invoked with empty argv or legacy `--task ...`
-    if not argv:
-        return _legacy_task_cli(["--task", "anchors-plan"])
-    if "--task" in argv:
-        return _legacy_task_cli(argv)
-
     parser = build_parser()
     args = parser.parse_args(argv)
     cmd = args.command
@@ -207,14 +115,12 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device or valen.get("device", "cuda"),
         )
 
-    toolkit = SearchAgentToolkit(args.config, world_db_override=args.world_db)
+    toolkit = SearchAgentToolkit(args.config)
 
     if cmd == "status":
         _print_json(toolkit.get_world_status())
-    elif cmd == "sync-ros-map":
-        _print_json(toolkit.sync_ros_map(timeout_s=args.timeout_s))
-    elif cmd == "import-scene":
-        _print_json(toolkit.import_scene(args.scene))
+    elif cmd == "live-map":
+        _print_json(toolkit.get_live_map())
     elif cmd == "plan-anchors":
         _print_json(
             toolkit.plan_anchors(

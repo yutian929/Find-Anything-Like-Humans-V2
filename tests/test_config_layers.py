@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import yaml
 
-from falhv2.capabilities.legacy_cli import main as legacy_cli_main
+from falhv2.capabilities.cli import main as capability_cli_main
 from falhv2.capabilities.registry import CapabilityRegistry
 from falhv2.config import load_config
 from falhv2.map_maintainer.daemon import main as map_daemon_main
@@ -35,6 +35,8 @@ class LayerConfigTests(unittest.TestCase):
         self.assertEqual(adapter["max_grid_age_s"], 30.0)
         self.assertEqual(adapter["max_telemetry_age_s"], 2.0)
         self.assertEqual(config.capability_config()["planner"]["yaw_step_deg"], 30.0)
+        self.assertNotIn("use_live_db_camera_calibration", config.l4["planner"])
+        self.assertNotIn("sync_l2_grid_on_replan", config.l4["planner"])
         self.assertEqual(config.capability_config()["maps"]["object_db"], "./data/maps/object.db")
         mock_ros = load_config(self.root, robot_override="mock").adapter_config()["ros2"]
         self.assertEqual(mock_ros["sync_slop_ms"], 15.0)
@@ -74,7 +76,7 @@ class LayerConfigTests(unittest.TestCase):
         l4["valen"]["endpoint"] = "http://127.0.0.1:19995/v1/decisions"
         l4_path.write_text(yaml.safe_dump(l4), encoding="utf-8")
         with patch("falhv2.capabilities.visual_search.cuda_server.serve_valen_cuda", return_value=0) as serve:
-            self.assertEqual(legacy_cli_main(["--config", str(self.root), "valen-serve"]), 0)
+            self.assertEqual(capability_cli_main(["--config", str(self.root), "valen-serve"]), 0)
         self.assertEqual(serve.call_args.kwargs["port"], 19995)
         self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ssd/models_weights/huggingface").resolve()))
 

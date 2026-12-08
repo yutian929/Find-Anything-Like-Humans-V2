@@ -32,9 +32,7 @@ from falhv2.robot_adapter.models import (
 
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.storage.sqlite_common import (
-    SCHEMA_VERSION, VALID_INSTANCE_STATES, VALID_VIEW_STATUSES, _DDL,
-    _instance_to_row, _link_or_copy, _calibration_compatible,
-    _planning_scene_compatible, _object_bounds_compatible,
+    VALID_VIEW_STATUSES, _DDL, _link_or_copy, _calibration_compatible,
 )
 
 
@@ -47,7 +45,6 @@ class SnapshotMapStore:
         self.plan_change_path = self.snapshot_path.with_name(self.snapshot_path.name + ".plan-changed")
         self.snapshots_dir = (Path(snapshots_dir).expanduser().resolve()
                               if snapshots_dir is not None else self.snapshot_path.parent / "snapshots")
-        self.split = True
 
     def anchor_plan_change_token(self) -> tuple[int, int, int] | None:
         """Check the plan marker without opening snapshot.db."""
@@ -70,9 +67,7 @@ class SnapshotMapStore:
             temporary.unlink(missing_ok=True)
 
 
-    def _connect_rw(self, timeout: float = 10.0, *, snapshot: bool = True) -> sqlite3.Connection:
-        if not snapshot:
-            raise RuntimeError("SnapshotMapStore cannot write object.db")
+    def _connect_rw(self, timeout: float = 10.0) -> sqlite3.Connection:
         self.snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.snapshot_path), timeout=timeout, isolation_level=None)
@@ -86,9 +81,7 @@ class SnapshotMapStore:
         return conn
 
 
-    def _connect_ro(self, timeout: float = 5.0, *, snapshot: bool = True) -> sqlite3.Connection:
-        if not snapshot:
-            raise RuntimeError("SnapshotMapStore cannot read object.db directly")
+    def _connect_ro(self, timeout: float = 5.0) -> sqlite3.Connection:
         if not self.snapshot_path.is_file():
             raise FileNotFoundError(f"Snapshot database does not exist yet: {self.snapshot_path}")
         conn = sqlite3.connect(self.snapshot_path.as_uri() + "?mode=ro", uri=True,
@@ -101,22 +94,15 @@ class SnapshotMapStore:
     def ensure_initialized(self, session_id: str | None = None, map_id: str | None = None) -> None:
         now = time.time_ns()
         sid = session_id or uuid.uuid4().hex
-        object_tables = {"world_meta", "grid_map", "global_instances"}
         with closing(self._connect_rw()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for stmt in _DDL.split(";"):
                     statement = stmt.strip()
-                    if statement.startswith("CREATE TABLE IF NOT EXISTS ") and not any(
-                        statement.startswith(f"CREATE TABLE IF NOT EXISTS {name} ") for name in object_tables
-                    ):
+                    if statement:
                         conn.execute(statement)
                 conn.execute("""CREATE TABLE IF NOT EXISTS snapshot_control
-                    (id INTEGER PRIMARY KEY CHECK (id=1), applied_event_id INTEGER NOT NULL DEFAULT 0,
-                     calibration_sha256 TEXT, calibration_json TEXT, grid_sha256 TEXT)""")
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(snapshot_control)")}
-                if "calibration_json" not in columns:
-                    conn.execute("ALTER TABLE snapshot_control ADD COLUMN calibration_json TEXT")
+                    (id INTEGER PRIMARY KEY CHECK (id=1), grid_sha256 TEXT)""")
                 conn.execute("INSERT OR IGNORE INTO snapshot_control (id) VALUES (1)")
                 conn.execute("""INSERT OR IGNORE INTO snapshot_meta
                     (id, session_id, map_id, coordinate_frame, revision, committed_at_ns)
@@ -130,7 +116,7 @@ class SnapshotMapStore:
     def reset_snapshots(self) -> dict[str, Any]:
         """Explicitly clear anchor plans and snapshot records in snapshot.db."""
         self.ensure_initialized()
-        with closing(self._connect_rw(snapshot=True)) as conn:
+        with closing(self._connect_rw()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 views = conn.execute("DELETE FROM anchor_views").rowcount
@@ -153,11 +139,8 @@ class SnapshotMapStore:
         plan_result: dict[str, Any],
         *,
         grid_revision_used: int,
-        instance_revision_used: int,
+        object_revision_used: int,
         map_id: str | None = None,
-        source_scene: dict[str, Any] | None = None,
-        source_camera_config: dict[str, Any] | None = None,
-        source_event_id: int | None = None,
         inherit_xy_tol_m: float = 0.05,
         inherit_yaw_tol_deg: float = 3.0,
     ) -> dict[str, Any]:
@@ -166,46 +149,22 @@ class SnapshotMapStore:
         plan_text = json.dumps(plan_result, ensure_ascii=False, sort_keys=True)
         plan_sha = hashlib.sha256(plan_text.encode("utf-8")).hexdigest()
         now = time.time_ns()
-        latest_event_id = 0
-        grid_sha = None
-        camera_sha = None
-        camera_json_raw = None
-        if self.split:
-            current_inputs = self.objects.read_planning_inputs(states=("present",)) if source_scene is not None else None
-            with closing(self.objects._connect_ro()) as object_conn:
-                latest_event_id = int(object_conn.execute("SELECT COALESCE(MAX(event_id),0) FROM object_events").fetchone()[0])
-                grid_row = object_conn.execute("SELECT content_sha256 FROM grid_map WHERE id=1").fetchone()
-                camera_row = object_conn.execute("SELECT camera_json FROM world_meta WHERE id=1").fetchone()
-                revisions = object_conn.execute("SELECT grid_revision, instance_revision FROM world_meta WHERE id=1").fetchone()
-                if current_inputs is None:
-                    if (int(revisions["grid_revision"]) != int(grid_revision_used) or
-                            int(revisions["instance_revision"]) != int(instance_revision_used)):
-                        raise RuntimeError("Object map changed during anchor planning; recompute against the latest revision")
-                elif (not _planning_scene_compatible(source_scene, current_inputs["scene"]) or
-                      not _calibration_compatible(source_camera_config, current_inputs["camera_config"]) or
-                      (source_event_id is not None and latest_event_id != source_event_id)):
-                    raise RuntimeError("Planning scene changed materially; recompute against the latest map")
-                if source_event_id is not None:
-                    latest_event_id = source_event_id  # Replay any events committed before the snapshot transaction.
-                grid_sha = grid_row[0] if grid_row else None
-                camera_json_raw = camera_row[0] if camera_row else None
-                camera_sha = hashlib.sha256(camera_json_raw.encode()).hexdigest() if camera_json_raw else None
+        grid_sha = plan_result.get("grid_sha256")
 
-        with closing(self._connect_rw(snapshot=self.split)) as conn:
+        with closing(self._connect_rw()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                meta = conn.execute("SELECT revision AS plan_revision, map_id FROM snapshot_meta WHERE id = 1" if self.split else
-                                    "SELECT plan_revision, map_id FROM world_meta WHERE id = 1").fetchone()
+                meta = conn.execute("SELECT revision AS plan_revision, map_id FROM snapshot_meta WHERE id = 1").fetchone()
                 new_rev = int(meta["plan_revision"]) + 1
                 effective_map_id = map_id or meta["map_id"]
 
                 old_plan = conn.execute("SELECT map_id, plan_json FROM anchor_plan_meta WHERE id=1").fetchone()
                 previous_result = json.loads(old_plan["plan_json"]) if old_plan else {}
-                can_inherit = (not self.split or (old_plan is not None and old_plan["map_id"] == effective_map_id
+                can_inherit = (old_plan is not None and old_plan["map_id"] == effective_map_id
                     and (previous_result.get("grid_sha256") or previous_result.get("map_sha256")) ==
                         (plan_result.get("grid_sha256") or plan_result.get("map_sha256"))
                     and _calibration_compatible(previous_result.get("camera_config"), plan_result.get("camera_config"))
-                    and previous_result.get("robot_sha256") == plan_result.get("robot_sha256")))
+                    and previous_result.get("robot_sha256") == plan_result.get("robot_sha256"))
                 old_views = conn.execute("SELECT * FROM anchor_views").fetchall() if can_inherit else []
                 old_snaps = conn.execute("SELECT * FROM snapshots").fetchall()
                 snaps_by_key: dict[tuple[int, int], list[sqlite3.Row]] = {}
@@ -283,7 +242,7 @@ class SnapshotMapStore:
                 conn.execute("DELETE FROM anchor_plan_meta")
                 conn.execute(
                     """INSERT INTO anchor_plan_meta
-                       (id, plan_revision, map_id, plan_sha256, grid_revision_used, instance_revision_used,
+                       (id, plan_revision, map_id, plan_sha256, grid_revision_used, object_revision_used,
                         anchor_count, photo_count, covered_object_ids_json, uncovered_object_ids_json,
                         plan_json, created_at_ns)
                        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -292,7 +251,7 @@ class SnapshotMapStore:
                         effective_map_id,
                         plan_sha,
                         int(grid_revision_used),
-                        int(instance_revision_used),
+                        int(object_revision_used),
                         int(plan_result.get("anchor_count", 0)),
                         int(plan_result.get("photo_count", 0)),
                         json.dumps(list(plan_result.get("covered_object_ids", ()))),
@@ -321,14 +280,10 @@ class SnapshotMapStore:
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         new_snap_rows,
                     )
-                if self.split:
-                    conn.execute("UPDATE snapshot_meta SET revision=?, map_id=?, committed_at_ns=? WHERE id=1",
-                                 (new_rev, effective_map_id, now))
-                    conn.execute("UPDATE snapshot_control SET applied_event_id=?, grid_sha256=?, calibration_sha256=?, calibration_json=? WHERE id=1",
-                                 (latest_event_id, grid_sha, camera_sha, camera_json_raw))
-                else:
-                    conn.execute("UPDATE world_meta SET plan_revision = ?, updated_at_ns = ? WHERE id = 1",
-                                 (new_rev, now))
+                conn.execute("UPDATE snapshot_meta SET revision=?, map_id=?, committed_at_ns=? WHERE id=1",
+                             (new_rev, effective_map_id, now))
+                conn.execute("UPDATE snapshot_control SET grid_sha256=? WHERE id=1",
+                             (grid_sha,))
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -376,7 +331,7 @@ class SnapshotMapStore:
         if not np.any(np.isfinite(depth) & (depth > 0.0)):
             raise ValueError("Depth image contains no positive finite values")
 
-        with closing(self._connect_ro(snapshot=self.split)) as ro:
+        with closing(self._connect_ro()) as ro:
             plan_map = ro.execute("SELECT map_id FROM snapshot_meta WHERE id=1").fetchone()
             if frame.map_id and plan_map is not None and plan_map["map_id"] and frame.map_id != plan_map["map_id"]:
                 raise ValueError("L2 frame belongs to a different map than the active snapshot plan")
@@ -426,7 +381,7 @@ class SnapshotMapStore:
         obsolete_dir: Path | None = None
 
         try:
-            with closing(self._connect_rw(snapshot=self.split)) as conn:
+            with closing(self._connect_rw()) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     cur_view = conn.execute(
@@ -502,8 +457,6 @@ class SnapshotMapStore:
                            WHERE station_index = ? AND yaw_index = ?""",
                         (first_vid, last_vid, int(frame.timestamp_ns), now, int(station_index), int(yaw_index)),
                     )
-                    if not self.split:
-                        conn.execute("UPDATE world_meta SET updated_at_ns = ? WHERE id = 1", (now,))
                     conn.execute("COMMIT")
                 except Exception:
                     conn.execute("ROLLBACK")
@@ -522,7 +475,7 @@ class SnapshotMapStore:
             return 0
         now = time.time_ns()
         changed = 0
-        with closing(self._connect_rw(snapshot=self.split)) as conn:
+        with closing(self._connect_rw()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for si, yi, reason in items:
@@ -533,8 +486,6 @@ class SnapshotMapStore:
                         (str(reason), now, int(si), int(yi)),
                     )
                     changed += cur.rowcount
-                if changed and not self.split:
-                    conn.execute("UPDATE world_meta SET updated_at_ns = ? WHERE id = 1", (now,))
                 conn.execute("COMMIT")
                 return changed
             except Exception:
@@ -549,11 +500,10 @@ class SnapshotMapStore:
     ) -> Iterator[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]]:
         """Pin a coherent read-only view of snapshots using hardlinks without holding DB locks during VLM inference."""
         filter_set = {(int(s), int(y)) for s, y in only_views} if only_views is not None else None
-        with closing(self._connect_ro(snapshot=self.split)) as conn:
+        with closing(self._connect_ro()) as conn:
             conn.execute("BEGIN")
             try:
-                wmeta = conn.execute("SELECT * FROM snapshot_meta WHERE id = 1" if self.split else
-                                     "SELECT * FROM world_meta WHERE id = 1").fetchone()
+                wmeta = conn.execute("SELECT * FROM snapshot_meta WHERE id = 1").fetchone()
                 pmeta = conn.execute("SELECT * FROM anchor_plan_meta WHERE id = 1").fetchone()
                 views_rows = conn.execute(
                     "SELECT * FROM anchor_views ORDER BY station_index, yaw_index"
@@ -640,7 +590,7 @@ class SnapshotMapStore:
             raise ValueError(f"status_filter must be one of {sorted(VALID_VIEW_STATUSES)} or None")
         if not self.snapshot_path.is_file():
             return []
-        with closing(self._connect_ro(snapshot=self.split)) as conn:
+        with closing(self._connect_ro()) as conn:
             if status_filter is None:
                 rows = conn.execute(
                     "SELECT * FROM anchor_views ORDER BY station_index, yaw_index"
@@ -670,108 +620,50 @@ class SnapshotMapStore:
     def validate_active_plan(self, *, live_map_id: str | None = None,
                              live_grid_sha256: str | None = None) -> None:
         """Guard physical navigation against a plan from another SLAM map."""
-        if not self.split:
-            return
-        with closing(self.objects._connect_ro()) as objects:
-            world = objects.execute("SELECT map_id FROM world_meta WHERE id=1").fetchone()
-            grid = objects.execute("SELECT map_id, content_sha256 FROM grid_map WHERE id=1").fetchone()
-        with closing(self._connect_ro(snapshot=True)) as snapshots:
+        with closing(self._connect_ro()) as snapshots:
             plan = snapshots.execute("SELECT map_id FROM anchor_plan_meta WHERE id=1").fetchone()
             control = snapshots.execute("SELECT grid_sha256 FROM snapshot_control WHERE id=1").fetchone()
-        if plan is None or grid is None or control is None:
-            raise ValueError("No valid anchor plan for the current map")
-        map_id = world["map_id"] if world else grid["map_id"]
-        if plan["map_id"] != map_id or grid["map_id"] != map_id:
-            raise ValueError("Anchor plan belongs to a different SLAM map; run plan-anchors")
-        if control["grid_sha256"] != grid["content_sha256"]:
-            raise ValueError("Occupancy grid changed since anchor planning; run plan-anchors")
-        if live_map_id is not None and live_map_id != map_id:
-            raise ValueError("RobotAdapter is localized in a different map")
-        if live_grid_sha256 is not None and live_grid_sha256 != grid["content_sha256"]:
-            raise ValueError("RobotAdapter grid differs from the planned grid")
+        if plan is None:
+            raise ValueError("No anchor plan")
+        if live_map_id is not None and live_map_id != plan["map_id"]:
+            raise ValueError("Anchor plan belongs to a different SLAM map")
+        if live_grid_sha256 is not None and control["grid_sha256"] != live_grid_sha256:
+            raise ValueError("Occupancy grid changed since anchor planning")
 
     def get_world_summary(self) -> dict[str, Any]:
-        if not self.objects.path.is_file():
-            return {
-                "initialized": False,
-                "db_path": str(self.objects.path),
-                "snapshot_db_path": str(self.snapshot_path),
-                "has_grid": False,
-                "present_objects": 0,
-                "plan_revision": 0,
-                "anchor_views": {"total": 0, "fresh": 0, "stale": 0, "unvisited": 0},
-            }
-        with closing(self.objects._connect_ro()) as conn:
-            conn.execute("BEGIN")
-            try:
-                wmeta = conn.execute("SELECT * FROM world_meta WHERE id = 1").fetchone()
-                grid = conn.execute(
-                    "SELECT map_id, revision, width, height, resolution, origin_x, origin_y FROM grid_map WHERE id = 1"
-                ).fetchone()
-                obj_counts = dict(
-                    conn.execute("SELECT state, COUNT(*) FROM global_instances GROUP BY state").fetchall()
-                )
-                if self.split:
-                    pmeta = None
-                    view_counts = {}
-                else:
-                    pmeta = conn.execute(
-                        "SELECT plan_revision, anchor_count, photo_count FROM anchor_plan_meta WHERE id = 1"
-                    ).fetchone()
-                    view_counts = dict(conn.execute(
-                        "SELECT status, COUNT(*) FROM anchor_views GROUP BY status").fetchall())
-            finally:
-                conn.execute("COMMIT")
+        object_map = self.objects.read_boxes()
 
-        if self.split and self.snapshot_path.is_file():
-            with closing(self._connect_ro(snapshot=True)) as conn:
-                conn.execute("BEGIN")
-                try:
-                    pmeta = conn.execute("SELECT plan_revision, anchor_count, photo_count FROM anchor_plan_meta WHERE id=1").fetchone()
-                    view_counts = dict(conn.execute("SELECT status, COUNT(*) FROM anchor_views GROUP BY status").fetchall())
-                finally:
-                    conn.execute("COMMIT")
+        pmeta = None
+        view_counts = {}
+        if self.snapshot_path.is_file():
+            with closing(self._connect_ro()) as conn:
+                pmeta = conn.execute(
+                    "SELECT plan_revision, map_id, anchor_count, photo_count FROM anchor_plan_meta WHERE id=1"
+                ).fetchone()
+                view_counts = dict(conn.execute(
+                    "SELECT status, COUNT(*) FROM anchor_views GROUP BY status").fetchall())
 
         fresh = int(view_counts.get("fresh", 0))
         stale = int(view_counts.get("stale", 0))
         unvisited = int(view_counts.get("unvisited", 0))
         return {
-            "initialized": True,
+            "initialized": self.objects.path.is_file() or self.snapshot_path.is_file(),
             "db_path": str(self.objects.path),
             "snapshot_db_path": str(self.snapshot_path),
-            "session_id": wmeta["session_id"] if wmeta else None,
-            "map_id": wmeta["map_id"] if wmeta else None,
-            "grid_revision": int(wmeta["grid_revision"]) if wmeta else 0,
-            "instance_revision": int(wmeta["instance_revision"]) if wmeta else 0,
+            "map_id": pmeta["map_id"] if pmeta else object_map["map_id"],
+            "grid_revision": 0,
+            "object_revision": object_map["revision"],
             "plan_revision": int(pmeta["plan_revision"]) if pmeta else 0,
-            "has_grid": grid is not None,
-            "grid": (
-                {
-                    "width": int(grid["width"]),
-                    "height": int(grid["height"]),
-                    "resolution": float(grid["resolution"]),
-                    "origin": [float(grid["origin_x"]), float(grid["origin_y"])],
-                }
-                if grid is not None
-                else None
-            ),
-            "objects_by_state": {k: int(v) for k, v in obj_counts.items()},
-            "present_objects": int(obj_counts.get("present", 0)),
+            "has_grid": False,
+            "grid": None,
+            "object_count": len(object_map["boxes"]),
             "anchor_plan": (
-                {
-                    "plan_revision": int(pmeta["plan_revision"]),
-                    "anchor_count": int(pmeta["anchor_count"]),
-                    "photo_count": int(pmeta["photo_count"]),
-                }
-                if pmeta is not None
-                else None
+                {"plan_revision": int(pmeta["plan_revision"]),
+                 "anchor_count": int(pmeta["anchor_count"]),
+                 "photo_count": int(pmeta["photo_count"])} if pmeta else None
             ),
-            "anchor_views": {
-                "total": fresh + stale + unvisited,
-                "fresh": fresh,
-                "stale": stale,
-                "unvisited": unvisited,
-            },
+            "anchor_views": {"total": fresh + stale + unvisited,
+                             "fresh": fresh, "stale": stale, "unvisited": unvisited},
         }
 
     def mark_all_stale(self, reason: str) -> int:

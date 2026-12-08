@@ -16,7 +16,7 @@ Robot-independent dual-map object search CLI.
 Core services & maps:
   status                    Show object.db / snapshot.db summary and service health
   map-daemon                L3 algorithm entry point (currently unimplemented)
-  map-reset                 Reset persisted global_instances (--all to also clear snapshot.db)
+  map-reset                 Reset current object boxes (--all to also clear snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
 
 L4 capabilities:
@@ -29,8 +29,7 @@ L4 capabilities:
 
 L5 agent & developer tools:
   cmd <instruction>         Run natural-language instruction via L5 AgentDecisionEngine
-  sync-ros-map              Sync occupancy grid & camera calibration into object.db
-  import-scene              Import an offline scene JSON into object.db / snapshot.db
+  live-map                 Read current L2 grid and camera calibration
   tool-schemas              Print OpenAI-compatible L4 tool schemas
   tool-call                 Invoke an L4 tool by name with JSON arguments
 
@@ -83,7 +82,7 @@ def _run_cmd(argv: list[str], cfg_path: Path) -> int:
 def _run_map_reset(cfg_path: Path, argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="falhv2 map-reset",
-        description="Clear persisted object instances/checkpoints in object.db (and optionally snapshot.db).",
+        description="Clear persisted object boxes in object.db (and optionally snapshot.db).",
     )
     parser.add_argument("--all", action="store_true", help="Also clear anchor plans and snapshots in snapshot.db")
     args = parser.parse_args(argv)
@@ -120,8 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     if mapped in ("valen-search", "vector-query") and remainder and not remainder[0].startswith("-"):
         remainder = ["--query", remainder[0], *remainder[1:]]
 
-    from falhv2.capabilities.legacy_cli import main as legacy_main
-    return legacy_main(["--config", str(cfg_path), mapped, *remainder])
+    from falhv2.capabilities.cli import main as capability_main
+    return capability_main(["--config", str(cfg_path), mapped, *remainder])
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from typing import Any
 
 import zmq
 
-from falhv2.map_maintainer.object_map.contracts import ObjectMapAlgorithm, validate_update
+from falhv2.map_maintainer.object_map.contracts import ObjectMapAlgorithm
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
@@ -36,8 +36,7 @@ def _object_loop(
     endpoint: str, objects: ObjectMapStore, algorithm: ObjectMapAlgorithm,
     stop: threading.Event, max_frames: int | None,
 ) -> None:
-    previous = objects.list_instances()
-    stored_map_id = objects.get_world_summary().get("map_id")
+    previous = objects.read_boxes()["boxes"]
     grid = None
     processed = 0
     with _subscribe(endpoint, (b"rgbd.pose", b"slam.grid")) as socket:
@@ -53,14 +52,9 @@ def _object_loop(
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
             current_grid = grid if grid is not None and grid.map_id == frame.map_id else None
-            if previous and stored_map_id and frame.map_id and frame.map_id != stored_map_id:
-                raise RuntimeError("L2 map ID changed; reset both maps before updating saved objects")
             update = algorithm.process_frame(frame, current_grid, previous)
-            validate_update(frame, update)
-            objects.publish_instances(update, states=("present", "uncertain", "absent"),
-                                      map_id=frame.map_id)
-            previous = objects.list_instances()
-            stored_map_id = frame.map_id or stored_map_id
+            objects.replace_boxes(update, map_id=frame.map_id)
+            previous = list(update["boxes"])
             processed += 1
 
 
@@ -102,7 +96,7 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
             raise RuntimeError("Another L3 map writer is already active") from exc
         if cfg["map_maintainer"]["reset_dual_map_on_start"]:
             reset_dual_map_storage(objects, snapshots)
-        objects.start_fast_session()
+        objects.start_session()
         snapshots.ensure_initialized()
 
         stop = threading.Event()

@@ -27,7 +27,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_world_status",
-            "description": "Inspect the unified SQLite world state: 2D SLAM grid, present 3D object count, anchor plan revision, snapshot counts (fresh/stale/unvisited), and service health.",
+            "description": "Inspect the current L2 SLAM grid, object-map box count, snapshot-plan revision, snapshot counts, and service health.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
     },
@@ -141,14 +141,12 @@ def _resolve_repo_path(raw: str | Path) -> Path:
 class CapabilityRegistry:
     """Unified tool implementation usable from Python, CLI, or an LLM Function-Calling loop."""
 
-    def __init__(self, config_path: str | Path | None = None, *, world_db_override: str | Path | None = None):
+    def __init__(self, config_path: str | Path | None = None):
         self.config_path = Path(config_path or default_config_path()).expanduser().resolve()
         self.system_config = load_config(self.config_path)
         self.cfg = self.system_config.capability_config()
         maps = self.cfg.get("maps") or {}
-        db_raw = world_db_override if world_db_override is not None else (
-            maps["object_db"] if maps.get("object_db") else self.cfg["world_db"]["path"])
-        self.db_path = _resolve_repo_path(db_raw)
+        self.db_path = _resolve_repo_path(maps["object_db"])
         self.snapshot_db_path = _resolve_repo_path(maps["snapshot_db"]) if maps.get("snapshot_db") else None
         self.snapshots_dir = _resolve_repo_path(maps["snapshots_dir"]) if maps.get("snapshots_dir") else None
         self.objects = ObjectMapStore(self.db_path)
@@ -157,9 +155,7 @@ class CapabilityRegistry:
             self.snapshots_dir,
         )
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
-        self.robot_profile_path = _resolve_repo_path(self.cfg["profiles"]["robot"]) if self.cfg.get("profiles") else None
-        self.camera_profile_path = _resolve_repo_path(self.cfg["profiles"]["camera"]) if self.cfg.get("profiles") else None
-        self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT)) if maps else None
+        self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT))
         self._valen_client = None
 
     @property
@@ -175,6 +171,16 @@ class CapabilityRegistry:
 
     def get_world_status(self) -> dict[str, Any]:
         summary = self.snapshots.get_world_summary()
+        try:
+            live_grid = self.robot_client.get_occupancy_grid() if self.robot_client else None
+        except Exception:
+            live_grid = None
+        summary["has_grid"] = live_grid is not None
+        summary["grid"] = ({key: live_grid[key] for key in
+            ("width", "height", "resolution", "origin")} if live_grid else None)
+        summary["grid_revision"] = live_grid["revision"] if live_grid else 0
+        if live_grid:
+            summary["map_id"] = live_grid["map_id"]
         vec_endpoint = str(self.cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
         vec_health_url = vec_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         valen_endpoint = str(self.cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
@@ -198,25 +204,16 @@ class CapabilityRegistry:
             return False
 
     def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
-        result: dict[str, Any] = {"object_map": self.objects.reset_objects()}
+        result: dict[str, Any] = {"object_map": self.objects.reset_boxes()}
         self.snapshots.mark_all_stale("object_map_reset")
         if reset_snapshots:
             result["snapshot_map"] = self.snapshots.reset_snapshots()
         return result
 
-    def sync_ros_map(self, timeout_s: float = 5.0) -> dict[str, Any]:
-        if self.robot_client is None:
-            raise RuntimeError("Robot adapter client is not configured; start L2 with `bash robot.sh <robot>`")
-        from falhv2.robot_adapter.models import GridData
-        self.objects.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
-        self.objects.update_camera_calibration(self.robot_client.get_camera_calibration())
-        return self.snapshots.get_world_summary()
-
-    def import_scene(self, scene_json_path: str | Path) -> dict[str, Any]:
-        from falhv2.capabilities.anchor_planning import import_scene_json_to_db
-
-        return import_scene_json_to_db(self.db_path, scene_json_path,
-                                       snapshot_db_path=self.snapshot_db_path, snapshots_dir=self.snapshots_dir)
+    def get_live_map(self) -> dict[str, Any]:
+        """Read the current L2 grid and camera without writing object.db."""
+        return {"grid": self.robot_client.get_occupancy_grid(),
+                "camera_config": self.robot_client.get_camera_calibration()}
 
     def plan_anchors(
         self,
@@ -225,11 +222,11 @@ class CapabilityRegistry:
         selection_time_limit_s: float | None = None,
         export_artifacts: bool = True,
     ) -> dict[str, Any]:
-        from falhv2.capabilities.anchor_planning import plan_anchors_from_db
+        from falhv2.capabilities.anchor_planning import plan_anchors_from_live
 
-        robot_cfg = self.robot_client.get_robot_spec() if self.robot_client else json.loads(self.robot_profile_path.read_text(encoding="utf-8"))
-        camera_cfg = self.robot_client.get_camera_calibration() if self.robot_client else json.loads(self.camera_profile_path.read_text(encoding="utf-8"))
-        return plan_anchors_from_db(
+        robot_cfg = self.robot_client.get_robot_spec()
+        camera_cfg = self.robot_client.get_camera_calibration()
+        return plan_anchors_from_live(
             self.db_path,
             snapshot_db_path=self.snapshot_db_path,
             snapshots_dir=self.snapshots_dir,
@@ -237,7 +234,6 @@ class CapabilityRegistry:
             camera_config=camera_cfg,
             planner_cfg=self.cfg.get("planner", {}),
             robot_client=self.robot_client,
-            ros_cfg=self.cfg.get("ros_nav", {}),
             yaw_step_deg=yaw_step_deg,
             selection_time_limit_s=selection_time_limit_s,
             output_dir=self.outputs_dir,
