@@ -1,4 +1,5 @@
 stream_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
+max_grid_age_s: 30.0
 robot_spec:
   robot:
     footprint_width_m: 0.512
@@ -21,5 +22,8 @@ ros2:
   base_frame: base_footprint
   nav_action: /navigate_to_pose
   sync_slop_ms: 15.0
+  odom_slop_ms: 100.0
+  max_frame_age_ms: 500.0
+  max_future_ms: 100.0
   tf_timeout_ms: 150.0
   depth_scale_m: 0.001

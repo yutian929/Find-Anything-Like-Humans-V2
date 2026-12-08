@@ -183,6 +183,7 @@ bash robot.sh down
 - **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`。
 - **单一配置源**：所有配置均在 `configs/` 下维护（`falhv2/resources/configs` 为指向 `configs/` 的软链接，避免漂移）。离开源码目录部署时可用 `FALHV2_HOME` 指定数据与自定义配置目录。
 - **L2 只使用 ZMQ**：`configs/falhv2.yaml` 的 `robot_adapter.rpc_endpoint` 指向本机 IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）；`configs/robots/realman.yaml` 的 `stream_endpoint` 指向 RGB-D 和栅格的 PUB/SUB socket。启动脚本与 L3/L4 均使用控制 socket 查询健康状态和数据流地址。
+- **ROS2 边界与时间契约**：只有 `falhv2/robot_adapter/` 接触 ROS2；L3/L4 没有 ROS2 直连回退。RealMan L2 以 RGB 时间戳查询相机与底盘 TF，要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，且图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。超出阈值的帧不发布。ZMQ 元数据携带各源时间戳与偏差；RPC 健康状态和查询拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接的栅格心跳不会重置源更新时间。阈值在 `configs/robots/realman.yaml` 配置；该配置要求真实 ROS 时间戳与主机 Unix 时钟同步，静态地图的更新周期也需符合栅格阈值。
 - **L3 算法待接入**：旧的物体检测、分割与跟踪实现已移除。`falhv2 map-daemon` 会明确报未实现；接入方式见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。`object.db` 的历史物体保留供新算法对照，当前不再生成跟踪器 checkpoint。
 - **跨地图同步**：`object.db` 中的物体增删/位移事件会写入 `object_events`，`snapshot.db` 维护进程按游标回放事件，自动将受影响的锚点视角标为 `stale`。
 

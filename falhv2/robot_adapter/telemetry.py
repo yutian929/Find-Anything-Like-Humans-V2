@@ -14,6 +14,8 @@ class AdapterTelemetry:
         self.latest_frame_meta: dict | None = None
         self.latest_frame_mono: float = 0.0
         self.latest_grid: dict | None = None
+        self.latest_grid_mono: float = 0.0
+        self._grid_source_received_ns: int | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="robot-metadata", daemon=True)
 
@@ -24,6 +26,31 @@ class AdapterTelemetry:
         self._stop.set()
         self._thread.join(timeout=2.0)
 
+    def _ingest(self, parts: list[bytes]) -> None:
+        if len(parts) < 2:
+            return
+        try:
+            meta = msgpack.unpackb(parts[1], raw=False)
+            if not isinstance(meta, dict):
+                return
+            if parts[0] == b"rgbd.pose" and meta.get("type") == "rgbd_pose":
+                self.latest_frame_meta = meta
+                self.latest_frame_mono = time.monotonic()
+            elif parts[0] == b"slam.grid" and meta.get("type") == "slam_grid":
+                source_ns = meta.get("source_received_at_ns")
+                if not isinstance(source_ns, int) or source_ns <= 0:
+                    return
+                # A bridge heartbeat must not make an old /map sample fresh.
+                if source_ns != self._grid_source_received_ns:
+                    source_age_s = (time.time_ns() - source_ns) / 1e9
+                    if source_age_s < -0.1:
+                        return
+                    self.latest_grid_mono = time.monotonic() - max(0.0, source_age_s)
+                    self._grid_source_received_ns = source_ns
+                self.latest_grid = {k: v for k, v in meta.items() if k != "type"}
+        except (ValueError, TypeError):
+            return
+
     def _run(self) -> None:
         with zmq.Context() as context, context.socket(zmq.SUB) as socket:
             socket.setsockopt(zmq.LINGER, 0)
@@ -33,15 +60,4 @@ class AdapterTelemetry:
             while not self._stop.is_set():
                 if not socket.poll(200):
                     continue
-                parts = socket.recv_multipart()
-                if len(parts) < 2:
-                    continue
-                try:
-                    meta = msgpack.unpackb(parts[1], raw=False)
-                    if parts[0] == b"rgbd.pose" and meta.get("type") == "rgbd_pose":
-                        self.latest_frame_meta = meta
-                        self.latest_frame_mono = time.monotonic()
-                    elif parts[0] == b"slam.grid" and meta.get("type") == "slam_grid":
-                        self.latest_grid = {k: v for k, v in meta.items() if k != "type"}
-                except (ValueError, TypeError):
-                    continue
+                self._ingest(socket.recv_multipart())

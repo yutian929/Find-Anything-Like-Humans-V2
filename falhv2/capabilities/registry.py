@@ -204,13 +204,11 @@ class CapabilityRegistry:
         return result
 
     def sync_ros_map(self, timeout_s: float = 5.0) -> dict[str, Any]:
-        if self.robot_client:
-            from falhv2.robot_adapter.models import GridData
-            self.objects.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
-            self.objects.update_camera_calibration(self.robot_client.get_camera_calibration())
-        else:
-            from falhv2.robot_adapter.ros2 import sync_live_map_to_db
-            sync_live_map_to_db(self.db_path, ros_cfg=self.cfg.get("ros_nav", {}), timeout_s=timeout_s)
+        if self.robot_client is None:
+            raise RuntimeError("Robot adapter client is not configured; start L2 with `bash robot.sh <robot>`")
+        from falhv2.robot_adapter.models import GridData
+        self.objects.upsert_grid(GridData(**self.robot_client.get_occupancy_grid()))
+        self.objects.update_camera_calibration(self.robot_client.get_camera_calibration())
         return self.snapshots.get_world_summary()
 
     def import_scene(self, scene_json_path: str | Path) -> dict[str, Any]:

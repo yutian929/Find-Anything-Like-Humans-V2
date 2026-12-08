@@ -10,6 +10,7 @@ from falhv2.robot_adapter.base import DEFAULT_STREAM_ENDPOINT, RobotAdapterBase
 
 
 MAX_TELEMETRY_AGE_S = 2.0
+DEFAULT_MAX_GRID_AGE_S = 30.0
 
 
 class RealManAdapter(RobotAdapterBase):
@@ -45,14 +46,31 @@ class RealManAdapter(RobotAdapterBase):
         if self._receiver is not None:
             self._receiver.close()
 
+    def _frame_age_s(self) -> float | None:
+        if self._receiver is None or self._receiver.latest_frame_meta is None:
+            return None
+        stamp_ns = self._receiver.latest_frame_meta.get("timestamp_ns")
+        if not isinstance(stamp_ns, int) or stamp_ns <= 0:
+            return None
+        source_age_s = (time.time_ns() - stamp_ns) / 1e9
+        if source_age_s < -0.1:
+            return None
+        return max(time.monotonic() - self._receiver.latest_frame_mono, source_age_s)
+
     def check_health(self) -> dict[str, Any]:
         if self._bridge is None or self._receiver is None:
             raise RuntimeError("RealMan adapter has not started")
         self._bridge.check()
+        now = time.monotonic()
+        frame_age_s = self._frame_age_s()
+        grid_age_s = (now - self._receiver.latest_grid_mono) if self._receiver.latest_grid is not None else None
+        max_grid_age_s = float(self.config.get("max_grid_age_s", DEFAULT_MAX_GRID_AGE_S))
         return {
             "bridge_running": True,
-            "grid_ready": self._receiver.latest_grid is not None,
-            "rgbd_ready": self._receiver.latest_frame_meta is not None,
+            "grid_ready": grid_age_s is not None and grid_age_s <= max_grid_age_s,
+            "rgbd_ready": frame_age_s is not None and frame_age_s <= MAX_TELEMETRY_AGE_S,
+            "grid_age_s": grid_age_s,
+            "rgbd_age_s": frame_age_s,
         }
 
     def get_robot_spec(self) -> dict[str, Any]:
@@ -62,7 +80,8 @@ class RealManAdapter(RobotAdapterBase):
         # The head lift and joints move the camera; a fixed mounting pose is unsafe.
         if self._receiver is None or self._receiver.latest_frame_meta is None:
             raise RuntimeError("Live camera calibration unavailable: no RGB-D/TF frame")
-        if time.monotonic() - self._receiver.latest_frame_mono > MAX_TELEMETRY_AGE_S:
+        frame_age_s = self._frame_age_s()
+        if frame_age_s is None or frame_age_s > MAX_TELEMETRY_AGE_S:
             raise RuntimeError("Live camera calibration unavailable: RGB-D/TF frame is stale")
 
         from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
@@ -83,9 +102,9 @@ class RealManAdapter(RobotAdapterBase):
         return build_planner_camera_config(ci, CameraMount.from_T_base_camera(np.asarray(transform)))
 
     def get_pose(self) -> dict[str, Any]:
-        # Serve live pose directly from ZMQ telemetry (<1ms) when fresh; fall back to ROS2 TF probe only if stale.
-        if self._receiver is not None and self._receiver.latest_frame_meta is not None:
-            age_s = time.monotonic() - self._receiver.latest_frame_mono
+        # Only report a pose aligned with a fresh RGB-D frame.
+        age_s = self._frame_age_s()
+        if age_s is not None and self._receiver is not None and self._receiver.latest_frame_meta is not None:
             t_map_base = self._receiver.latest_frame_meta.get("T_map_base")
             if age_s <= MAX_TELEMETRY_AGE_S and t_map_base is not None:
                 import numpy as np
@@ -101,13 +120,16 @@ class RealManAdapter(RobotAdapterBase):
                     "source": "telemetry",
                     "timestamp_ns": self._receiver.latest_frame_meta.get("timestamp_ns"),
                 }
-        from falhv2.robot_adapter.ros2.navigator import Ros2Navigator
-        return Ros2Navigator(self.config.get("ros2", {})).get_pose()
+        raise RuntimeError("Live robot pose unavailable: RGB-D/TF telemetry is missing or stale")
 
     def get_occupancy_grid(self) -> dict[str, Any]:
         if self._receiver is None or self._receiver.latest_grid is None:
             raise RuntimeError("ROS2 /map has not published a grid yet")
-        return dict(self._receiver.latest_grid)
+        if time.monotonic() - self._receiver.latest_grid_mono > float(
+            self.config.get("max_grid_age_s", DEFAULT_MAX_GRID_AGE_S)
+        ):
+            raise RuntimeError("Live occupancy grid unavailable: /map is stale")
+        return {k: v for k, v in self._receiver.latest_grid.items() if k != "source_received_at_ns"}
 
     def navigate_to_pose(self, x: float, y: float, yaw_rad: float, *, timeout_s: float = 90.0,
                          settle_s: float = 1.5, dry_run: bool = False) -> dict[str, Any]:
