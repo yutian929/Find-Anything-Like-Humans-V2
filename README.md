@@ -186,7 +186,7 @@ bash robot.sh down
 ## 四、配置与双地图持久化
 
 - **两个数据库文件**：运行时由 `ObjectMapStore` 与 `SnapshotMapStore` 分别写入 `object.db`（栅格、物体及变更事件）和 `snapshot.db`（锚点计划、视角状态及快照索引）；RGB/深度文件保存在 `snapshots/`。
-- **统一配置入口**：`configs/falhv2.yaml` 只选择机器人、L2～L5 文件与共享运行路径。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口通过 `falhv2.config.load_config` 加载和校验；旧离线 CLI 仍可读取 `legacy_capabilities.yaml`。`falhv2/resources/configs` 指向同一套配置。
+- **统一配置入口**：`configs/falhv2.yaml` 只选择机器人、L2～L5 文件与共享运行路径。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
 - **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。L3 抓拍策略已集中配置，但在线物体地图算法仍未接入，配置本身不会启动它。

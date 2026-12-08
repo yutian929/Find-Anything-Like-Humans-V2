@@ -41,8 +41,9 @@ class LayerConfigTests(unittest.TestCase):
 
     def test_layer_path_is_relative_to_root_config(self):
         data = yaml.safe_load(self.root.read_text(encoding="utf-8"))
-        data["layers"]["L2"] = "profiles/custom_l2.yaml"
-        (self.configs / "profiles" / "custom_l2.yaml").write_text(
+        data["layers"]["L2"] = "nested/custom_l2.yaml"
+        (self.configs / "nested").mkdir()
+        (self.configs / "nested" / "custom_l2.yaml").write_text(
             (self.configs / "L2_robot_adapter.yaml").read_text(encoding="utf-8").replace(
                 "sync_slop_ms: 15.0", "sync_slop_ms: 12.0"
             ), encoding="utf-8",
@@ -74,7 +75,7 @@ class LayerConfigTests(unittest.TestCase):
         with patch("falhv2.capabilities.visual_search.cuda_server.serve_valen_cuda", return_value=0) as serve:
             self.assertEqual(legacy_cli_main(["--config", str(self.root), "valen-serve"]), 0)
         self.assertEqual(serve.call_args.kwargs["port"], 19995)
-        self.assertEqual(serve.call_args.kwargs["hf_home"], "/home/realman/ssd/models_weights/huggingface")
+        self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ssd/models_weights/huggingface").resolve()))
 
     def test_snapshot_directory_follows_l3_config(self):
         l3_path = self.configs / "L3_map_maintainer.yaml"
@@ -83,7 +84,7 @@ class LayerConfigTests(unittest.TestCase):
         l3["maps"]["snapshots_dir"] = str(snapshots_dir)
         l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
         registry = CapabilityRegistry(self.root)
-        self.assertEqual(registry.snapshots.snapshots_dir, snapshots_dir)
+        self.assertEqual(registry.snapshots.snapshots_dir, snapshots_dir.resolve())
 
 
 if __name__ == "__main__":

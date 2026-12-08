@@ -96,7 +96,7 @@ class AcceptanceFixTests(unittest.TestCase):
         old = os.environ.get("FALHV2_MODELS_DIR")
         try:
             os.environ["FALHV2_MODELS_DIR"] = "/tmp/custom_models"
-            self.assertEqual(resolve_model_path("huggingface"), "/tmp/custom_models/huggingface")
+            self.assertEqual(resolve_model_path("huggingface"), str(Path("/tmp/custom_models/huggingface").resolve()))
         finally:
             if old is None:
                 os.environ.pop("FALHV2_MODELS_DIR", None)

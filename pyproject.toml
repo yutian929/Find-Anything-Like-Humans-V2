@@ -31,7 +31,6 @@ falhv2 = [
   "map_maintainer/visualization/assets/semantic_search/*.json",
   "resources/configs/*.yaml",
   "resources/configs/robots/*.yaml",
-  "resources/configs/profiles/*.json",
   "resources/demo_scene/*.json",
   "resources/demo_scene/snapshots/*.json",
   "resources/demo_scene/snapshots/anchors/*/*/*/*",

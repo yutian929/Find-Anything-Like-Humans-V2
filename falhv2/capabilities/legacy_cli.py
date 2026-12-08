@@ -39,12 +39,11 @@ from urllib.parse import urlparse
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from falhv2.config import load_config
-from falhv2.paths import config_path, resolve_model_path, runtime_root
+from falhv2.config import default_config_path, load_config
+from falhv2.paths import resolve_model_path, runtime_root
 
 
 REPO_ROOT = runtime_root()
-DEFAULT_SLOW_CONFIG = config_path("legacy_capabilities.yaml")
 
 
 def _print_json(data) -> None:
@@ -103,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="falhv2",
         description="FALHv2 Unified Fast/Slow Mapping, Valen Post-Retrieval & Agent Tool CLI",
     )
-    parser.add_argument("--config", type=Path, default=DEFAULT_SLOW_CONFIG, help="Path to configs/legacy_capabilities.yaml")
+    parser.add_argument("--config", type=Path, default=default_config_path(), help="Path to configs/falhv2.yaml")
     parser.add_argument("--world-db", type=Path, default=None, help="Override path to world.sqlite3")
 
     sub = parser.add_subparsers(dest="command", required=True)
