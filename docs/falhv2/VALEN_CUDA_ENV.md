@@ -47,8 +47,8 @@
     # torch:       6f75fd2d2ef840ede1a90dbcf40a5458214bee26cc803fa510cda2e8978d972a
     # torchvision: e7c1f76f2eb085eff8284cc71f0198d79b6bd1360646b7298f0a2b7103096dc0
 
-    python -m pip install -r falhv2/requirements.txt
-    python -m pip install -r falhv2/requirements-valen-cuda.txt
+    python -m pip install -r configs/requirements-unified-orin.txt
+    python -m pip install -e . --no-deps
     python -m pip check
 
 已有 falhv2 环境时，只需激活并核对上述版本。当前旧环境的 pip check 会报告 dcf-tools 2.4.0 缺少 empy；它与 Valen 推理无关，新建的最小环境不应出现它。

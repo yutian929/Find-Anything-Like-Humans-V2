@@ -42,7 +42,7 @@ Lenovo 已找到上述权重（396866874 字节）和源码；`depth` conda 环�
 
 只使用远程客户端或运行轻量接口测试：
 ```bash
-python -m pip install -r falhv2/capabilities/visual_search/model_clients/requirements.txt
+python -m pip install -e .
 ```
 本地推理还需要匹配设备的 PyTorch / torchvision、timm 及所用 CuTR 源码的依赖。
 已有 Lenovo `depth` 环境可直接使用；不要为离线锚点规划强制安装 GPU 依赖。

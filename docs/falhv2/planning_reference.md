@@ -13,10 +13,10 @@ python -B falhv2/capabilities/legacy_cli.py --task anchors-plan --observation-wo
 
 ```bash
 conda activate test
-python -m pip install -r falhv2/requirements.txt
+python -m pip install -e .
 ```
 
-依赖统一在 `requirements.txt` 中维护，包含 Open3D。默认射线后端仍为 NumPy Float64；Open3D 为显式实验选项，最终原密度及高密度复核始终使用 NumPy Float64：
+当前必需依赖在 `pyproject.toml` 中维护；RealMan Orin 的全量固定版本见 `configs/requirements-unified-orin.txt`。Open3D 是可选实验后端，非 Orin 环境按需另装 `open3d==0.20.0`。默认射线后端仍为 NumPy Float64；最终原密度及高密度复核始终使用 NumPy Float64：
 
 ```bash
 python -B falhv2/capabilities/legacy_cli.py --task anchors-plan --ray-backend open3d --output outputs/open3d/anchor_plan.json
@@ -329,6 +329,6 @@ Python 测试另覆盖两阶段字典序目标、独立动作子集穷举、限�
 
 后续子任务沿用 `test` 环境。实现新模块时，在本 README 补充其运行命令、输入输出与依赖要求，并同步更新任务状态。详细研究设计和验收记录维护在上方链接的研究文档中。
 
-模型客户端接口测试需额外安装 `falhv2/capabilities/visual_search/model_clients/requirements.txt`，无需 torch 或权重。
+模型客户端接口测试使用 `pip install -e .` 安装的核心依赖，无需 torch 或权重。
 
 机器人适配器测试需安装 `pyzmq`、`msgpack`、`requests`，测试使用本地模拟发布器和 HTTP 服务，无需连接真实机器人。

@@ -50,7 +50,7 @@ evaluate() 保留逐行字典兼容接口。
 一次求目标轮廓，一次求场景最近表面。只对图像内命中目标的射线查询遮挡。
 Open3D 0.19.0 已在 test 环境，不新增另一套环境；采用 CPU RaycastingScene。
 Open3DRaycaster 工具类合并在 observation_model.py 中，保留场景缓存；Open3D 延迟导入，默认 NumPy 路径不加载它。
-所有依赖统一维护在 falhv2/requirements.txt，包括 open3d==0.19.0；不再拆分独立的 Open3D 依赖文件。
+当时的实验环境使用 open3d==0.19.0；当前 RealMan Orin 全量依赖统一维护在 `configs/requirements-unified-orin.txt`，使用已通过射线测试的 open3d==0.20.0。
 
 初始批次 32 的 Open3D 候选耗时 21.291 秒，全流程（不含初始 Python/NumPy 导入）30.427 秒。
 完整 133,660 条合格关系不变，但有 3 条评分变化：

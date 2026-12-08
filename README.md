@@ -95,14 +95,22 @@ Find-Anything-Like-Humans-V2/
 conda create -n falhv2 python=3.10 -y
 conda activate falhv2
 
-# 2) 安装运行依赖（Jetson Orin 平台请按已适配的统一清单安装）
+# 2) RealMan Orin：先安装本机 NVIDIA torch/torchvision wheel
+python -m pip install \
+  /home/realman/ssd/torch-install/torch-2.5.0a0+872d972e41.nv24.8-cp310-cp310-linux_aarch64.whl \
+  /home/realman/ssd/torch-install/torchvision-0.20.0a0+afc54f7-cp310-cp310-linux_aarch64.whl
+
+# 3) 安装唯一的 Orin 全量依赖清单
 pip install -r configs/requirements-unified-orin.txt
 
-# 3) 以可编辑模式安装 falhv2 包（注册 `falhv2` 全局命令）
+# 4) 以可编辑模式安装 falhv2 包（注册 `falhv2` 全局命令）
 pip install -e . --no-deps
+
+# 5) 如需 Rerun 可视化，按 Orin 环境约定单独安装
+pip install --no-deps rerun-sdk==0.31.4
 ```
 
-> **提示**：如果是首次在非 Orin 机器上开发或只跑 `mock` 单测，可直接 `pip install -e .` 安装核心依赖。`robot.sh` 与 `falhv2.sh` 会自动探测 `falhv2` Conda 环境，运行脚本前无需手动激活。
+> **提示**：非 Orin 开发或只跑 `mock` 单测，直接执行 `pip install -e .` 安装 `pyproject.toml` 中的核心依赖；实验性 Open3D 射线后端可另装 `open3d==0.20.0`。`robot.sh` 与 `falhv2.sh` 会自动探测 `falhv2` Conda 环境，运行脚本前无需手动激活。
 
 ### 2. 准备模型权重
 

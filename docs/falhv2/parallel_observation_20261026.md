@@ -46,7 +46,7 @@
 - 空输入、零站位、单目标或 workers=1 不启动池；实际 workers 不超过目标数量。
 - 多 worker 模式下 Open3D 内部线程设为 1，避免嵌套并行；默认射线仍为 NumPy Float64。
 - 只并行候选阶段；MILP、原密度复核、高密度复核和导出保持原流程。
-- `threadpoolctl==3.7.0` 已存在于 test 环境，现显式列入统一 requirements.txt。
+- `threadpoolctl==3.7.0` 已存在于当时的 test 环境；当前由 `pyproject.toml` 声明，RealMan Orin 的固定版本见 `configs/requirements-unified-orin.txt`。
 
 ```bash
 conda activate test

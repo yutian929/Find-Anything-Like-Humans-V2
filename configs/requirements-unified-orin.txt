@@ -1,4 +1,4 @@
-# Unified RealMan Orin `falhv2` Conda Environment Requirements
+# Complete RealMan Orin `falhv2` Conda environment requirements.
 # Base PyTorch wheels (install first from local NVIDIA Jetson wheels):
 #   python -m pip install \
 #     /home/realman/ssd/torch-install/torch-2.5.0a0+872d972e41.nv24.8-cp310-cp310-linux_aarch64.whl \
@@ -11,6 +11,8 @@ scipy==1.15.3
 opencv-python==4.10.0.84
 Pillow==12.3.0
 shapely==2.1.2
+threadpoolctl==3.7.0
+open3d==0.20.0
 PyYAML==6.0.4
 pyzmq==27.3.0
 msgpack==1.2.4

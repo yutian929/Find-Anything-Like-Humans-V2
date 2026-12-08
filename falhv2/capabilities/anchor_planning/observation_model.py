@@ -280,7 +280,7 @@ class Open3DRaycaster:
         try:
             import open3d as o3d
         except ImportError as exc:
-            raise ValueError('Open3D backend requires open3d==0.19.0 in the active environment') from exc
+            raise ValueError('Open3D backend requires the optional open3d package') from exc
         self.o3d = o3d
         self.lower, self.upper = np.asarray(lower), np.asarray(upper)
         self.nthreads = nthreads
