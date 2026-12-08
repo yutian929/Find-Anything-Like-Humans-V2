@@ -45,8 +45,7 @@ class ParallelL3Tests(unittest.TestCase):
             "robot_adapter": {"stream_endpoint": self.endpoint, "rpc_endpoint": "ipc:///tmp/not-used.ipc"},
             "map_maintainer": {"reset_dual_map_on_start": False,
                                "object_algorithm_factory": None, "max_frames": 3},
-            "snapshot_maintainer": {"min_steady_frames": 2,
-                                    "reload_interval_s": 0.0},
+            "snapshot_maintainer": {"reload_interval_s": 0.0},
         }
 
     def test_missing_algorithm_fails_before_destructive_reset(self):
@@ -99,7 +98,7 @@ class ParallelL3Tests(unittest.TestCase):
         with sqlite3.connect(self.snapshot_path) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
 
-    def test_new_anchor_plan_allows_capture_without_object_events(self):
+    def test_matching_moving_frame_refreshes_without_object_events(self):
         objects = ObjectMapStore(self.object_path)
         snapshots = SnapshotMapStore(objects, self.snapshot_path, self.snapshots_dir)
         objects.ensure_initialized(map_id="mock")
@@ -110,13 +109,15 @@ class ParallelL3Tests(unittest.TestCase):
                                            "object_ids": ids}]}]}
         snapshots.publish_anchor_plan(plan([]), grid_revision_used=0,
                                       instance_revision_used=0, map_id="mock")
-        maintainer = SnapshotMaintainer({"min_steady_frames": 2, "reload_interval_s": 0}, snapshots)
-        pose = pose_2d_to_matrix(0, 0, 0)
-        def frame(i):
+        maintainer = SnapshotMaintainer({"reload_interval_s": 0}, snapshots)
+        def frame(i, x=0.0):
+            pose = pose_2d_to_matrix(x, 0, 0)
             return RGBDFrame(i, i * 1_000_000_000,
                 np.zeros((2, 2, 3), dtype=np.uint8), np.ones((2, 2), dtype=np.float32),
-                CameraIntrinsics(2, 2, 1, 1, 1, 1), pose, pose, map_id="mock")
-        maintainer.on_frame(frame(1))
+                CameraIntrinsics(2, 2, 1, 1, 1, 1), pose, pose, map_id="mock",
+                linear_speed_mps=0.30, angular_speed_rps=0.20)
+        maintainer.on_frame(frame(1, x=0.20))
+        self.assertEqual(snapshots.list_anchor_views()[0]["status"], "unvisited")
         maintainer.on_frame(frame(2))
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
         objects.publish_instances({"frame_id": 3, "timestamp_ns": 3_000_000_000,
@@ -131,6 +132,7 @@ class ParallelL3Tests(unittest.TestCase):
                                       instance_revision_used=1, map_id="mock")
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "stale")
         maintainer.on_frame(frame(4))
+        self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
         maintainer.on_frame(frame(5))
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
         with sqlite3.connect(self.snapshot_path) as conn:

@@ -8,9 +8,4 @@ map_maintainer:
 snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0
-  max_linear_speed_mps: 0.05
-  max_angular_speed_rps: 0.08
-  max_step_xy_m: 0.03
-  max_step_yaw_deg: 2.5
-  min_steady_frames: 2
   reload_interval_s: 1.0

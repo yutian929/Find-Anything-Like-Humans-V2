@@ -34,11 +34,7 @@ LAYER_KEYS = {
 L3_SUBKEYS = {
     "maps": frozenset({"object_db", "snapshot_db", "snapshots_dir"}),
     "map_maintainer": frozenset({"reset_dual_map_on_start", "object_algorithm_factory"}),
-    "snapshot_maintainer": frozenset({
-        "xy_tol_m", "yaw_tol_deg",
-        "max_linear_speed_mps", "max_angular_speed_rps", "max_step_xy_m",
-        "max_step_yaw_deg", "min_steady_frames", "reload_interval_s",
-    }),
+    "snapshot_maintainer": frozenset({"xy_tol_m", "yaw_tol_deg", "reload_interval_s"}),
 }
 L4_SUBKEYS = {
     "planner": frozenset({

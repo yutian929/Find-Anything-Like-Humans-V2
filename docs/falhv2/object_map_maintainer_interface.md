@@ -14,7 +14,7 @@
 
 在线 `object_map` 线程通过 `ObjectMapStore.publish_instances(update, map_id=...)` 保存完整物体地图。**写入会替换数据库当前物体列表**：新算法须先把仍需保留的历史物体与新观测合并，并为匹配到的物体沿用旧 ID，才可提交。首次观测不能直接提交仅含当前视野的列表，否则旧物体会被删除。L4 每次重规划锚点时从 L2 读取当前栅格，并写入 `object.db` 供该次规划使用；L3 在线线程不写栅格。
 
-`falhv2/robot_adapter/stream.py` 将 L2 的 `rgbd.pose` 和 `slam.grid` 消息解码成上述结构。`object_map` 线程可把最新同地图栅格交给算法插件，但只向 `object.db` 发布完整物体列表。`snapshot_map` 线程独立订阅 `rgbd.pose`，调用 `SnapshotMaintainer.on_frame(frame)`；它只读取 `snapshot.db` 中的锚点计划和 L2 帧中的 pose、RGB-D，不读取物体跟踪结果，也不会因物体变化自动标记快照。位姿匹配且停稳后，每个符合条件的新帧都更新该视角的最新快照；不再判定离开或重新到访。旧向量检索服务随算法移除，新算法需自行提供该端口或另行接入向量服务。
+`falhv2/robot_adapter/stream.py` 将 L2 的 `rgbd.pose` 和 `slam.grid` 消息解码成上述结构。`object_map` 线程可把最新同地图栅格交给算法插件，但只向 `object.db` 发布完整物体列表。`snapshot_map` 线程独立订阅 `rgbd.pose`，调用 `SnapshotMaintainer.on_frame(frame)`；它只读取 `snapshot.db` 中的锚点计划和 L2 帧中的 pose、RGB-D，不读取物体跟踪结果，也不会因物体变化自动标记快照。位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；不再判定离开或重新到访。旧向量检索服务随算法移除，新算法需自行提供该端口或另行接入向量服务。
 
 ## 接入位置
 

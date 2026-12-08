@@ -148,7 +148,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             self.assertEqual(latest[0]["slot"], "last")
             self.assertEqual(history[0]["slot"], "first")
 
-    def test_snapshot_maintainer_steady_capture_without_object_staleness(self):
+    def test_snapshot_maintainer_moving_capture_without_object_staleness(self):
         writer = MapWriter(self.db, self.snapshots, states=("present",), map_id="lab")
         try:
             plan_payload = {
@@ -168,7 +168,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             self.snapshots.publish_anchor_plan(plan_payload, grid_revision_used=0, instance_revision_used=0, map_id="lab")
 
             maintainer = SnapshotMaintainer(
-                {"min_steady_frames": 2, "reload_interval_s": 0.0},
+                {"reload_interval_s": 0.0},
                 self.snapshots,
                 writer,
             )
@@ -186,16 +186,17 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
                 "deleted_global_ids": [],
             }
             maintainer.on_frame_and_tracking(raw_moving, track_present)
-            self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "unvisited")
+            self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "fresh")
 
-            # Now steady for 2 frames -> auto-captures 'fresh'!
+            # Each newer matching frame refreshes the latest snapshot, regardless of speed.
             for fid, ts in ((2, 20_000), (3, 30_000)):
-                steady = replace(raw_moving, frame_id=fid, timestamp_ns=ts, linear_speed_mps=0.0)
+                moving = replace(raw_moving, frame_id=fid, timestamp_ns=ts)
                 maintainer.on_frame_and_tracking(
-                    steady, dict(track_present, frame_id=fid, timestamp_ns=ts))
+                    moving, dict(track_present, frame_id=fid, timestamp_ns=ts))
 
             writer.close()
             self.assertEqual(self.snapshots.list_anchor_views()[0]["status"], "fresh")
+            self.assertEqual(self.snapshots.list_anchor_views()[0]["last_captured_ns"], 30_000)
 
             # An object-map change must not alter the independent snapshot map.
             writer2 = MapWriter(self.db, self.snapshots, states=("present",), map_id="lab", reset_dual_map_on_start=False)
