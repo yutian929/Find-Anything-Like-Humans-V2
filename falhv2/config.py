@@ -33,12 +33,11 @@ LAYER_KEYS = {
 }
 L3_SUBKEYS = {
     "maps": frozenset({"object_db", "snapshot_db", "snapshots_dir"}),
-    "map_maintainer": frozenset({"reset_objects_on_start"}),
+    "map_maintainer": frozenset({"reset_dual_map_on_start", "object_algorithm_factory"}),
     "snapshot_maintainer": frozenset({
-        "enabled", "xy_tol_m", "yaw_tol_deg", "exit_xy_m", "exit_yaw_deg",
+        "xy_tol_m", "yaw_tol_deg",
         "max_linear_speed_mps", "max_angular_speed_rps", "max_step_xy_m",
         "max_step_yaw_deg", "min_steady_frames", "reload_interval_s",
-        "frustum_half_fov_deg", "frustum_max_dist_m", "frustum_min_dist_m",
     }),
 }
 L4_SUBKEYS = {
@@ -46,7 +45,7 @@ L4_SUBKEYS = {
         "yaw_step_deg", "observation_workers", "observation_executor",
         "selection_time_limit_s", "audit_sample_grid", "max_audit_retries",
         "same_cost_repair_time_limit_s", "use_live_db_camera_calibration",
-        "auto_sync_ros_map_if_missing",
+        "sync_l2_grid_on_replan",
     }),
     "valen": frozenset({
         "endpoint", "model_alias", "hf_model_id", "hf_home", "device",
@@ -135,7 +134,10 @@ class Falhv2Config:
             **self.runtime,
             **self.l3,
             **self.l4,
-            "robot_adapter": {"rpc_endpoint": self.l2["rpc_endpoint"]},
+            "robot_adapter": {
+                "rpc_endpoint": self.l2["rpc_endpoint"],
+                "stream_endpoint": self.l2["stream_endpoint"],
+            },
         }
 
     def adapter_config(self) -> dict[str, Any]:
@@ -205,6 +207,11 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for name, allowed in L3_SUBKEYS.items():
         _keys(_mapping(l3[name], f"L3.{name}"), allowed=allowed, required=allowed,
               path=(root_path.parent / refs["L3"]).resolve())
+    if type(l3["map_maintainer"]["reset_dual_map_on_start"]) is not bool:
+        raise ValueError("L3.map_maintainer.reset_dual_map_on_start must be a boolean")
+    factory = l3["map_maintainer"]["object_algorithm_factory"]
+    if factory is not None and (not isinstance(factory, str) or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", factory)):
+        raise ValueError("L3.map_maintainer.object_algorithm_factory must be module:function or null")
     for name, value in l3["maps"].items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"L3.maps.{name} must be a nonempty path")

@@ -236,6 +236,7 @@ class CapabilityRegistry:
             robot_config=robot_cfg,
             camera_config=camera_cfg,
             planner_cfg=self.cfg.get("planner", {}),
+            robot_client=self.robot_client,
             ros_cfg=self.cfg.get("ros_nav", {}),
             yaw_step_deg=yaw_step_deg,
             selection_time_limit_s=selection_time_limit_s,

@@ -7,23 +7,29 @@ cross-session matching against object.db belongs to the new algorithm.
 """
 from __future__ import annotations
 
-from typing import Literal, NotRequired, Protocol, Sequence, TypedDict
+from typing import Literal, Protocol, Sequence, TypedDict
 
 from falhv2.robot_adapter.models import GridData, RGBDFrame
 
 
-class MapObject(TypedDict):
+class _RequiredMapObject(TypedDict):
     id: int
     state: Literal["present", "uncertain", "absent"]
     corners: Sequence[Sequence[float]]  # Eight map-frame XYZ corners, metres.
-    geometry_version: NotRequired[int]
 
 
-class ObjectMapUpdate(TypedDict):
+class MapObject(_RequiredMapObject, total=False):
+    geometry_version: int
+
+
+class _RequiredObjectMapUpdate(TypedDict):
     frame_id: int
     timestamp_ns: int
     globals: Sequence[MapObject]
-    deleted_global_ids: NotRequired[Sequence[int]]
+
+
+class ObjectMapUpdate(_RequiredObjectMapUpdate, total=False):
+    deleted_global_ids: Sequence[int]
 
 
 class ObjectMapAlgorithm(Protocol):
@@ -34,3 +40,17 @@ class ObjectMapAlgorithm(Protocol):
         previous_objects: Sequence[MapObject],
     ) -> ObjectMapUpdate:
         """Return the complete current object map for this processed frame."""
+
+
+def validate_update(frame: RGBDFrame, update: ObjectMapUpdate) -> None:
+    """Reject partial or mismatched plugin output before replacing object.db."""
+    if not isinstance(update, dict) or not all(k in update for k in ("frame_id", "timestamp_ns", "globals")):
+        raise ValueError("ObjectMapAlgorithm must return a complete ObjectMapUpdate")
+    if int(update["frame_id"]) != frame.frame_id or int(update["timestamp_ns"]) != frame.timestamp_ns:
+        raise ValueError("ObjectMapAlgorithm returned an update for a different L2 frame")
+    objects = update["globals"]
+    if not isinstance(objects, (list, tuple)):
+        raise ValueError("ObjectMapUpdate.globals must be a complete list")
+    ids = [int(obj["id"]) for obj in objects]
+    if len(ids) != len(set(ids)):
+        raise ValueError("ObjectMapUpdate contains duplicate global IDs")

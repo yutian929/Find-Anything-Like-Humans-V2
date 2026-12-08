@@ -78,7 +78,6 @@ class SnapshotMapStore:
 
 
     def ensure_initialized(self, session_id: str | None = None, map_id: str | None = None) -> None:
-        self.objects.ensure_initialized(session_id=session_id, map_id=map_id)
         now = time.time_ns()
         sid = session_id or uuid.uuid4().hex
         object_tables = {"world_meta", "grid_map", "global_instances"}
@@ -355,6 +354,9 @@ class SnapshotMapStore:
             raise ValueError("Depth image contains no positive finite values")
 
         with closing(self._connect_ro(snapshot=self.split)) as ro:
+            plan_map = ro.execute("SELECT map_id FROM snapshot_meta WHERE id=1").fetchone()
+            if frame.map_id and plan_map is not None and plan_map["map_id"] and frame.map_id != plan_map["map_id"]:
+                raise ValueError("L2 frame belongs to a different map than the active snapshot plan")
             view = ro.execute(
                 "SELECT * FROM anchor_views WHERE station_index = ? AND yaw_index = ?",
                 (int(station_index), int(yaw_index)),
@@ -514,59 +516,6 @@ class SnapshotMapStore:
                 return changed
             except Exception:
                 conn.execute("ROLLBACK")
-                raise
-
-    def reconcile_object_events(self) -> int:
-        """Apply committed object changes to the snapshot map, resuming after crashes.
-
-        The conservative policy stales all fresh views on object presence changes;
-        the frame-level maintainer may narrow this further using frustum geometry.
-        """
-        if not self.split or not self.objects.path.is_file() or not self.snapshot_path.is_file():
-            return 0
-        with closing(self.objects._connect_ro()) as source:
-            newest = int(source.execute("SELECT COALESCE(MAX(event_id),0) FROM object_events").fetchone()[0])
-            grid_row = source.execute("SELECT content_sha256 FROM grid_map WHERE id=1").fetchone()
-            camera_row = source.execute("SELECT camera_json FROM world_meta WHERE id=1").fetchone()
-            grid_sha = grid_row[0] if grid_row else None
-            camera_json_raw = camera_row[0] if camera_row else None
-            camera_sha = hashlib.sha256(camera_json_raw.encode()).hexdigest() if camera_json_raw else None
-            current_objects = [{"id": f"global-{int(r['global_id'])}", "aabb": {
-                "min": [float(r[k]) for k in ("min_x", "min_y", "min_z")],
-                "max": [float(r[k]) for k in ("max_x", "max_y", "max_z")]}}
-                for r in source.execute("SELECT global_id, min_x, min_y, min_z, max_x, max_y, max_z "
-                                        "FROM global_instances WHERE state='present'")]
-        with closing(self._connect_rw(snapshot=True)) as sink:
-            sink.execute("BEGIN IMMEDIATE")
-            try:
-                state = sink.execute("SELECT * FROM snapshot_control WHERE id=1").fetchone()
-                previous = int(state["applied_event_id"])
-                plan = sink.execute("SELECT plan_json FROM anchor_plan_meta WHERE id=1").fetchone()
-                if plan is None:
-                    sink.execute("UPDATE snapshot_control SET applied_event_id=?, grid_sha256=?, calibration_sha256=?, calibration_json=? WHERE id=1",
-                                 (newest, grid_sha, camera_sha, camera_json_raw))
-                    sink.execute("COMMIT")
-                    return 0
-                reason = None
-                old_camera = json.loads(state["calibration_json"]) if state["calibration_json"] else None
-                new_camera = json.loads(camera_json_raw) if camera_json_raw else None
-                if state["grid_sha256"] != grid_sha or not _calibration_compatible(old_camera, new_camera):
-                    reason = "map_or_calibration_changed"
-                elif newest > previous:
-                    reason = "object_map_changed"
-                elif "source_objects" in json.loads(plan["plan_json"]):
-                    if not _object_bounds_compatible(json.loads(plan["plan_json"])["source_objects"], current_objects):
-                        reason = "object_geometry_changed"
-                changed = 0
-                if reason:
-                    changed = sink.execute("UPDATE anchor_views SET status='stale', stale_reason=?, updated_at_ns=? WHERE status='fresh'",
-                                           (reason, time.time_ns())).rowcount
-                sink.execute("UPDATE snapshot_control SET applied_event_id=?, grid_sha256=?, calibration_sha256=?, calibration_json=? WHERE id=1",
-                             (newest, grid_sha, camera_sha, camera_json_raw))
-                sink.execute("COMMIT")
-                return changed
-            except Exception:
-                sink.execute("ROLLBACK")
                 raise
 
     @contextmanager

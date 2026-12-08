@@ -13,6 +13,7 @@ import yaml
 from falhv2.capabilities.legacy_cli import main as legacy_cli_main
 from falhv2.capabilities.registry import CapabilityRegistry
 from falhv2.config import load_config
+from falhv2.map_maintainer.daemon import main as map_daemon_main
 from falhv2.paths import SOURCE_ROOT
 
 
@@ -85,6 +86,29 @@ class LayerConfigTests(unittest.TestCase):
         l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
         registry = CapabilityRegistry(self.root)
         self.assertEqual(registry.snapshots.snapshots_dir, snapshots_dir.resolve())
+
+    def test_dual_map_reset_config_and_cli_override(self):
+        self.assertIs(load_config(self.root).l3["map_maintainer"]["reset_dual_map_on_start"], False)
+        target = "falhv2.map_maintainer.object_map.maintainer.run_daemon"
+        with patch(target, return_value=0) as daemon:
+            self.assertEqual(map_daemon_main(["--config", str(self.root), "--reset-dual-map"]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], True)
+            self.assertEqual(map_daemon_main(["--config", str(self.root), "--keep-dual-map"]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], False)
+            self.assertEqual(map_daemon_main(["--config", str(self.root), "--reset-dual-map=true"]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], True)
+
+        l3_path = self.configs / "L3_map_maintainer.yaml"
+        l3 = yaml.safe_load(l3_path.read_text(encoding="utf-8"))
+        l3["map_maintainer"]["reset_dual_map_on_start"] = True
+        l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
+        with patch(target, return_value=0) as daemon:
+            self.assertEqual(map_daemon_main(["--config", str(self.root)]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], True)
+            self.assertEqual(map_daemon_main(["--config", str(self.root), "--keep-dual-map"]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], False)
+            self.assertEqual(map_daemon_main(["--config", str(self.root), "--reset-dual-map=false"]), 0)
+            self.assertIs(daemon.call_args.args[0]["map_maintainer"]["reset_dual_map_on_start"], False)
 
 
 if __name__ == "__main__":

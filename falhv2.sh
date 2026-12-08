@@ -78,7 +78,8 @@ case "$action" in
         stop valen-serve; stop map-daemon
         exit 1
       fi
-      if healthy "$VEC_PORT" && { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy "$VALEN_PORT"; }; then
+      if { [[ ${FALHV2_REQUIRE_VECTOR:-0} != 1 ]] || healthy "$VEC_PORT"; } && \
+         { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy "$VALEN_PORT"; }; then
         ready=1; break
       fi
       sleep 1
@@ -88,7 +89,7 @@ case "$action" in
       stop valen-serve; stop map-daemon
       exit 1
     fi
-    echo "FALHv2 services ready (vector_query:$VEC_PORT, valen:$VALEN_PORT)"
+    echo "FALHv2 L3 workers ready (vector_query:$VEC_PORT optional, valen:$VALEN_PORT)"
     ;;
   down) stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
   status)
@@ -98,5 +99,5 @@ case "$action" in
     "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
   logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log ;;
-  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-objects|--keep-objects]' >&2; exit 2 ;;
+  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
 esac

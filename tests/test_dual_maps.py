@@ -10,6 +10,7 @@ from falhv2.robot_adapter.models import CameraIntrinsics, GridData, RGBDFrame, p
 from falhv2.map_maintainer.storage.sqlite_common import _calibration_compatible
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+from falhv2.map_maintainer.storage.fast_writer import MapWriter
 
 
 def corners():
@@ -24,8 +25,35 @@ class DualMapTests(unittest.TestCase):
         self.objects = ObjectMapStore(root / "object.db")
         self.snapshots = SnapshotMapStore(self.objects, root / "snapshot.db")
 
-    def test_tables_and_replayable_stale_event(self):
+    def test_startup_reset_recreates_both_maps_and_removes_snapshot_files(self):
         self.snapshots.ensure_initialized(map_id="room")
+        self.objects.publish_instances({"frame_id": 1, "timestamp_ns": 1,
+            "globals": [{"id": 7, "state": "present", "corners": corners()}]}, map_id="room")
+        plan = {"anchor_count": 0, "photo_count": 0, "anchors": []}
+        self.snapshots.publish_anchor_plan(plan, grid_revision_used=0,
+                                           instance_revision_used=1, map_id="room")
+        old_file = self.snapshots.snapshots_dir / "old" / "rgb.png"
+        old_file.parent.mkdir(parents=True)
+        old_file.write_bytes(b"old snapshot")
+
+        writer = MapWriter(self.objects, self.snapshots, map_id="room",
+                           reset_dual_map_on_start=True)
+        writer.close()
+
+        self.assertFalse(old_file.exists())
+        with sqlite3.connect(self.objects.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM global_instances").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM object_events").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM world_meta").fetchone()[0], 1)
+        with sqlite3.connect(self.snapshots.snapshot_path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM anchor_plan_meta").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM anchor_views").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshot_meta").fetchone()[0], 1)
+
+    def test_object_changes_do_not_stale_snapshots(self):
+        self.snapshots.ensure_initialized(map_id="room")
+        self.objects.ensure_initialized(map_id="room")
         with sqlite3.connect(self.objects.path) as conn:
             object_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         with sqlite3.connect(self.snapshots.snapshot_path) as conn:
@@ -55,12 +83,15 @@ class DualMapTests(unittest.TestCase):
             self.snapshots.publish_anchor_plan(plan, grid_revision_used=1,
                                         instance_revision_used=1, map_id="room")
         reopened = SnapshotMapStore(ObjectMapStore(self.objects.path), self.snapshots.snapshot_path)
-        self.assertEqual(reopened.reconcile_object_events(), 1)
-        self.assertEqual(reopened.reconcile_object_events(), 0)
-        self.assertEqual(reopened.list_anchor_views()[0]["status"], "stale")
+        self.assertEqual(reopened.list_anchor_views()[0]["status"], "fresh")
         reopened.validate_active_plan(live_map_id="room", live_grid_sha256=grid.content_sha256)
         with self.assertRaises(ValueError):
             reopened.validate_active_plan(live_map_id="other")
+
+    def test_snapshot_initialization_does_not_touch_object_map(self):
+        self.snapshots.ensure_initialized(map_id="room")
+        self.assertTrue(self.snapshots.snapshot_path.exists())
+        self.assertFalse(self.objects.path.exists())
 
     def test_saved_objects_are_available_for_new_algorithm(self):
         self.objects.publish_instances({"frame_id": 1, "timestamp_ns": 1,
@@ -95,6 +126,7 @@ class DualMapTests(unittest.TestCase):
                 source_scene=source["scene"])
 
     def test_snapshot_files_are_in_snapshot_map_and_survive_restart(self):
+        self.objects.ensure_initialized(map_id="room")
         self.snapshots.ensure_initialized(map_id="room")
         plan = {"map_sha256": "scene-a", "camera_config": {"camera": {}, "mount": {}},
                 "robot_sha256": "bot-a", "anchor_count": 1, "photo_count": 1,

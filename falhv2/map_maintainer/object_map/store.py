@@ -331,4 +331,6 @@ class ObjectMapStore:
             return {"initialized": False, "present_objects": 0}
         with closing(self._connect_ro()) as conn:
             count = conn.execute("SELECT COUNT(*) FROM global_instances WHERE state='present'").fetchone()[0]
-        return {"initialized": True, "present_objects": int(count)}
+            map_row = conn.execute("SELECT map_id FROM world_meta WHERE id=1").fetchone()
+        return {"initialized": True, "present_objects": int(count),
+                "map_id": map_row["map_id"] if map_row else None}

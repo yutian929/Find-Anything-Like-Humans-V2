@@ -3,12 +3,30 @@ from __future__ import annotations
 
 from collections import deque
 import fcntl
+import shutil
 import threading
 from typing import Any, Sequence
 
 from falhv2.robot_adapter.models import GridData, RGBDFrame
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+
+
+def reset_dual_map_storage(objects: ObjectMapStore, snapshots: SnapshotMapStore) -> None:
+    """Remove both persisted maps and snapshot images before a new fast session."""
+    object_path = objects.path
+    snapshot_path = snapshots.snapshot_path
+    snapshots_dir = snapshots.snapshots_dir
+    if object_path == snapshot_path:
+        raise ValueError("Object and snapshot databases must have different paths")
+    if object_path.is_relative_to(snapshots_dir) or snapshot_path.is_relative_to(snapshots_dir):
+        raise ValueError("Snapshot directory must not contain either map database")
+
+    for db_path in (object_path, snapshot_path):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+    if snapshots_dir.exists():
+        shutil.rmtree(snapshots_dir)
 
 
 class MapWriter:
@@ -26,13 +44,13 @@ class MapWriter:
         *,
         states: Sequence[str] = ("present",),
         map_id: str | None = None,
-        reset_instances_on_start: bool = False,
+        reset_dual_map_on_start: bool = False,
     ):
         self.objects = db
         self.snapshots = snapshots
         self.states = tuple(states)
         self.map_id = map_id
-        self._reset_on_start = reset_instances_on_start
+        self._reset_on_start = reset_dual_map_on_start
         self._cond = threading.Condition()
         self._ready = threading.Event()
         self._pending_grid: GridData | None = None
@@ -108,12 +126,11 @@ class MapWriter:
                 except BlockingIOError as exc:
                     raise RuntimeError(f"Another Fast System writer is already active on {self.objects.path}") from exc
 
-                self.session_id = self.objects.start_fast_session(
-                    map_id=self.map_id,
-                    reset_instances=self._reset_on_start,
-                )
                 if self._reset_on_start:
-                    self.snapshots.mark_all_stale("object_map_reset")
+                    reset_dual_map_storage(self.objects, self.snapshots)
+                self.session_id = self.objects.start_fast_session(map_id=self.map_id)
+                if self._reset_on_start:
+                    self.snapshots.ensure_initialized(session_id=self.session_id, map_id=self.map_id)
                 self._ready.set()
 
                 while True:

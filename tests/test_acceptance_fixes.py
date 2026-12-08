@@ -82,7 +82,7 @@ class AcceptanceFixTests(unittest.TestCase):
 
     def test_map_daemon_fails_until_algorithm_is_installed(self):
         from falhv2.map_maintainer.daemon import main as daemon_main
-        with self.assertRaisesRegex(NotImplementedError, "no algorithm implementation"):
+        with self.assertRaisesRegex(RuntimeError, "algorithm is TODO"):
             daemon_main([])
 
     def test_cli_help_cmd_and_global_config(self):

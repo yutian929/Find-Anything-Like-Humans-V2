@@ -7,7 +7,7 @@ planner:
   max_audit_retries: 3
   same_cost_repair_time_limit_s: 2.0
   use_live_db_camera_calibration: true
-  auto_sync_ros_map_if_missing: true
+  sync_l2_grid_on_replan: true
 valen:
   endpoint: http://127.0.0.1:18765/v1/decisions
   model_alias: valen-0.8b

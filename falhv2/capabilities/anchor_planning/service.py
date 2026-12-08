@@ -49,6 +49,7 @@ def plan_anchors_from_db(
     robot_config: dict[str, Any],
     camera_config: dict[str, Any],
     planner_cfg: dict[str, Any] | None = None,
+    robot_client: Any | None = None,
     ros_cfg: dict[str, Any] | None = None,
     yaw_step_deg: float | None = None,
     selection_time_limit_s: float | None = None,
@@ -60,11 +61,15 @@ def plan_anchors_from_db(
     objects = ObjectMapStore(db_path)
     snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
 
-    summary = snapshots.get_world_summary()
-    if not summary["has_grid"] and p_cfg.get("auto_sync_ros_map_if_missing", False):
-        from falhv2.robot_adapter.client import RobotAdapterClient
-        from falhv2.robot_adapter.models import GridData
-        objects.upsert_grid(GridData(**RobotAdapterClient().get_occupancy_grid()))
+    if p_cfg.get("sync_l2_grid_on_replan", False):
+        if robot_client is None:
+            raise RuntimeError("L4 anchor replan requires an L2 robot client to fetch the current grid")
+        grid = GridData(**robot_client.get_occupancy_grid())
+        object_summary = objects.get_world_summary()
+        if (object_summary.get("present_objects") and object_summary.get("map_id")
+                and grid.map_id != object_summary["map_id"]):
+            raise RuntimeError("L2 grid map ID differs from saved objects; reset both maps before replanning")
+        objects.upsert_grid(grid)
 
     inputs = objects.read_planning_inputs(states=("present",))
     scene = inputs["scene"]
