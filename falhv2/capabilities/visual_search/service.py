@@ -42,15 +42,19 @@ def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: di
     return [round(float(val), 4) for val in world_pt]
 
 
-def _evaluate_item(client: Any, target: str, item: dict[str, Any], predicate_min: float, bbox_min: float) -> dict[str, Any]:
+def _read_image(item: dict[str, Any]) -> np.ndarray:
     pinned_dir: Path = item["pinned_dir"]
-    view = item["view"]
-    meta = item["meta"]
     image = cv2.imread(str(pinned_dir / "rgb.png"))
     if image is None:
         raise OSError(f"Cannot read snapshot image: {pinned_dir / 'rgb.png'}")
+    return image
+
+
+def _inspection_row(item: dict[str, Any], image: np.ndarray, answer: dict[str, Any],
+                    predicate_min: float, bbox_min: float) -> tuple[dict[str, Any], np.ndarray | None]:
+    view = item["view"]
+    meta = item["meta"]
     h, w = image.shape[:2]
-    answer = client.inspect(image, target)
     x0, y0, x1, y1 = answer["bbox"]
     box = [
         max(0, min(w, math.floor(x0 * w))),
@@ -58,11 +62,10 @@ def _evaluate_item(client: Any, target: str, item: dict[str, Any], predicate_min
         max(0, min(w, math.ceil(x1 * w))),
         max(0, min(h, math.ceil(y1 * h))),
     ]
-    choice = None
+    crop = None
     if answer["present"] >= predicate_min and answer["bbox_confidence"] >= bbox_min and box[2] > box[0] and box[3] > box[1]:
         crop = image[box[1] : box[3], box[0] : box[2]]
-        choice = client.verify(crop, target)
-    return {
+    row = {
         "station_index": view["station_index"],
         "yaw_index": view["yaw_index"],
         "view_status": view["status"],
@@ -73,8 +76,46 @@ def _evaluate_item(client: Any, target: str, item: dict[str, Any], predicate_min
         "simulated": meta["simulated"],
         **answer,
         "bbox_xyxy_px": box,
-        "crop_choice": choice,
+        "crop_choice": None,
     }
+    return row, crop
+
+
+def _evaluate_item(client: Any, target: str, item: dict[str, Any], predicate_min: float, bbox_min: float) -> dict[str, Any]:
+    image = _read_image(item)
+    row, crop = _inspection_row(item, image, client.inspect(image, target), predicate_min, bbox_min)
+    if crop is not None:
+        row["crop_choice"] = client.verify(crop, target)
+    return row
+
+
+def _evaluate_group(client: Any, target: str, group: list[dict[str, Any]],
+                    predicate_min: float, bbox_min: float, batch_size: int) -> list[dict[str, Any]]:
+    if not callable(getattr(client, "inspect_batch", None)) or not callable(getattr(client, "verify_batch", None)):
+        return [_evaluate_item(client, target, item, predicate_min, bbox_min) for item in group]
+    rows: list[dict[str, Any]] = []
+    for offset in range(0, len(group), batch_size):
+        items = group[offset:offset + batch_size]
+        images = [_read_image(item) for item in items]
+        inspections = client.inspect_batch(images, target)
+        if len(inspections) != len(items):
+            raise ValueError("Valen inspection batch returned the wrong number of answers")
+        crops, crop_indices = [], []
+        chunk_rows = []
+        for index, (item, image, answer) in enumerate(zip(items, images, inspections)):
+            row, crop = _inspection_row(item, image, answer, predicate_min, bbox_min)
+            chunk_rows.append(row)
+            if crop is not None:
+                crops.append(crop)
+                crop_indices.append(index)
+        if crops:
+            choices = client.verify_batch(crops, target)
+            if len(choices) != len(crops):
+                raise ValueError("Valen verification batch returned the wrong number of answers")
+            for index, choice in zip(crop_indices, choices):
+                chunk_rows[index]["crop_choice"] = choice
+        rows.extend(chunk_rows)
+    return rows
 
 
 def search_snapshots_in_db(
@@ -87,11 +128,14 @@ def search_snapshots_in_db(
     predicate_min: float = 0.65,
     bbox_min: float = 0.50,
     only_views: Sequence[tuple[int, int]] | None = None,
+    batch_size: int = 4,
     output_root: str | Path | None = None,
 ) -> dict[str, Any]:
     query = target.strip()
     if not query or not (0.0 <= predicate_min <= 1.0 and 0.0 <= bbox_min <= 1.0):
         raise ValueError("Nonempty query and thresholds in [0, 1] are required")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
 
     objects = ObjectMapStore(db_path)
     db = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
@@ -120,6 +164,7 @@ def search_snapshots_in_db(
             "pending_views": unvisited + stale,
             "predicate_min": predicate_min,
             "bbox_min": bbox_min,
+            "batch_size": batch_size,
             "status": "not_found_in_snapshots" if latest_group else "no_snapshots",
             "match": None,
             "checked": audit,
@@ -127,8 +172,8 @@ def search_snapshots_in_db(
 
         for status_label, group in (("found_latest", latest_group), ("found_historical", history_group)):
             matches = []
-            for item in group:
-                row = _evaluate_item(client, query, item, predicate_min, bbox_min)
+            evaluated = _evaluate_group(client, query, group, predicate_min, bbox_min, batch_size)
+            for item, row in zip(group, evaluated):
                 row["pass"] = status_label.removeprefix("found_")
                 audit.append(row)
                 if row["crop_choice"] == "match":

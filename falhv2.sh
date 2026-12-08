@@ -26,8 +26,8 @@ import sys
 from urllib.parse import urlparse
 from falhv2.config import load_config
 cfg = load_config(sys.argv[1]).l4
-vp = urlparse(cfg["vector_query"]["endpoint"]).port
-lp = urlparse(cfg["valen"]["endpoint"]).port
+vp = urlparse(cfg["vector-search"]["endpoint"]).port
+lp = urlparse(cfg["visual-search"]["endpoint"]).port
 if vp is None or lp is None:
     raise ValueError("L4 service endpoints must include ports")
 print(vp, lp)
@@ -89,7 +89,7 @@ case "$action" in
       stop valen-serve; stop map-daemon
       exit 1
     fi
-    echo "FALHv2 L3 workers ready (vector_query:$VEC_PORT optional, valen:$VALEN_PORT)"
+    echo "FALHv2 L3 workers ready (vector-search:$VEC_PORT optional, visual-search:$VALEN_PORT)"
     ;;
   down) stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
   status)

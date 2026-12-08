@@ -28,7 +28,7 @@ L2_TIMING_KEYS = (
 LAYER_KEYS = {
     "L2": L2_KEYS,
     "L3": frozenset({"maps", "map_maintainer", "snapshot_maintainer"}),
-    "L4": frozenset({"planner", "valen", "vector_query", "navigation"}),
+    "L4": frozenset({"plan-anchors", "visual-search", "vector-search", "navigate"}),
     "L5": frozenset({"enabled"}),
 }
 L3_SUBKEYS = {
@@ -37,19 +37,20 @@ L3_SUBKEYS = {
     "snapshot_maintainer": frozenset({"xy_tol_m", "yaw_tol_deg"}),
 }
 L4_SUBKEYS = {
-    "planner": frozenset({
+    "plan-anchors": frozenset({
         "yaw_step_deg", "observation_workers", "observation_executor",
         "selection_time_limit_s", "audit_sample_grid", "max_audit_retries",
         "same_cost_repair_time_limit_s",
     }),
-    "valen": frozenset({
+    "visual-search": frozenset({
         "endpoint", "model_alias", "hf_model_id", "hf_home", "device",
         "auto_cuda_fallback", "predicate_min", "bbox_min", "timeout_s",
+        "batch_size", "batch_max_tokens",
     }),
-    "vector_query": frozenset({
+    "vector-search": frozenset({
         "endpoint", "default_top_k", "default_threshold", "timeout_s",
     }),
-    "navigation": frozenset({"default_timeout_s", "settle_s", "wait_snapshot_timeout_s"}),
+    "navigate": frozenset({"default_timeout_s", "settle_s", "wait_snapshot_timeout_s"}),
 }
 
 
@@ -200,8 +201,12 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for name, allowed in L4_SUBKEYS.items():
         _keys(_mapping(l4[name], f"L4.{name}"), allowed=allowed, required=allowed,
               path=(root_path.parent / refs["L4"]).resolve())
-    for name in ("valen", "vector_query"):
+    for name in ("visual-search", "vector-search"):
         _http_endpoint(l4[name]["endpoint"], f"L4.{name}.endpoint")
+    for key in ("batch_size", "batch_max_tokens"):
+        value = l4["visual-search"][key]
+        if type(value) is not int or value < 1:
+            raise ValueError(f"L4.visual-search.{key} must be a positive integer")
     if type(l5["enabled"]) is not bool or l5["enabled"]:
         raise ValueError("L5.enabled must be false until an AgentDecisionEngine is installed")
 

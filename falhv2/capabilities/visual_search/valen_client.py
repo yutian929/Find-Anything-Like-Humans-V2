@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import json
+import logging
 import math
 import os
 import threading
@@ -31,6 +33,9 @@ class _BaseValenMixin:
     def decisions(self, bgr, questions: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError
 
+    def decisions_batch(self, jobs: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        return [self.decisions(image, questions) for image, questions in jobs]
+
     def _build_payload(self, bgr, questions: list[dict[str, Any]]) -> dict[str, Any]:
         ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
         if not ok:
@@ -47,12 +52,13 @@ class _BaseValenMixin:
                 raise ValueError(f"Missing or mismatched Valen answer for {q['name']!r}")
         return answers
 
-    def inspect(self, image_bgr, target: str) -> dict[str, Any]:
+    @staticmethod
+    def _inspect_questions(target: str) -> list[dict[str, Any]]:
         levels = [
             {"label": str(i), "description": desc}
             for i, desc in enumerate(["Absent or unrecognizable", "Partially visible", "Clearly recognizable"])
         ]
-        questions = [
+        return [
             {
                 "name": "present",
                 "type": "predicate",
@@ -71,7 +77,8 @@ class _BaseValenMixin:
                 "instructions": f"Locate the object described in this request: {target}",
             },
         ]
-        a = self.decisions(image_bgr, questions)
+    @staticmethod
+    def _inspect_answer(a: dict[str, Any]) -> dict[str, Any]:
         box = [_bounded(n) for n in a["region"]["bbox"]]
         if len(box) != 4 or box[0] > box[2] or box[1] > box[3]:
             raise ValueError("Valen returned malformed xyxy bounds")
@@ -82,13 +89,23 @@ class _BaseValenMixin:
             "bbox_confidence": _bounded(a["region"]["confidence"]),
         }
 
-    def verify(self, crop_bgr, target: str) -> str:
+    def inspect(self, image_bgr, target: str) -> dict[str, Any]:
+        questions = self._inspect_questions(target)
+        return self._inspect_answer(self.decisions(image_bgr, questions))
+
+    def inspect_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
+        questions = self._inspect_questions(target)
+        jobs = [(image, questions) for image in images_bgr]
+        return [self._inspect_answer(a) for a in self.decisions_batch(jobs)]
+
+    @staticmethod
+    def _verify_questions(target: str) -> list[dict[str, Any]]:
         choices = [
             {"value": "match", "description": "The requested object is clearly visible."},
             {"value": "other", "description": "It shows something else."},
             {"value": "uncertain", "description": "Too ambiguous to identify."},
         ]
-        questions = [
+        return [
             {
                 "name": "identity",
                 "type": "choice",
@@ -96,11 +113,22 @@ class _BaseValenMixin:
                 "instructions": f"Search request: {target}\nWhich answer describes this crop?",
             }
         ]
-        ans = self.decisions(crop_bgr, questions)["identity"]
+    @staticmethod
+    def _verify_answer(answers: dict[str, Any]) -> str:
+        ans = answers["identity"]
         choice = ans["choice"]
         if choice not in {"match", "other", "uncertain"}:
             raise ValueError(f"Unknown Valen choice: {choice!r}")
         return str(choice)
+
+    def verify(self, crop_bgr, target: str) -> str:
+        questions = self._verify_questions(target)
+        return self._verify_answer(self.decisions(crop_bgr, questions))
+
+    def verify_batch(self, crops_bgr: list[Any], target: str) -> list[str]:
+        questions = self._verify_questions(target)
+        jobs = [(crop, questions) for crop in crops_bgr]
+        return [self._verify_answer(a) for a in self.decisions_batch(jobs)]
 
 
 class HttpValenClient(_BaseValenMixin):
@@ -108,6 +136,7 @@ class HttpValenClient(_BaseValenMixin):
         self.endpoint = endpoint
         self.model = model
         self.timeout = float(timeout)
+        self._batch_available = True
 
     def is_healthy(self, timeout: float = 1.5) -> bool:
         base = self.endpoint.split("/v1/")[0].rstrip("/") + "/health"
@@ -132,6 +161,32 @@ class HttpValenClient(_BaseValenMixin):
         except (URLError, TimeoutError) as exc:
             raise ConnectionError(f"Valen server unavailable at {self.endpoint}: {exc}") from exc
         return self._parse_answers(body, questions)
+
+    def decisions_batch(self, jobs: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        if not jobs:
+            return []
+        if not self._batch_available:
+            return super().decisions_batch(jobs)
+        payloads = [self._build_payload(image, questions) for image, questions in jobs]
+        endpoint = self.endpoint.rstrip("/") + "/batch"
+        req = Request(endpoint, data=json.dumps({"requests": payloads}).encode("utf-8"),
+                      headers={"Content-Type": "application/json"})
+        try:
+            with urlopen(req, timeout=self.timeout) as response:
+                body = json.load(response)
+        except HTTPError as exc:
+            if exc.code == 404:
+                self._batch_available = False
+                logging.warning("Valen server has no batch endpoint; using single-image requests at %s", self.endpoint)
+                return super().decisions_batch(jobs)
+            raise RuntimeError(f"Valen batch HTTP {exc.code}: {exc.read(500).decode(errors='replace')}") from exc
+        except (URLError, TimeoutError) as exc:
+            raise ConnectionError(f"Valen batch server unavailable at {endpoint}: {exc}") from exc
+        responses = body.get("responses")
+        if not isinstance(responses, list) or len(responses) != len(jobs):
+            raise ValueError("Valen batch response count differs from request count")
+        return [self._parse_answers(result, questions)
+                for result, (_, questions) in zip(responses, jobs)]
 
 
 class NativeCudaValenClient(_BaseValenMixin):
@@ -188,10 +243,58 @@ class NativeCudaValenClient(_BaseValenMixin):
         with self._lock:
             return self._engine.predict(payload)
 
+    def predict_batch_raw(self, payloads: list[dict[str, Any]], *, max_tokens: int = 32768) -> list[dict[str, Any]]:
+        """Batch independent Decisions states in one native model forward when they fit."""
+        if not payloads:
+            return []
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError("max_tokens must be a positive integer")
+        import torch
+
+        module = importlib.import_module(self._engine.__class__.__module__)
+        with self._lock, torch.inference_mode():
+            self._engine.eval()
+            states = []
+            for payload in payloads:
+                if not isinstance(payload, dict) or "input" not in payload:
+                    raise ValueError("Batch entries must be public Decisions requests")
+                internal = module.to_internal(payload, allow_video=True)
+                compiler = self._engine.make_compiler(execution="shared_state")
+                with module.local_images(internal) as prepared:
+                    state = compiler.compile({"request": prepared})
+                states.append(state)
+            logits_by_state = self._engine.forward_state_batch(states, max_tokens=max_tokens)
+            if len(logits_by_state) != len(states):
+                raise ValueError("Valen batch returned the wrong number of states")
+            responses = []
+            for payload, state, logits in zip(payloads, states, logits_by_state):
+                if len(logits) != len(state.questions):
+                    raise ValueError("Valen batch returned the wrong number of question answers")
+                temperature = payload.get("temperature", 1.0)
+                answers = {q.qid: module.answer(q, z, temperature) for q, z in zip(state.questions, logits)}
+                response = {
+                    "model": self._engine.model_name,
+                    "answers": answers,
+                    "usage": {"input_tokens": state.logical_tokens, "output_tokens": 0},
+                    "internal_usage": {"compute_tokens": state.compute_tokens},
+                }
+                responses.append(module.to_public(payload, response))
+            return responses
+
     def decisions(self, bgr, questions: list[dict[str, Any]]) -> dict[str, Any]:
         payload = self._build_payload(bgr, questions)
         body = self.predict_raw(payload)
         return self._parse_answers(body, questions)
+
+    def decisions_batch(self, jobs: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        if not jobs:
+            return []
+        payloads = [self._build_payload(image, questions) for image, questions in jobs]
+        responses = self.predict_batch_raw(payloads)
+        if len(responses) != len(jobs):
+            raise ValueError("Valen batch response count differs from request count")
+        return [self._parse_answers(response, questions)
+                for response, (_, questions) in zip(responses, jobs)]
 
 
 def build_valen_client(valen_cfg: dict[str, Any], *, models_dir: str | None = None):

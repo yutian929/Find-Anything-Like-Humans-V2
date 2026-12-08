@@ -18,7 +18,13 @@ def serve_valen_cuda(
     hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
     hf_home: str = "huggingface",
     device: str = "cuda",
+    batch_size: int = 4,
+    batch_max_tokens: int = 32768,
 ) -> int:
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if type(batch_max_tokens) is not int or batch_max_tokens < 1:
+        raise ValueError("batch_max_tokens must be a positive integer")
     print(f"[valen_cuda_server] loading {hf_model_id} on {device} ...", flush=True)
     engine = NativeCudaValenClient.get_shared(hf_model_id=hf_model_id, hf_home=hf_home, device=device)
     print(f"[valen_cuda_server] ready on http://{host}:{port}/v1/decisions (device={engine.device})", flush=True)
@@ -42,14 +48,23 @@ def serve_valen_cuda(
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
-            if self.path.rstrip("/") != "/v1/decisions":
+            route = self.path.rstrip("/")
+            if route not in {"/v1/decisions", "/v1/decisions/batch"}:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                response = engine.predict_raw(payload)
+                if route == "/v1/decisions/batch":
+                    requests = payload.get("requests") if isinstance(payload, dict) else None
+                    if not isinstance(requests, list) or not 1 <= len(requests) <= batch_size:
+                        raise ValueError(f"Batch must contain 1–{batch_size} requests")
+                    response = {"responses": engine.predict_batch_raw(requests, max_tokens=batch_max_tokens)}
+                else:
+                    response = engine.predict_raw(payload)
                 self._send_json(HTTPStatus.OK, response)
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
@@ -76,6 +91,8 @@ def main(argv=None) -> int:
     parser.add_argument("--model-id", default="Valen-Team/Valen-Decision-1.5-0.8B")
     parser.add_argument("--hf-home", default="huggingface")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--batch-max-tokens", type=int, default=32768)
     args = parser.parse_args(argv)
     return serve_valen_cuda(
         host=args.host,
@@ -83,6 +100,8 @@ def main(argv=None) -> int:
         hf_model_id=args.model_id,
         hf_home=args.hf_home,
         device=args.device,
+        batch_size=args.batch_size,
+        batch_max_tokens=args.batch_max_tokens,
     )
 
 

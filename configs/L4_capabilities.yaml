@@ -1,4 +1,4 @@
-planner:
+plan-anchors:
   yaw_step_deg: 30.0
   observation_workers: 4
   observation_executor: processes
@@ -6,7 +6,7 @@ planner:
   audit_sample_grid: 96
   max_audit_retries: 3
   same_cost_repair_time_limit_s: 2.0
-valen:
+visual-search:
   endpoint: http://127.0.0.1:18765/v1/decisions
   model_alias: valen-0.8b
   hf_model_id: Valen-Team/Valen-Decision-1.5-0.8B
@@ -16,12 +16,14 @@ valen:
   predicate_min: 0.65
   bbox_min: 0.50
   timeout_s: 120.0
-vector_query:
+  batch_size: 4
+  batch_max_tokens: 32768
+vector-search:
   endpoint: http://127.0.0.1:18761/v1/vector_query
   default_top_k: 5
   default_threshold: 0.10
   timeout_s: 10.0
-navigation:
+navigate:
   default_timeout_s: 90.0
   settle_s: 1.5
   wait_snapshot_timeout_s: 4.0

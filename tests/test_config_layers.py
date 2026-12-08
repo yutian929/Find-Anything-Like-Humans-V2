@@ -34,9 +34,10 @@ class LayerConfigTests(unittest.TestCase):
         self.assertEqual(adapter["ros2"]["camera_namespace"], "/head_cam")
         self.assertEqual(adapter["max_grid_age_s"], 30.0)
         self.assertEqual(adapter["max_telemetry_age_s"], 2.0)
-        self.assertEqual(config.capability_config()["planner"]["yaw_step_deg"], 30.0)
-        self.assertNotIn("use_live_db_camera_calibration", config.l4["planner"])
-        self.assertNotIn("sync_l2_grid_on_replan", config.l4["planner"])
+        self.assertEqual(set(config.l4), {"plan-anchors", "visual-search", "vector-search", "navigate"})
+        self.assertEqual(config.capability_config()["plan-anchors"]["yaw_step_deg"], 30.0)
+        self.assertNotIn("use_live_db_camera_calibration", config.l4["plan-anchors"])
+        self.assertNotIn("sync_l2_grid_on_replan", config.l4["plan-anchors"])
         self.assertEqual(config.capability_config()["maps"]["object_db"], "./data/maps/object.db")
         mock_ros = load_config(self.root, robot_override="mock").adapter_config()["ros2"]
         self.assertEqual(mock_ros["sync_slop_ms"], 15.0)
@@ -73,11 +74,13 @@ class LayerConfigTests(unittest.TestCase):
     def test_valen_server_reads_selected_l4_and_shared_model_root(self):
         l4_path = self.configs / "L4_capabilities.yaml"
         l4 = yaml.safe_load(l4_path.read_text(encoding="utf-8"))
-        l4["valen"]["endpoint"] = "http://127.0.0.1:19995/v1/decisions"
+        l4["visual-search"]["endpoint"] = "http://127.0.0.1:19995/v1/decisions"
         l4_path.write_text(yaml.safe_dump(l4), encoding="utf-8")
         with patch("falhv2.capabilities.visual_search.cuda_server.serve_valen_cuda", return_value=0) as serve:
             self.assertEqual(capability_cli_main(["--config", str(self.root), "valen-serve"]), 0)
         self.assertEqual(serve.call_args.kwargs["port"], 19995)
+        self.assertEqual(serve.call_args.kwargs["batch_size"], 4)
+        self.assertEqual(serve.call_args.kwargs["batch_max_tokens"], 32768)
         self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ssd/models_weights/huggingface").resolve()))
 
     def test_snapshot_directory_follows_l3_config(self):

@@ -130,6 +130,14 @@ Jetson 上必须显式使用 eager attention：
 
 当前命令 `falhv2 valen-serve` 从 `configs/L4_capabilities.yaml` 读取模型与服务参数，提供 `/v1/decisions`；`falhv2 visual-search <query>` 通过该服务检索 `snapshot.db` 中的锚点图像。本页上面的模拟输入记录只说明原生 CUDA 推理曾在该环境运行，不代表实体机器人搜索效果。
 
+## 独立快照批量推理（2026-12-08）
+
+`visual-search` 按 `visual-search.batch_size`（当前为 4）分组快照。每张图单独构造 Decisions 请求；整图的 predicate/score/bbox 请求先组成一批，通过门槛后的裁剪图 choice 请求再组成一批。两阶段之间仍有数据依赖。
+
+本地 CUDA 服务新增 `POST /v1/decisions/batch`：请求体为 `{"requests": [<Decisions 请求>, ...]}`，返回 `{"responses": [<对应结果>, ...]}`，顺序与输入一致。服务调用模型的 `forward_state_batch`，保留各图片独立的输入状态。`visual-search.batch_max_tokens`（当前为 32768）限制一次前向的补齐 token 总量；输入过长时模型会把请求拆成多个微批次。并发 HTTP 请求仍由共享模型锁串行进入推理；批处理发生在单个批量请求内部。
+
+2026-12-08 在 RealMan Orin 上用两张 64×64 合成图验证：底层批量调用收到 2 个状态并返回 2 个结果；临时 HTTP 服务的整图批量检查与裁图批量验证也各返回 2 个结果。此检查只证明代码路径与接口可用，不是实际快照吞吐或识别准确率测试。
+
 ## 已知不兼容组合
 
 - Transformers 4.57.1：没有 Qwen3_5Config。
@@ -138,3 +146,5 @@ Jetson 上必须显式使用 eager attention：
 - Transformers 5.5.0 + 默认 SDPA：缺少 enable_gqa，必须改用 eager attention。
 
 环境复现时优先保持本文的已验证组合，不要只升级 Transformers 单个包。
+
+四张独立的 640×480 合成图在同一次原生批量推理中返回四个结果，峰值 PyTorch 已分配显存约 1.92 GiB。编译后的单图序列长 457 token；四张 1280×720 合成图的单图序列长 1037 token。对应补齐总量 1828 和 4148，均低于 batch_max_tokens=32768，因而各自组成一个四行前向。真实相机图像的吞吐仍需另测。

@@ -181,9 +181,9 @@ class CapabilityRegistry:
         summary["grid_revision"] = live_grid["revision"] if live_grid else 0
         if live_grid:
             summary["map_id"] = live_grid["map_id"]
-        vec_endpoint = str(self.cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
+        vec_endpoint = str(self.cfg.get("vector-search", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
         vec_health_url = vec_endpoint.split("/v1/")[0].rstrip("/") + "/health"
-        valen_endpoint = str(self.cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
+        valen_endpoint = str(self.cfg.get("visual-search", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
         valen_health_url = valen_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         summary["services"] = {
             "robot_adapter_online": self._robot_adapter_online(),
@@ -191,7 +191,7 @@ class CapabilityRegistry:
             "fast_vector_query_endpoint": vec_endpoint,
             "valen_server_online": self._check_http_health(valen_health_url),
             "valen_endpoint": valen_endpoint,
-            "valen_auto_cuda_fallback": bool(self.cfg.get("valen", {}).get("auto_cuda_fallback", True)),
+            "valen_auto_cuda_fallback": bool(self.cfg.get("visual-search", {}).get("auto_cuda_fallback", True)),
         }
         return summary
 
@@ -232,7 +232,7 @@ class CapabilityRegistry:
             snapshots_dir=self.snapshots_dir,
             robot_config=robot_cfg,
             camera_config=camera_cfg,
-            planner_cfg=self.cfg.get("planner", {}),
+            planner_cfg=self.cfg.get("plan-anchors", {}),
             robot_client=self.robot_client,
             yaw_step_deg=yaw_step_deg,
             selection_time_limit_s=selection_time_limit_s,
@@ -257,7 +257,7 @@ class CapabilityRegistry:
         only_views: list[list[int]] | list[tuple[int, int]] | None = None,
         valen_client_override: Any = None,
     ) -> dict[str, Any]:
-        v_cfg = self.cfg.get("valen", {})
+        v_cfg = self.cfg.get("visual-search", {})
         p_min = float(v_cfg.get("predicate_min", 0.65)) if predicate_min is None else float(predicate_min)
         b_min = float(v_cfg.get("bbox_min", 0.50)) if bbox_min is None else float(bbox_min)
         client = valen_client_override
@@ -275,6 +275,7 @@ class CapabilityRegistry:
             predicate_min=p_min,
             bbox_min=b_min,
             only_views=view_tuples,
+            batch_size=int(v_cfg.get("batch_size", 4)),
             output_root=self.outputs_dir,
         )
 
@@ -289,13 +290,13 @@ class CapabilityRegistry:
         include_candidates: bool = False,
     ) -> dict[str, Any]:
         from .vector_search import query_vectors
-        return query_vectors(self.cfg.get("vector_query", {}), query, top_k=top_k,
+        return query_vectors(self.cfg.get("vector-search", {}), query, top_k=top_k,
             threshold=threshold, use_templates=use_templates,
             include_absent=include_absent, include_candidates=include_candidates)
 
     def get_robot_pose(self) -> dict[str, Any]:
         from .navigation import get_robot_pose
-        return get_robot_pose(self.robot_client, self.cfg.get("navigation") or self.cfg.get("ros_nav", {}))
+        return get_robot_pose(self.robot_client, self.cfg.get("navigate", {}))
 
     def navigate_to(
         self,
@@ -311,7 +312,7 @@ class CapabilityRegistry:
     ) -> dict[str, Any]:
         from .navigation import navigate_to
         return navigate_to(self.snapshots, self.robot_client,
-            self.cfg.get("navigation") or self.cfg.get("ros_nav", {}),
+            self.cfg.get("navigate", {}),
             station_index=station_index, yaw_index=yaw_index, x=x, y=y,
             yaw_deg=yaw_deg, timeout_s=timeout_s,
             wait_for_snapshot=wait_for_snapshot, dry_run=dry_run)

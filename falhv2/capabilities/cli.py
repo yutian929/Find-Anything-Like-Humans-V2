@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
 
         loaded = load_config(args.config)
         effective = loaded.capability_config()
-        valen = effective.get("valen", {})
+        valen = effective.get("visual-search", {})
         endpoint = urlparse(str(valen.get("endpoint", "http://127.0.0.1:18765/v1/decisions")))
         return serve_valen_cuda(
             host=args.host or endpoint.hostname or "127.0.0.1",
@@ -113,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
             hf_home=resolve_model_path(args.hf_home or valen.get("hf_home", "huggingface"),
                                        models_dir=effective.get("models_dir")),
             device=args.device or valen.get("device", "cuda"),
+            batch_size=int(valen.get("batch_size", 4)),
+            batch_max_tokens=int(valen.get("batch_max_tokens", 32768)),
         )
 
     toolkit = SearchAgentToolkit(args.config)
