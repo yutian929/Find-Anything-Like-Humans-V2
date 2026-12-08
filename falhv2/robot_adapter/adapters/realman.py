@@ -16,6 +16,7 @@ DEFAULT_MAX_GRID_AGE_S = 30.0
 class RealManAdapter(RobotAdapterBase):
     def __init__(self, config: dict[str, Any]):
         self.config = config
+        self.max_telemetry_age_s = float(config.get("max_telemetry_age_s", MAX_TELEMETRY_AGE_S))
         self._bridge = None
         self._receiver = None
 
@@ -68,7 +69,7 @@ class RealManAdapter(RobotAdapterBase):
         return {
             "bridge_running": True,
             "grid_ready": grid_age_s is not None and grid_age_s <= max_grid_age_s,
-            "rgbd_ready": frame_age_s is not None and frame_age_s <= MAX_TELEMETRY_AGE_S,
+            "rgbd_ready": frame_age_s is not None and frame_age_s <= self.max_telemetry_age_s,
             "grid_age_s": grid_age_s,
             "rgbd_age_s": frame_age_s,
         }
@@ -81,7 +82,7 @@ class RealManAdapter(RobotAdapterBase):
         if self._receiver is None or self._receiver.latest_frame_meta is None:
             raise RuntimeError("Live camera calibration unavailable: no RGB-D/TF frame")
         frame_age_s = self._frame_age_s()
-        if frame_age_s is None or frame_age_s > MAX_TELEMETRY_AGE_S:
+        if frame_age_s is None or frame_age_s > self.max_telemetry_age_s:
             raise RuntimeError("Live camera calibration unavailable: RGB-D/TF frame is stale")
 
         from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
@@ -106,7 +107,7 @@ class RealManAdapter(RobotAdapterBase):
         age_s = self._frame_age_s()
         if age_s is not None and self._receiver is not None and self._receiver.latest_frame_meta is not None:
             t_map_base = self._receiver.latest_frame_meta.get("T_map_base")
-            if age_s <= MAX_TELEMETRY_AGE_S and t_map_base is not None:
+            if age_s <= self.max_telemetry_age_s and t_map_base is not None:
                 import numpy as np
                 from falhv2.robot_adapter.models import base_xy_yaw_from_transform
 

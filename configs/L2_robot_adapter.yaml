@@ -1,0 +1,10 @@
+# Robot-independent transport and sensor timing contract.
+rpc_endpoint: ipc:///tmp/falhv2_robot_rpc.ipc
+stream_endpoint: ipc:///tmp/falhv2_robot_stream.ipc
+sync_slop_ms: 15.0
+odom_slop_ms: 100.0
+max_frame_age_ms: 500.0
+max_future_ms: 100.0
+tf_timeout_ms: 150.0
+max_telemetry_age_s: 2.0
+max_grid_age_s: 30.0

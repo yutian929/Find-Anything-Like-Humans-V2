@@ -83,6 +83,7 @@ def search_snapshots_in_db(
     client: Any,
     *,
     snapshot_db_path: str | Path | None = None,
+    snapshots_dir: str | Path | None = None,
     predicate_min: float = 0.65,
     bbox_min: float = 0.50,
     only_views: Sequence[tuple[int, int]] | None = None,
@@ -93,7 +94,7 @@ def search_snapshots_in_db(
         raise ValueError("Nonempty query and thresholds in [0, 1] are required")
 
     objects = ObjectMapStore(db_path)
-    db = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
+    db = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
     audit: list[dict[str, Any]] = []
 
     slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", query)[:24].strip("_") or "query"

@@ -18,6 +18,7 @@ find_python() {
 }
 
 PYTHON_BIN=$(find_python)
+CONFIG_PATH=${FALHV2_CONFIG:-configs/falhv2.yaml}
 active() {
   [[ -f "$pidfile" ]] || return 1
   local pid
@@ -30,22 +31,27 @@ active() {
 
 robot=${1:-}
 action=${2:-up}
-if [[ "$robot" == up || "$robot" == down || "$robot" == status || "$robot" == logs ]]; then
+if [[ "$robot" == up ]]; then
+  action=up
+  robot=
+elif [[ "$robot" == down || "$robot" == status || "$robot" == logs ]]; then
   action=$robot
   robot=$(cat "$namefile" 2>/dev/null || true)
 fi
 case "$action" in
   up)
-    [[ -n "$robot" ]] || { echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2; }
-    [[ -f "configs/robots/$robot.yaml" || "$robot" == mock ]] || { echo "unknown robot: $robot" >&2; exit 2; }
+    if [[ -z "$robot" ]]; then
+      robot=$("$PYTHON_BIN" -c 'import sys; from falhv2.config import load_config; print(load_config(sys.argv[1]).robot)' "$CONFIG_PATH")
+    fi
+    "$PYTHON_BIN" -c 'import sys; from falhv2.config import load_config; load_config(sys.argv[1], robot_override=sys.argv[2])' "$CONFIG_PATH" "$robot"
     if active; then echo "robot adapter already running (pid $(cat "$pidfile"))"; exit 0; fi
-    nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" > "$logfile" 2>&1 < /dev/null &
+    nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" --config "$CONFIG_PATH" > "$logfile" 2>&1 < /dev/null &
     echo $! > "$pidfile"
     echo "$robot" > "$namefile"
     ready=0
     for _ in $(seq 1 30); do
       if ! active; then cat "$logfile"; exit 1; fi
-      if "$PYTHON_BIN" -c 'import yaml; from falhv2.paths import config_path; from falhv2.robot_adapter.client import RobotAdapterClient; c=yaml.safe_load(config_path("falhv2.yaml").read_text()); h=RobotAdapterClient(c["robot_adapter"]["rpc_endpoint"], timeout_s=0.8).health(); assert h.get("grid_ready") and h.get("rgbd_ready")' 2>/dev/null; then
+      if "$PYTHON_BIN" -c 'import sys; from falhv2.config import load_config; from falhv2.robot_adapter.client import RobotAdapterClient; c=load_config(sys.argv[1], robot_override=sys.argv[2]); h=RobotAdapterClient(c.l2["rpc_endpoint"], timeout_s=0.8).health(); assert h.get("grid_ready") and h.get("rgbd_ready")' "$CONFIG_PATH" "$robot" 2>/dev/null; then
         ready=1; break
       fi
       sleep 1
@@ -71,5 +77,5 @@ case "$action" in
     if active; then echo "robot adapter $robot running (pid $(cat "$pidfile"))"; else echo 'robot adapter stopped'; exit 1; fi
     ;;
   logs) tail -n 100 -f "$logfile" ;;
-  *) echo 'usage: bash robot.sh <robot> [up|down|status|logs]' >&2; exit 2 ;;
+  *) echo 'usage: bash robot.sh [robot] [up|down|status|logs]' >&2; exit 2 ;;
 esac

@@ -1,0 +1,90 @@
+"""Config ownership and composition checks; no ROS2 or robot movement."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from falhv2.capabilities.legacy_cli import main as legacy_cli_main
+from falhv2.capabilities.registry import CapabilityRegistry
+from falhv2.config import load_config
+from falhv2.paths import SOURCE_ROOT
+
+
+class LayerConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.configs = Path(self.tmp.name) / "configs"
+        shutil.copytree(SOURCE_ROOT / "configs", self.configs)
+        self.root = self.configs / "falhv2.yaml"
+
+    def test_effective_values_and_robot_independence(self):
+        config = load_config(self.root)
+        adapter = config.adapter_config()
+        self.assertEqual(config.robot, "realman")
+        self.assertEqual(adapter["stream_endpoint"], "ipc:///tmp/falhv2_robot_stream.ipc")
+        self.assertEqual(adapter["ros2"]["sync_slop_ms"], 15.0)
+        self.assertEqual(adapter["ros2"]["camera_namespace"], "/head_cam")
+        self.assertEqual(adapter["max_grid_age_s"], 30.0)
+        self.assertEqual(adapter["max_telemetry_age_s"], 2.0)
+        self.assertEqual(config.capability_config()["planner"]["yaw_step_deg"], 30.0)
+        self.assertEqual(config.capability_config()["maps"]["object_db"], "./data/maps/object.db")
+        mock_ros = load_config(self.root, robot_override="mock").adapter_config()["ros2"]
+        self.assertEqual(mock_ros["sync_slop_ms"], 15.0)
+        self.assertNotIn("camera_namespace", mock_ros)
+
+    def test_layer_path_is_relative_to_root_config(self):
+        data = yaml.safe_load(self.root.read_text(encoding="utf-8"))
+        data["layers"]["L2"] = "profiles/custom_l2.yaml"
+        (self.configs / "profiles" / "custom_l2.yaml").write_text(
+            (self.configs / "L2_robot_adapter.yaml").read_text(encoding="utf-8").replace(
+                "sync_slop_ms: 15.0", "sync_slop_ms: 12.0"
+            ), encoding="utf-8",
+        )
+        self.root.write_text(yaml.safe_dump(data), encoding="utf-8")
+        self.assertEqual(load_config(self.root).adapter_config()["ros2"]["sync_slop_ms"], 12.0)
+
+    def test_robot_file_cannot_override_generic_timing(self):
+        path = self.configs / "robots" / "realman.yaml"
+        path.write_text(path.read_text(encoding="utf-8") + "\nsync_slop_ms: 1.0\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Invalid keys"):
+            load_config(self.root)
+
+    def test_duplicate_key_and_unconfigured_l5_fail_early(self):
+        l2 = self.configs / "L2_robot_adapter.yaml"
+        l2.write_text(l2.read_text(encoding="utf-8") + "\nsync_slop_ms: 1.0\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate YAML key"):
+            load_config(self.root)
+        l2.write_text((SOURCE_ROOT / "configs" / "L2_robot_adapter.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.configs / "L5_agent.yaml").write_text("enabled: true\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "AgentDecisionEngine"):
+            load_config(self.root)
+
+    def test_valen_server_reads_selected_l4_and_shared_model_root(self):
+        l4_path = self.configs / "L4_capabilities.yaml"
+        l4 = yaml.safe_load(l4_path.read_text(encoding="utf-8"))
+        l4["valen"]["endpoint"] = "http://127.0.0.1:19995/v1/decisions"
+        l4_path.write_text(yaml.safe_dump(l4), encoding="utf-8")
+        with patch("falhv2.capabilities.visual_search.cuda_server.serve_valen_cuda", return_value=0) as serve:
+            self.assertEqual(legacy_cli_main(["--config", str(self.root), "valen-serve"]), 0)
+        self.assertEqual(serve.call_args.kwargs["port"], 19995)
+        self.assertEqual(serve.call_args.kwargs["hf_home"], "/home/realman/ssd/models_weights/huggingface")
+
+    def test_snapshot_directory_follows_l3_config(self):
+        l3_path = self.configs / "L3_map_maintainer.yaml"
+        l3 = yaml.safe_load(l3_path.read_text(encoding="utf-8"))
+        snapshots_dir = Path(self.tmp.name) / "my_snapshots"
+        l3["maps"]["snapshots_dir"] = str(snapshots_dir)
+        l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
+        registry = CapabilityRegistry(self.root)
+        self.assertEqual(registry.snapshots.snapshots_dir, snapshots_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 import cv2
 
+from falhv2.paths import resolve_model_path
+
 
 def _bounded(value: Any, maximum: float = 1.0) -> float:
     if type(value) not in (int, float) or not math.isfinite(value) or not 0.0 <= value <= maximum:
@@ -192,7 +194,7 @@ class NativeCudaValenClient(_BaseValenMixin):
         return self._parse_answers(body, questions)
 
 
-def build_valen_client(valen_cfg: dict[str, Any]):
+def build_valen_client(valen_cfg: dict[str, Any], *, models_dir: str | None = None):
     """Connect to running Valen HTTP server if reachable, else optionally fall back to native CUDA."""
     endpoint = str(valen_cfg.get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
     alias = str(valen_cfg.get("model_alias", "valen-0.8b"))
@@ -217,5 +219,5 @@ def build_valen_client(valen_cfg: dict[str, Any]):
 
     return NativeCudaValenClient.get_shared(
         hf_model_id=str(valen_cfg.get("hf_model_id", "Valen-Team/Valen-Decision-1.5-0.8B")),
-        hf_home=resolve_model_path(str(valen_cfg.get("hf_home", "huggingface")), models_dir=cfg.get("models_dir")),
+        hf_home=resolve_model_path(str(valen_cfg.get("hf_home", "huggingface")), models_dir=models_dir),
     )

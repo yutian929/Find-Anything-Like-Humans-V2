@@ -34,11 +34,13 @@ import json
 import logging
 from pathlib import Path
 import sys
+from urllib.parse import urlparse
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from falhv2.paths import config_path, runtime_root
+from falhv2.config import load_config
+from falhv2.paths import config_path, resolve_model_path, runtime_root
 
 
 REPO_ROOT = runtime_root()
@@ -115,11 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--scene", type=Path, required=True)
 
     p_vserve = sub.add_parser("valen-serve", help="Run persistent Native CUDA Valen /v1/decisions server (use in conda env `falhv2`)")
-    p_vserve.add_argument("--host", default="127.0.0.1")
-    p_vserve.add_argument("--port", type=int, default=18765)
-    p_vserve.add_argument("--model-id", default="Valen-Team/Valen-Decision-1.5-0.8B")
-    p_vserve.add_argument("--hf-home", default="huggingface")
-    p_vserve.add_argument("--device", default="cuda")
+    p_vserve.add_argument("--host")
+    p_vserve.add_argument("--port", type=int)
+    p_vserve.add_argument("--model-id")
+    p_vserve.add_argument("--hf-home")
+    p_vserve.add_argument("--device")
 
     p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from world.sqlite3 and publish back to SQLite")
     p_plan.add_argument("--yaw-step-deg", type=float, default=None)
@@ -193,12 +195,17 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "valen-serve":
         from falhv2.capabilities.visual_search.cuda_server import serve_valen_cuda
 
+        loaded = load_config(args.config)
+        effective = loaded.capability_config()
+        valen = effective.get("valen", {})
+        endpoint = urlparse(str(valen.get("endpoint", "http://127.0.0.1:18765/v1/decisions")))
         return serve_valen_cuda(
-            host=args.host,
-            port=args.port,
-            hf_model_id=args.model_id,
-            hf_home=args.hf_home,
-            device=args.device,
+            host=args.host or endpoint.hostname or "127.0.0.1",
+            port=args.port or endpoint.port or 18765,
+            hf_model_id=args.model_id or valen.get("hf_model_id", "Valen-Team/Valen-Decision-1.5-0.8B"),
+            hf_home=resolve_model_path(args.hf_home or valen.get("hf_home", "huggingface"),
+                                       models_dir=effective.get("models_dir")),
+            device=args.device or valen.get("device", "cuda"),
         )
 
     toolkit = SearchAgentToolkit(args.config, world_db_override=args.world_db)

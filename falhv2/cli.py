@@ -7,9 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-from falhv2.paths import config_path
-
-DEFAULT_CONFIG = config_path("falhv2.yaml")
+from falhv2.config import default_config_path
 
 HELP_TEXT = """usage: falhv2 [--config PATH] <command> [args...]
 
@@ -43,7 +41,7 @@ Options:
 
 
 def _extract_global_config(argv: list[str]) -> tuple[Path, list[str]]:
-    cfg = DEFAULT_CONFIG
+    cfg = default_config_path()
     rest: list[str] = []
     i = 0
     while i < len(argv):
@@ -61,7 +59,7 @@ def _extract_global_config(argv: list[str]) -> tuple[Path, list[str]]:
     return cfg, rest
 
 
-def _run_cmd(argv: list[str]) -> int:
+def _run_cmd(argv: list[str], cfg_path: Path) -> int:
     parser = argparse.ArgumentParser(
         prog="falhv2 cmd",
         description="Execute a natural-language instruction via L5 AgentDecisionEngine.",
@@ -69,8 +67,10 @@ def _run_cmd(argv: list[str]) -> int:
     parser.add_argument("instruction", nargs="+", help="Natural-language instruction, e.g. 帮我找蓝色马克杯")
     args = parser.parse_args(argv)
     instruction = " ".join(args.instruction).strip()
+    from falhv2.config import load_config
     from falhv2.agent import StubAgentDecisionEngine, UnconfiguredAgentError
 
+    load_config(cfg_path)
     try:
         result = StubAgentDecisionEngine().run(instruction, capabilities=None)
     except UnconfiguredAgentError as exc:
@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_map_reset(cfg_path, remainder)
 
     if cmd == "cmd":
-        return _run_cmd(remainder)
+        return _run_cmd(remainder, cfg_path)
 
     command_aliases = {"visual-search": "valen-search", "vector-search": "vector-query"}
     mapped = command_aliases.get(cmd, cmd)

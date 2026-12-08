@@ -45,6 +45,7 @@ def plan_anchors_from_db(
     db_path: str | Path,
     *,
     snapshot_db_path: str | Path | None = None,
+    snapshots_dir: str | Path | None = None,
     robot_config: dict[str, Any],
     camera_config: dict[str, Any],
     planner_cfg: dict[str, Any] | None = None,
@@ -57,7 +58,7 @@ def plan_anchors_from_db(
     """Plan from object.db and publish anchors to snapshot.db."""
     p_cfg = dict(planner_cfg or {})
     objects = ObjectMapStore(db_path)
-    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
+    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
 
     summary = snapshots.get_world_summary()
     if not summary["has_grid"] and p_cfg.get("auto_sync_ros_map_if_missing", False):
@@ -148,7 +149,8 @@ def plan_anchors_from_db(
 
 
 def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path,
-                            *, snapshot_db_path: str | Path | None = None) -> dict[str, Any]:
+                            *, snapshot_db_path: str | Path | None = None,
+                            snapshots_dir: str | Path | None = None) -> dict[str, Any]:
     """Import an offline scene into object.db for testing and planning."""
     raw = json.loads(Path(scene_json_path).read_text(encoding="utf-8"))
     grid_raw = raw["grid"]
@@ -188,7 +190,7 @@ def import_scene_json_to_db(db_path: str | Path, scene_json_path: str | Path,
         globals_list.append({"id": gid, "state": "present", "corners": corners, "geometry_version": 1})
 
     objects = ObjectMapStore(db_path)
-    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db")
+    snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
     objects.start_fast_session(map_id=map_id, reset_instances=True)
     snapshots.mark_all_stale("object_map_reset")
     grid_rev = objects.upsert_grid(grid)

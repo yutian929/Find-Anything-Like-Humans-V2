@@ -13,17 +13,13 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
-import yaml
-
+from falhv2.config import default_config_path, load_config
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.robot_adapter.client import RobotAdapterClient
 from falhv2.robot_adapter.base import DEFAULT_RPC_ENDPOINT, PROTOCOL_VERSION
 from falhv2.capabilities.visual_search import HttpValenClient, build_valen_client, search_snapshots_in_db
-from falhv2.paths import config_path, resolve_path
-
-
-DEFAULT_SLOW_CONFIG = config_path("falhv2.yaml")
+from falhv2.paths import resolve_path
 
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -145,16 +141,21 @@ def _resolve_repo_path(raw: str | Path) -> Path:
 class CapabilityRegistry:
     """Unified tool implementation usable from Python, CLI, or an LLM Function-Calling loop."""
 
-    def __init__(self, config_path: str | Path = DEFAULT_SLOW_CONFIG, *, world_db_override: str | Path | None = None):
-        self.config_path = Path(config_path).expanduser().resolve()
-        self.cfg = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+    def __init__(self, config_path: str | Path | None = None, *, world_db_override: str | Path | None = None):
+        self.config_path = Path(config_path or default_config_path()).expanduser().resolve()
+        self.system_config = load_config(self.config_path)
+        self.cfg = self.system_config.capability_config()
         maps = self.cfg.get("maps") or {}
         db_raw = world_db_override if world_db_override is not None else (
             maps["object_db"] if maps.get("object_db") else self.cfg["world_db"]["path"])
         self.db_path = _resolve_repo_path(db_raw)
         self.snapshot_db_path = _resolve_repo_path(maps["snapshot_db"]) if maps.get("snapshot_db") else None
+        self.snapshots_dir = _resolve_repo_path(maps["snapshots_dir"]) if maps.get("snapshots_dir") else None
         self.objects = ObjectMapStore(self.db_path)
-        self.snapshots = SnapshotMapStore(self.objects, self.snapshot_db_path or self.db_path.parent / "snapshot.db")
+        self.snapshots = SnapshotMapStore(
+            self.objects, self.snapshot_db_path or self.db_path.parent / "snapshot.db",
+            self.snapshots_dir,
+        )
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
         self.robot_profile_path = _resolve_repo_path(self.cfg["profiles"]["robot"]) if self.cfg.get("profiles") else None
         self.camera_profile_path = _resolve_repo_path(self.cfg["profiles"]["camera"]) if self.cfg.get("profiles") else None
@@ -214,7 +215,8 @@ class CapabilityRegistry:
     def import_scene(self, scene_json_path: str | Path) -> dict[str, Any]:
         from falhv2.capabilities.anchor_planning import import_scene_json_to_db
 
-        return import_scene_json_to_db(self.db_path, scene_json_path, snapshot_db_path=self.snapshot_db_path)
+        return import_scene_json_to_db(self.db_path, scene_json_path,
+                                       snapshot_db_path=self.snapshot_db_path, snapshots_dir=self.snapshots_dir)
 
     def plan_anchors(
         self,
@@ -230,6 +232,7 @@ class CapabilityRegistry:
         return plan_anchors_from_db(
             self.db_path,
             snapshot_db_path=self.snapshot_db_path,
+            snapshots_dir=self.snapshots_dir,
             robot_config=robot_cfg,
             camera_config=camera_cfg,
             planner_cfg=self.cfg.get("planner", {}),
@@ -263,7 +266,7 @@ class CapabilityRegistry:
         client = valen_client_override
         if client is None:
             if self._valen_client is None or isinstance(self._valen_client, HttpValenClient):
-                self._valen_client = build_valen_client(v_cfg)
+                self._valen_client = build_valen_client(v_cfg, models_dir=self.cfg.get("models_dir"))
             client = self._valen_client
         view_tuples = [(int(pair[0]), int(pair[1])) for pair in only_views] if only_views is not None else None
         return search_snapshots_in_db(
@@ -271,6 +274,7 @@ class CapabilityRegistry:
             query,
             client,
             snapshot_db_path=self.snapshot_db_path,
+            snapshots_dir=self.snapshots_dir,
             predicate_min=p_min,
             bbox_min=b_min,
             only_views=view_tuples,

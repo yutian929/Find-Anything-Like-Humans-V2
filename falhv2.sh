@@ -18,19 +18,21 @@ find_falhv2() {
 
 FALHV2_CMD=$(find_falhv2)
 PYTHON_BIN="$(dirname "$FALHV2_CMD")/python"
+CONFIG_PATH=${FALHV2_CONFIG:-configs/falhv2.yaml}
 
 read_ports() {
   "$PYTHON_BIN" -c '
-import yaml
+import sys
 from urllib.parse import urlparse
-cfg = yaml.safe_load(open("configs/falhv2.yaml", encoding="utf-8")) or {}
-vp = urlparse(cfg.get("vector_query", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query")).port or 18761
-lp = urlparse(cfg.get("valen", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions")).port or 18765
+from falhv2.config import load_config
+cfg = load_config(sys.argv[1]).l4
+vp = urlparse(cfg["vector_query"]["endpoint"]).port
+lp = urlparse(cfg["valen"]["endpoint"]).port
+if vp is None or lp is None:
+    raise ValueError("L4 service endpoints must include ports")
 print(vp, lp)
-' 2>/dev/null || echo "18761 18765"
+' "$CONFIG_PATH"
 }
-
-read -r VEC_PORT VALEN_PORT < <(read_ports)
 
 active() {
   local service=$1 pidfile=".run/$1.pid" pid
@@ -65,8 +67,10 @@ stop() {
 
 case "$action" in
   up)
-    start map-daemon "$FALHV2_CMD" map-daemon "$@"
-    if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" valen-serve; fi
+    PORTS=$(read_ports)
+    read -r VEC_PORT VALEN_PORT <<< "$PORTS"
+    start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "$@"
+    if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" --config "$CONFIG_PATH" valen-serve; fi
     ready=0
     for _ in $(seq 1 120); do
       if ! active map-daemon || { [[ ${FALHV2_START_VALEN:-1} == 1 ]] && ! active valen-serve; }; then
@@ -91,7 +95,7 @@ case "$action" in
     for service in map-daemon valen-serve; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
     done
-    "$FALHV2_CMD" status
+    "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
   logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log ;;
   *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-objects|--keep-objects]' >&2; exit 2 ;;

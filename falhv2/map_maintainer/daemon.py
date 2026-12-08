@@ -4,9 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import yaml
-
-from falhv2.paths import config_path
+from falhv2.config import default_config_path, load_config
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -14,7 +12,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="falhv2 map-daemon",
         description="Run the L3 object-map maintainer when an algorithm is installed.",
     )
-    parser.add_argument("--config", type=Path, default=config_path("falhv2.yaml"))
+    parser.add_argument("--config", type=Path, default=default_config_path())
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--reset-objects", dest="reset_objects", action="store_true", default=None,
                        help="Request a fresh object map at startup")
@@ -22,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="Request comparison against the saved object map")
     parser.add_argument("--max-frames", type=int)
     args = parser.parse_args(argv)
-    app = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
+    app = load_config(args.config).capability_config()
     if args.reset_objects is not None:
         app.setdefault("map_maintainer", {})["reset_objects_on_start"] = args.reset_objects
     if args.max_frames is not None:
