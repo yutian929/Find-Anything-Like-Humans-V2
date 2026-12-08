@@ -44,9 +44,30 @@ class SnapshotMapStore:
                  snapshots_dir: str | Path | None = None):
         self.objects = objects
         self.snapshot_path = Path(snapshot_db_path).expanduser().resolve()
+        self.plan_change_path = self.snapshot_path.with_name(self.snapshot_path.name + ".plan-changed")
         self.snapshots_dir = (Path(snapshots_dir).expanduser().resolve()
                               if snapshots_dir is not None else self.snapshot_path.parent / "snapshots")
         self.split = True
+
+    def anchor_plan_change_token(self) -> tuple[int, int, int] | None:
+        """Check the plan marker without opening snapshot.db."""
+        try:
+            stat = self.plan_change_path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def _signal_anchor_plan_change(self) -> None:
+        """Atomically notify other processes after an anchor-plan transaction commits."""
+        self.plan_change_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.plan_change_path.with_name(
+            self.plan_change_path.name + "." + uuid.uuid4().hex + ".tmp"
+        )
+        try:
+            temporary.write_text(uuid.uuid4().hex, encoding="ascii")
+            os.replace(temporary, self.plan_change_path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
     def _connect_rw(self, timeout: float = 10.0, *, snapshot: bool = True) -> sqlite3.Connection:
@@ -120,6 +141,7 @@ class SnapshotMapStore:
             except Exception:
                 conn.rollback()
                 raise
+        self._signal_anchor_plan_change()
         return {
             "cleared_anchor_views": int(views or 0),
             "cleared_snapshots": int(snaps or 0),
@@ -312,6 +334,7 @@ class SnapshotMapStore:
                 conn.execute("ROLLBACK")
                 raise
 
+        self._signal_anchor_plan_change()
         # Best-effort cleanup of old plan_r* directories outside DB transaction
         for child in self.snapshots_dir.glob("plan_r*"):
             if child.name != f"plan_r{new_rev:04d}":

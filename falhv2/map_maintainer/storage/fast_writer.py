@@ -25,6 +25,7 @@ def reset_dual_map_storage(objects: ObjectMapStore, snapshots: SnapshotMapStore)
     for db_path in (object_path, snapshot_path):
         for suffix in ("", "-wal", "-shm", "-journal"):
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+    snapshots.plan_change_path.unlink(missing_ok=True)
     if snapshots_dir.exists():
         shutil.rmtree(snapshots_dir)
 

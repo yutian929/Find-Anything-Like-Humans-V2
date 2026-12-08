@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import time
 from typing import Any
 import uuid
 
@@ -15,16 +14,17 @@ class SnapshotMaintainer:
         self.db = db
         self.xy_tol_m = float(cfg.get("xy_tol_m", 0.10))
         self.yaw_tol_deg = float(cfg.get("yaw_tol_deg", 10.0))
-        self.reload_interval_s = float(cfg.get("reload_interval_s", 1.0))
-        self._last_reload_mono = -1e9
         self._views: list[dict[str, Any]] = []
+        self._plan_token: tuple[int, int, int] | None = None
+        self._plan_loaded = False
 
     def _maybe_reload_views(self) -> None:
-        now = time.monotonic()
-        if now - self._last_reload_mono < self.reload_interval_s:
+        token = self.db.anchor_plan_change_token()
+        if self._plan_loaded and token == self._plan_token:
             return
-        self._last_reload_mono = now
         self._views = self.db.list_anchor_views()
+        self._plan_token = token
+        self._plan_loaded = True
 
     def on_frame(self, frame: RGBDFrame) -> None:
         """Capture a planned view whenever the measured base pose matches."""

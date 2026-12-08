@@ -45,7 +45,7 @@ class ParallelL3Tests(unittest.TestCase):
             "robot_adapter": {"stream_endpoint": self.endpoint, "rpc_endpoint": "ipc:///tmp/not-used.ipc"},
             "map_maintainer": {"reset_dual_map_on_start": False,
                                "object_algorithm_factory": None, "max_frames": 3},
-            "snapshot_maintainer": {"reload_interval_s": 0.0},
+            "snapshot_maintainer": {},
         }
 
     def test_missing_algorithm_fails_before_destructive_reset(self):
@@ -109,7 +109,8 @@ class ParallelL3Tests(unittest.TestCase):
                                            "object_ids": ids}]}]}
         snapshots.publish_anchor_plan(plan([]), grid_revision_used=0,
                                       instance_revision_used=0, map_id="mock")
-        maintainer = SnapshotMaintainer({"reload_interval_s": 0}, snapshots)
+        snapshots.plan_change_path.unlink()  # Existing databases may predate the marker.
+        maintainer = SnapshotMaintainer({}, snapshots)
         def frame(i, x=0.0):
             pose = pose_2d_to_matrix(x, 0, 0)
             return RGBDFrame(i, i * 1_000_000_000,
@@ -118,7 +119,9 @@ class ParallelL3Tests(unittest.TestCase):
                 linear_speed_mps=0.30, angular_speed_rps=0.20)
         maintainer.on_frame(frame(1, x=0.20))
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "unvisited")
-        maintainer.on_frame(frame(2))
+        with patch.object(snapshots, "list_anchor_views", wraps=snapshots.list_anchor_views) as read_views:
+            maintainer.on_frame(frame(2))
+            self.assertEqual(read_views.call_count, 0)
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
         objects.publish_instances({"frame_id": 3, "timestamp_ns": 3_000_000_000,
             "globals": ExampleAlgorithm().process_frame(frame(3), None, [])["globals"]}, map_id="mock")
@@ -131,14 +134,20 @@ class ParallelL3Tests(unittest.TestCase):
         snapshots.publish_anchor_plan(plan(["global-1"]), grid_revision_used=0,
                                       instance_revision_used=1, map_id="mock")
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "stale")
-        maintainer.on_frame(frame(4))
-        self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
-        maintainer.on_frame(frame(5))
+        with patch.object(snapshots, "list_anchor_views", wraps=snapshots.list_anchor_views) as read_views:
+            maintainer.on_frame(frame(4))
+            maintainer.on_frame(frame(5))
+            self.assertEqual(read_views.call_count, 1)
         self.assertEqual(snapshots.list_anchor_views()[0]["status"], "fresh")
         with sqlite3.connect(self.snapshot_path) as conn:
             self.assertEqual(conn.execute(
                 "SELECT timestamp_ns FROM snapshots WHERE slot='last'"
             ).fetchone()[0], 5_000_000_000)
+        snapshots.reset_snapshots()
+        with patch.object(snapshots, "list_anchor_views", wraps=snapshots.list_anchor_views) as read_views:
+            maintainer.on_frame(frame(6))
+            self.assertEqual(read_views.call_count, 1)
+        self.assertEqual(snapshots.list_anchor_views(), [])
 
     def test_l4_replan_fetches_current_grid_even_when_cached_grid_exists(self):
         objects = ObjectMapStore(self.object_path)

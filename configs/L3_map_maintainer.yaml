@@ -8,4 +8,3 @@ map_maintainer:
 snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0
-  reload_interval_s: 1.0

@@ -168,7 +168,7 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             self.snapshots.publish_anchor_plan(plan_payload, grid_revision_used=0, instance_revision_used=0, map_id="lab")
 
             maintainer = SnapshotMaintainer(
-                {"reload_interval_s": 0.0},
+                {},
                 self.snapshots,
                 writer,
             )
@@ -202,7 +202,6 @@ class TestUnifiedWorldAndAgent(unittest.TestCase):
             writer2 = MapWriter(self.db, self.snapshots, states=("present",), map_id="lab", reset_dual_map_on_start=False)
             maintainer.writer = writer2
             maintainer._known_present = {1: np.array([2.35, 2.0, 0.25])}
-            maintainer._last_reload_mono = -1e9
             track_absent = {
                 "frame_id": 4,
                 "timestamp_ns": 40_000,
