@@ -38,7 +38,7 @@ class AcceptanceFixTests(unittest.TestCase):
         adapter = RealManAdapter({"ros2": {}})
         t_mat = pose_2d_to_matrix(1.5, -2.25, 0.5)
         adapter._receiver = SimpleNamespace(
-            latest_frame_meta={"T_map_base": t_mat.tolist(), "timestamp_ns": 999},
+            latest_frame_meta={"T_map_base": t_mat.tolist(), "timestamp_ns": time.time_ns()},
             latest_frame_mono=time.monotonic(),
         )
         pose = adapter.get_pose()
@@ -52,6 +52,7 @@ class AcceptanceFixTests(unittest.TestCase):
         transform = np.eye(4, dtype=np.float64)
         transform[2, 3] = 1.39
         meta = {
+            "timestamp_ns": time.time_ns(),
             "color_intr": {"width": 640, "height": 480, "fx": 368.4, "fy": 368.3,
                            "ppx": 318.3, "ppy": 244.4},
             "T_base_camera": transform.tolist(),

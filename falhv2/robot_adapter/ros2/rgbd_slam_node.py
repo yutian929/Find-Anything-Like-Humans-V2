@@ -39,6 +39,7 @@ from falhv2.robot_adapter.models import (
     GridData,
     build_planner_camera_config,
 )
+from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 
 
@@ -112,8 +113,7 @@ class L2RgbdSlamBridge(Node):
         self.latest_grid_payload: bytes | None = None
         self.latest_grid_data: GridData | None = None
         self.grid_revision = 0
-        self.linear_speed_mps = 0.0
-        self.angular_speed_rps = 0.0
+        self.odom_samples: deque[tuple[int, float, float]] = deque(maxlen=50)
 
         namespace = options.camera_namespace.rstrip("/")
         self.create_subscription(
@@ -159,9 +159,9 @@ class L2RgbdSlamBridge(Node):
         vx = float(msg.twist.twist.linear.x)
         vy = float(msg.twist.twist.linear.y)
         wz = float(msg.twist.twist.angular.z)
-        if all(math.isfinite(v) for v in (vx, vy, wz)):
-            self.linear_speed_mps = math.hypot(vx, vy)
-            self.angular_speed_rps = abs(wz)
+        stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds
+        if stamp_ns > 0 and all(math.isfinite(v) for v in (vx, vy, wz)):
+            self.odom_samples.append((stamp_ns, math.hypot(vx, vy), abs(wz)))
 
     def on_map(self, msg: OccupancyGrid) -> None:
         try:
@@ -192,6 +192,7 @@ class L2RgbdSlamBridge(Node):
                 "rows": list(grid.rows),
                 "content_sha256": grid.content_sha256,
                 "timestamp_ns": grid.timestamp_ns,
+                "source_received_at_ns": time.time_ns(),
             }
             self.latest_grid_payload = msgpack.packb(payload_dict, use_bin_type=True)
             if self.publisher is not None:
@@ -207,7 +208,14 @@ class L2RgbdSlamBridge(Node):
         self.stats["paired"] += 1
         color_stamp = Time.from_msg(color.header.stamp)
         depth_stamp_ns = Time.from_msg(depth.header.stamp).nanoseconds
-        if color_stamp.nanoseconds <= 0 or depth_stamp_ns <= 0:
+        try:
+            validate_rgbd_timing(
+                color_stamp.nanoseconds, depth_stamp_ns, time.time_ns(),
+                max_pair_skew_ns=int(self.options.sync_slop_ms * 1e6),
+                max_age_ns=int(self.options.max_frame_age_ms * 1e6),
+                max_future_ns=int(self.options.max_future_ms * 1e6),
+            )
+        except ValueError:
             self.stats["invalid"] += 1
             return
         if color_stamp.nanoseconds <= self.last_stamp_ns:
@@ -225,6 +233,16 @@ class L2RgbdSlamBridge(Node):
             self.stats["expired"] += 1
 
         for pair in reversed(self.pending):
+            if time.time_ns() - pair.stamp.nanoseconds > int(self.options.max_frame_age_ms * 1e6):
+                self.stats["expired"] += 1
+                self.pending.remove(pair)
+                continue
+            odom = closest_odom(
+                self.odom_samples, pair.stamp.nanoseconds,
+                max_skew_ns=int(self.options.odom_slop_ms * 1e6),
+            )
+            if odom is None:
+                continue
             camera_frame = pair.color.header.frame_id
             if not camera_frame or pair.depth.header.frame_id != camera_frame:
                 self.stats["invalid"] += 1
@@ -244,7 +262,7 @@ class L2RgbdSlamBridge(Node):
             except TransformException:
                 continue
             try:
-                self.publish_rgbd(pair, tf_cam, tf_base)
+                self.publish_rgbd(pair, tf_cam, tf_base, odom)
             except ValueError as exc:
                 self.stats["invalid"] += 1
                 self.get_logger().warning(f"Discarded RGB-D pair: {exc}", throttle_duration_sec=5.0)
@@ -260,7 +278,8 @@ class L2RgbdSlamBridge(Node):
             self.stats["published"] += 1
             return
 
-    def publish_rgbd(self, pair: PendingFrame, tf_cam, tf_base) -> None:
+    def publish_rgbd(self, pair: PendingFrame, tf_cam, tf_base,
+                     odom: tuple[int, float, float]) -> None:
         intr = aligned_intrinsics(self.color_info, self.depth_info, pair.depth, pair.color.header.frame_id)
         depth = packed_depth(pair.depth)
         compressed = np.frombuffer(pair.color.data, dtype=np.uint8)
@@ -294,13 +313,15 @@ class L2RgbdSlamBridge(Node):
             "T_map_camera": T_map_cam.tolist(),
             "T_map_base": T_map_base.tolist(),
             "T_base_camera": T_base_cam.tolist(),
-            "linear_speed_mps": float(self.linear_speed_mps),
-            "angular_speed_rps": float(self.angular_speed_rps),
+            "linear_speed_mps": float(odom[1]),
+            "angular_speed_rps": float(odom[2]),
             "camera_frame": pair.color.header.frame_id,
             "base_frame": self.options.base_frame,
             "map_frame": self.options.target_frame,
-            "map_id": self.options.map_id,
-            "sync": {"valid": True, "depth_timestamp_ns": pair.depth_stamp_ns},
+            "map_id": self.latest_grid_data.map_id if self.latest_grid_data is not None else (self.options.map_id or self.options.target_frame),
+            "sync": {"valid": True, "depth_timestamp_ns": pair.depth_stamp_ns,
+                     "color_depth_skew_ns": abs(stamp_ns - pair.depth_stamp_ns),
+                     "odom_timestamp_ns": odom[0], "odom_skew_ns": abs(stamp_ns - odom[0])},
             "camera_debug": {"publish_time_unix_ns": time.time_ns()},
         }
         assert self.publisher is not None
@@ -380,6 +401,9 @@ def parse_args():
     parser.add_argument("--base-frame", default="base_footprint")
     parser.add_argument("--map-id", default=None)
     parser.add_argument("--sync-slop-ms", type=float, default=15.0)
+    parser.add_argument("--odom-slop-ms", type=float, default=100.0)
+    parser.add_argument("--max-frame-age-ms", type=float, default=500.0)
+    parser.add_argument("--max-future-ms", type=float, default=100.0)
     parser.add_argument("--tf-timeout-ms", type=float, default=150.0)
     parser.add_argument("--depth-scale-m", type=float, default=0.001)
     parser.add_argument("--sync-world-db-once", type=Path, default=None)
