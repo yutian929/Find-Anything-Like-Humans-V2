@@ -240,6 +240,44 @@ def _fit_visible_box(cloud, group, xyz, depth, row_image, ids, camera, truncated
     return box if long >= 2.7 * short else None
 
 
+def _fit_measured_partial_box(xyz, depth, sensor):
+    """Fit the visible footprint of a clipped object from a connected measured surface."""
+    agrees = np.isfinite(sensor) & (sensor > 0.10) & (np.abs(depth - sensor) <= 0.05 + 0.018 * depth)
+    count = np.count_nonzero(agrees)
+    if count < max(64, 0.68 * len(xyz)):
+        return None
+
+    measured = xyz[agrees]
+    stride = max(1, (len(measured) + 2047) // 2048)
+    yaw = long_axis_yaw(measured[::stride, :2])
+    xy = _box_coordinates(measured, yaw)[:2].T
+    lower, upper = np.quantile(xy, (0.01, 0.99), axis=0)
+    inside = ((xy >= lower) & (xy <= upper)).all(axis=1)
+    points = measured[inside]
+    # Limit the grid size at room scale. Repeated local samples, rather
+    # than isolated points or diagonal bridges, support a footprint cell.
+    voxel = max(0.045, float((upper - lower).max()) / 32)
+    grid = np.floor((xy[inside] - lower) / voxel).astype(np.int32)
+    cols, rows = grid.T
+    width, height = grid.max(axis=0) + 1
+    if min(width, height) < 4:
+        return None
+    hits = np.bincount(rows * width + cols, minlength=height * width).reshape(height, width)
+    occupied = hits >= 3
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(occupied.astype(np.uint8), connectivity=4)
+    if len(stats) < 2:
+        return None
+    main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    component = labels == main
+    area = int(stats[main, cv2.CC_STAT_AREA])
+    if area < max(12, 0.72 * np.count_nonzero(occupied), 0.48 * width * height):
+        return None
+    supported = points[component[rows, cols]]
+    if len(supported) < 0.65 * count:
+        return None
+    return _fit_box(supported, yaw, "measured_partial_footprint", area / (width * height)), supported
+
+
 def _depth_support_conflict(depth, raw, pixels, width, camera, limits):
     """Check whether a broad instance has surface support in both depth images."""
     if len(depth) < 1200 or np.ptp(depth) < 0.55:
@@ -346,5 +384,9 @@ def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettin
         if suppression is None:
             box = _fit_visible_box(cloud, group, xyz, group_depth, row_image, ids, camera, truncated,
                                    supported_count, settings)
+            if box is None and truncated and raw_depth_m is not None:
+                measured_fit = _fit_measured_partial_box(xyz, group_depth, raw[cloud.pixel_indices[group]])
+                if measured_fit is not None:
+                    box, xyz = measured_fit
         instances.append(CleanInstance(instance_id, xyz, box, truncated, suppression))
     return instances

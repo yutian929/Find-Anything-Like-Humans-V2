@@ -12,6 +12,7 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.instance_mapping.algorithm import InstanceMapAlgorithm
 from falhv2.map_maintainer.object_map.instance_mapping.config import load_config
+from falhv2.map_maintainer.object_map.instance_mapping.frontend.instance_geometry import _fit_measured_partial_box
 from falhv2.config import load_config as load_system_config
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.online import run_parallel_map_daemon
@@ -39,6 +40,25 @@ def synthetic_detection(capture, source):
 
 
 class InstanceL3Tests(unittest.TestCase):
+    def test_partial_footprint_requires_connected_measured_area(self):
+        x, y = np.meshgrid(np.linspace(0.0, 1.1, 140), np.linspace(0.0, 0.75, 100))
+        xyz = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, 0.48))).astype(np.float32)
+        depth = 1.25 + 1.15 * xyz[:, 0]
+        fit, retained = _fit_measured_partial_box(xyz, depth, depth)
+        self.assertEqual(fit.orientation_source, "measured_partial_footprint")
+        self.assertGreater(np.ptp(depth), 0.60)
+        self.assertGreater(len(retained), 0.8 * len(xyz))
+        self.assertTrue(np.allclose(fit.size_xyz_m[:2], (1.1, 0.75), atol=0.04))
+        self.assertIsNone(_fit_measured_partial_box(xyz, depth, depth + 0.20))
+
+        corners_and_bridge = (((x.ravel() < 0.10) | (x.ravel() > 1.0))
+                              & ((y.ravel() < 0.10) | (y.ravel() > 0.65)))
+        corners_and_bridge |= np.abs(y.ravel() - 0.68 * x.ravel()) < 0.015
+        walls = (x.ravel() < 0.06) | (y.ravel() < 0.06)
+        disconnected = (x.ravel() < 0.32) | (x.ravel() > 0.78)
+        for mask in (corners_and_bridge, walls, disconnected):
+            self.assertIsNone(_fit_measured_partial_box(xyz[mask], depth[mask], depth[mask]))
+
     def test_stream_publishes_boxes_and_resume_keeps_instance_id(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

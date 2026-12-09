@@ -30,7 +30,7 @@ object_map:
       max_det: 48
       indoor: true
       scene_filter: true
-      exclude: ["youth hostel"]
+      exclude: ["youth hostel", "wall", "floor", "flooring"]
     sam2:
       mask_threshold: 0.05
     person:
