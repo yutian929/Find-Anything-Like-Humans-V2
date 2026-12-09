@@ -674,7 +674,7 @@ python -B falhv2/anchor_selector.py \
 | 怎样计算 AABB 入镜和遮挡 | [observation_model.py](../../falhv2/observation_model.py)：`BoxObserver`、`ray_box_entry()` |
 | 怎样投票 删站和挑照片 | [anchor_selector.py](../../falhv2/anchor_selector.py)：`select_anchors()` |
 | 怎样复核与输出 | 同文件：`plan()`、`main()` |
-| 如何交互显示结果 | [anchor_selector.html](../../falhv2/anchor_selector.html) |
+| 如何交互显示结果 | [anchor_selector.html](../../falhv2/capabilities/anchor_planning/anchor_selector.html) |
 
 配套资料：
 

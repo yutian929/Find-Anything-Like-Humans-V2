@@ -25,23 +25,24 @@ read_ports() {
 import sys
 from urllib.parse import urlparse
 from falhv2.config import load_config
-cfg = load_config(sys.argv[1]).l4
-vp = urlparse(cfg["vector-search"]["endpoint"]).port
-lp = urlparse(cfg["visual-search"]["endpoint"]).port
+cfg = load_config(sys.argv[1])
+vp = urlparse(cfg.l4["vector-search"]["endpoint"]).port
+lp = urlparse(cfg.l4["visual-search"]["endpoint"]).port
 if vp is None or lp is None:
     raise ValueError("L4 service endpoints must include ports")
-print(vp, lp)
+print(vp, lp, int(cfg.dashboard["enabled"]))
 ' "$CONFIG_PATH"
 }
 
 active() {
-  local service=$1 pidfile=".run/$1.pid" pid
+  local service=$1 pidfile=".run/$1.pid" pid command_name=$1
+  if [[ $service == dashboard ]]; then command_name=dashboard-serve; fi
   [[ -f "$pidfile" ]] || return 1
   pid=$(cat "$pidfile")
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   [[ -r "/proc/$pid/cmdline" ]] || return 1
-  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "falhv2.*$service"
+  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "falhv2.*$command_name"
 }
 
 start() {
@@ -55,6 +56,7 @@ start() {
 }
 
 healthy() { curl -fsS "http://127.0.0.1:$1/health" > /dev/null 2>&1; }
+dashboard_healthy() { curl -fsS "http://127.0.0.1:18766/api/health" > /dev/null 2>&1; }
 
 stop() {
   local service=$1 attempts=15
@@ -72,9 +74,20 @@ stop() {
 
 case "$action" in
   up)
+    dashboard_override=
+    map_args=()
+    for arg in "$@"; do
+      case "$arg" in
+        --dashboard|--dashboard=true) dashboard_override=1 ;;
+        --no-dashboard|--dashboard=false) dashboard_override=0 ;;
+        --dashboard=*) echo "invalid dashboard switch: $arg (use true or false)" >&2; exit 2 ;;
+        *) map_args+=("$arg") ;;
+      esac
+    done
     PORTS=$(read_ports)
-    read -r VEC_PORT VALEN_PORT <<< "$PORTS"
-    start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "$@"
+    read -r VEC_PORT VALEN_PORT START_DASHBOARD <<< "$PORTS"
+    if [[ -n $dashboard_override ]]; then START_DASHBOARD=$dashboard_override; fi
+    start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "${map_args[@]}"
     if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" --config "$CONFIG_PATH" valen-serve; fi
     ready=0
     for _ in $(seq 1 120); do
@@ -94,15 +107,26 @@ case "$action" in
       stop valen-serve; stop map-daemon
       exit 1
     fi
+    if [[ $START_DASHBOARD == 1 ]]; then
+      start dashboard "$FALHV2_CMD" --config "$CONFIG_PATH" dashboard-serve
+      if ! dashboard_healthy; then
+        echo 'FALHv2 dashboard did not become ready' >&2
+        stop dashboard
+        exit 1
+      fi
+    else
+      stop dashboard
+      echo 'dashboard disabled'
+    fi
     echo "FALHv2 L3 workers ready (vector-search:$VEC_PORT optional, visual-search:$VALEN_PORT)"
     ;;
-  down) stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
+  down) stop dashboard; stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
   status)
-    for service in map-daemon valen-serve; do
+    for service in map-daemon valen-serve dashboard; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
     done
     "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
-  logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log ;;
-  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
+  logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log .run/dashboard.log ;;
+  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--dashboard[=true|false]|--no-dashboard] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
 esac

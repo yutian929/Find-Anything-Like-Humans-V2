@@ -8,3 +8,9 @@ layers:
 runtime:
   models_dir: /home/realman/ssd/models_weights
   outputs_dir: ./outputs
+
+dashboard:
+  enabled: true
+  map_refresh_s: 10
+  cloud_refresh_s: 30
+  pose_refresh_s: 2

@@ -44,6 +44,7 @@ Find-Anything-Like-Humans-V2/
 │   │
 │   ├── capabilities/                # [L4] 业务能力层
 │   │   ├── registry.py              # CapabilityRegistry & OpenAI Tool Schemas
+│   │   ├── world_view.py            # 双地图只读界面数据投影
 │   │   ├── anchor_planning/         # 2D 安全区 + 3D 物体覆盖的字典序 MILP 锚点规划
 │   │   ├── visual_search/           # Valen VLM 二阶段视觉后检索 & 本地 CUDA 推理服务
 │   │   ├── vector_search/           # SigLIP2 向量检索客户端（对接 :18761）
@@ -60,20 +61,21 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── snapshot_map/            # 地图 2：锚点视觉快照图
 │   │   │   ├── maintainer.py        # 仅读取 L2 RGB-D/pose 与锚点计划，到点稳定后抓拍
 │   │   │   └── store.py             # SnapshotMapStore 门面
-│   │   ├── storage/               # SQLite 公共字段与双地图异步写入器
-│   │   └── visualization/         # 相机参数工具与锚点计划页面
+│   │   └── storage/                 # SQLite 公共字段与双地图异步写入器
 │   │
-│   └── robot_adapter/               # [L2] 机器人适配层
-│       ├── base.py                  # RobotAdapterBase 抽象基类
-│       ├── service.py               # 适配器启动入口（唯一感知机器人型号的模块）
-│       ├── ipc_server.py            # ZMQ IPC 控制请求服务端
-│       ├── client.py                # 机器人无关的 L2 ZMQ 请求客户端
-│       ├── telemetry.py             # ZMQ 轻量元数据订阅（实时位姿/栅格缓存）
-│       ├── models.py                # 统一数据结构（GridData / RGBDFrame / CameraIntrinsics）
-│       ├── adapters/                # 具体机器人实现
-│       │   ├── realman.py           # RealMan 适配器（毫秒级遥测位姿 + ROS2 桥接/导航）
-│       │   └── mock.py              # 无硬件 Mock 适配器（用于离线开发与单测）
-│       └── ros2/                    # RealMan 专属 ROS2 桥接与 Nav2 封装（L3/L4 不直接导入）
+│   ├── robot_adapter/               # [L2] 机器人适配层
+│   │   ├── base.py                  # RobotAdapterBase 抽象基类
+│   │   ├── service.py               # 适配器启动入口（唯一感知机器人型号的模块）
+│   │   ├── ipc_server.py            # ZMQ IPC 控制请求服务端
+│   │   ├── client.py                # 机器人无关的 L2 ZMQ 请求客户端
+│   │   ├── telemetry.py             # ZMQ 轻量元数据订阅（实时位姿/栅格缓存）
+│   │   ├── models.py                # 统一数据结构（GridData / RGBDFrame / CameraIntrinsics）
+│   │   ├── camera_parameters.py     # 独立 RealSense 标定参数导出工具
+│   │   ├── adapters/                # 具体机器人实现
+│   │   │   ├── realman.py           # RealMan 适配器（毫秒级遥测位姿 + ROS2 桥接/导航）
+│   │   │   └── mock.py              # 无硬件 Mock 适配器（用于离线开发与单测）
+│   │   └── ros2/                    # RealMan 专属 ROS2 桥接与 Nav2 封装（L3/L4 不直接导入）
+│   └── interfaces/web/              # 独立只读双地图 Web 界面（不属于 L3）
 │
 ├── data/maps/                       # 运行时持久化目录（git 忽略）
 │   ├── object.db                    # 当前无类别 3D 物体包围盒
@@ -140,15 +142,17 @@ export FALHV2_MODELS_DIR=/your/path/to/models_weights
 bash robot.sh realman
 # bash robot.sh mock
 
-# Step 2: 启动双地图维护服务及 Valen
+# Step 2: 启动双地图维护服务、Valen 与地图界面
 bash falhv2.sh up
 ```
 
 > 实例建图配置位于 `configs/instance_mapping.yaml`。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
 >
 > **常用启动选项**：
-> - `FALHV2_START_VALEN=0 bash falhv2.sh up`：仅启动双地图维护，不启动 Valen 服务（节省显存）。
+> - `FALHV2_START_VALEN=0 bash falhv2.sh up`：不启动 Valen 服务（节省显存）；地图界面仍按 `dashboard.enabled` 启动。
+> - `bash falhv2.sh up --no-dashboard`：此次不启动地图界面；`--dashboard=true` 可覆盖配置并强制启动。默认由 `configs/falhv2.yaml` 的 `dashboard.enabled: true` 控制。
 > - `bash falhv2.sh up --reset-dual-map=true`：启动时删除并重建两个地图数据库和快照文件（默认保留）；`--reset-dual-map=false` 或 `--keep-dual-map` 可覆盖配置中的重置开关。
+> - `bash falhv2.sh status`：查看地图界面及其他服务是否运行；`bash falhv2.sh down` 会一并停止地图界面。
 > - `bash falhv2.sh logs` / `bash robot.sh logs`：实时查看服务日志。
 
 ### 4. 常用命令
@@ -156,6 +160,9 @@ bash falhv2.sh up
 ```bash
 # 查看双地图统计与各服务健康状态
 falhv2 status
+
+# 单独启动只读双地图界面（未通过 falhv2.sh up 启动时）
+falhv2 dashboard-serve
 
 # 基于当前 2D 栅格与 3D 物体规划观察锚点
 falhv2 plan-anchors
@@ -183,6 +190,10 @@ falhv2 map-reset
 falhv2 cmd "帮我找蓝色马克杯"
 ```
 
+界面默认随 `bash falhv2.sh up` 启动，开关为 `configs/falhv2.yaml` 的 `dashboard.enabled`；`up --dashboard=true|false`（或 `--no-dashboard`）可覆盖此次启动。刷新间隔由同一段的 `map_refresh_s`（栅格、物体框与锚点）、`cloud_refresh_s`（物体点云）、`pose_refresh_s`（机器人位姿）控制，单位均为秒。修改配置后重启地图界面并刷新浏览器；页面不可见时会暂停请求。
+
+地图界面默认只监听机器人本机 `127.0.0.1:18766`，不发送导航或规划指令。从开发电脑访问时先运行 `ssh -L 18766:127.0.0.1:18766 realman`，再打开 `http://127.0.0.1:18766/`。页面仅保留“FALHv2 地图总览”标题和一张 3D 地图：L2 占据栅格作地面，叠加实例地图 `map.sqlite3` 的抽样点云、`object.db` 的 3D 框、`snapshot.db` 的锚点以及机器人实时位姿；两个数据库仍独立维护。页面没有点击选中或导航操作。
+
 ### 5. 停止服务
 
 ```bash
@@ -195,7 +206,7 @@ bash robot.sh down
 ## 四、配置与双地图持久化
 
 - **两个数据库文件**：L3 在线运行时分别写入 `object.db` 的物体和 `snapshot.db` 的抓拍；L4 重规划时从 `object.db` 读取当前 3D 包围盒，直接从 L2 获取当前栅格与相机参数，随后把锚点计划写入 `snapshot.db`。RGB/深度文件保存在 `snapshots/`。
-- **统一配置入口**：`configs/falhv2.yaml` 只选择机器人、L2～L5 文件与共享运行路径。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
+- **统一配置入口**：`configs/falhv2.yaml` 选择机器人、L2～L5 文件、共享运行路径及可视化刷新间隔。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
 - **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。实例建图参数在 `instance_mapping.yaml`。

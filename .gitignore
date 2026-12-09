@@ -19,5 +19,4 @@ __pycache__/
 *.writer.lock
 
 # Large precomputed embedding banks and local runtime preset vectors (kept on disk, not in git)
-/falhv2/map_maintainer/visualization/assets/semantic_search/*.npz
 /data/preset_vectors/

@@ -55,6 +55,22 @@ class LayerConfigTests(unittest.TestCase):
         self.root.write_text(yaml.safe_dump(data), encoding="utf-8")
         self.assertEqual(load_config(self.root).adapter_config()["ros2"]["sync_slop_ms"], 12.0)
 
+    def test_dashboard_refresh_intervals_are_configurable_and_positive(self):
+        data = yaml.safe_load(self.root.read_text(encoding="utf-8"))
+        self.assertIs(load_config(self.root).dashboard["enabled"], True)
+        data["dashboard"]["cloud_refresh_s"] = 45
+        self.root.write_text(yaml.safe_dump(data), encoding="utf-8")
+        self.assertEqual(load_config(self.root).dashboard["cloud_refresh_s"], 45)
+        data["dashboard"]["pose_refresh_s"] = 0
+        self.root.write_text(yaml.safe_dump(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "dashboard.pose_refresh_s"):
+            load_config(self.root)
+        data["dashboard"]["pose_refresh_s"] = 2
+        data["dashboard"]["enabled"] = "false"
+        self.root.write_text(yaml.safe_dump(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "dashboard.enabled"):
+            load_config(self.root)
+
     def test_robot_file_cannot_override_generic_timing(self):
         path = self.configs / "robots" / "realman.yaml"
         path.write_text(path.read_text(encoding="utf-8") + "\nsync_slop_ms: 1.0\n", encoding="utf-8")

@@ -16,6 +16,12 @@ from falhv2.paths import config_path
 
 
 LAYER_NAMES = ("L2", "L3", "L4", "L5")
+DASHBOARD_DEFAULTS = {
+    "enabled": True,
+    "map_refresh_s": 10.0,
+    "cloud_refresh_s": 30.0,
+    "pose_refresh_s": 2.0,
+}
 L2_KEYS = frozenset({
     "rpc_endpoint", "stream_endpoint", "sync_slop_ms", "odom_slop_ms",
     "max_frame_age_ms", "max_future_ms", "tf_timeout_ms",
@@ -120,6 +126,7 @@ class Falhv2Config:
     l4: dict[str, Any]
     l5: dict[str, Any]
     platform: dict[str, Any]
+    dashboard: dict[str, Any]
 
     def capability_config(self) -> dict[str, Any]:
         """Compose the layer-owned configuration for L4 APIs."""
@@ -154,7 +161,7 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     """Read one root config and its explicit layer files."""
     root_path = Path(path or default_config_path()).expanduser().resolve()
     root = _read_mapping(root_path)
-    _keys(root, allowed=frozenset({"version", "robot", "layers", "runtime"}),
+    _keys(root, allowed=frozenset({"version", "robot", "layers", "runtime", "dashboard"}),
           required=frozenset({"version", "robot", "layers", "runtime"}), path=root_path)
     if type(root["version"]) is not int or root["version"] != 1:
         raise ValueError(f"Unsupported FALHv2 configuration version in {root_path}")
@@ -170,6 +177,15 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for key, value in runtime.items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"runtime.{key} must be a nonempty path")
+    dashboard = _mapping(root.get("dashboard", {}), "dashboard")
+    _keys(dashboard, allowed=frozenset(DASHBOARD_DEFAULTS), required=frozenset(), path=root_path)
+    for key, value in dashboard.items():
+        if key == "enabled":
+            if type(value) is not bool:
+                raise ValueError("dashboard.enabled must be a boolean")
+        else:
+            _positive_number(value, f"dashboard.{key}")
+    dashboard = {**DASHBOARD_DEFAULTS, **dashboard}
 
     sections: dict[str, dict[str, Any]] = {}
     for name in LAYER_NAMES:
@@ -229,4 +245,4 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
         overlap = set(ros2) & L2_KEYS
         if overlap:
             raise ValueError(f"Generic L2 timing keys belong in {refs['L2']}: {sorted(overlap)}")
-    return Falhv2Config(root_path, robot, runtime, l2, l3, l4, l5, platform)
+    return Falhv2Config(root_path, robot, runtime, l2, l3, l4, l5, platform, dashboard)

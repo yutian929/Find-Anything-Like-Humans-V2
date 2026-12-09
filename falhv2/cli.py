@@ -18,6 +18,7 @@ Core services & maps:
   map-daemon                Maintain the object and snapshot maps
   map-reset                 Reset current object boxes (--all to also clear snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
+  dashboard-serve            Start read-only dual-map web console
 
 L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
@@ -107,6 +108,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "map-daemon":
         from falhv2.map_maintainer.daemon import main as daemon_main
         return daemon_main(["--config", str(cfg_path), *remainder])
+
+    if cmd == "dashboard-serve":
+        from falhv2.interfaces.web.app import main as dashboard_main
+        return dashboard_main(["--config", str(cfg_path), *remainder])
 
     if cmd == "map-reset":
         return _run_map_reset(cfg_path, remainder)

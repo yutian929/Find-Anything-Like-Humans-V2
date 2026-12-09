@@ -15,7 +15,7 @@ from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-VIEWER_TEMPLATE = REPO_ROOT / "falhv2" / "map_maintainer" / "visualization" / "assets" / "anchor_selector.html"
+VIEWER_TEMPLATE = Path(__file__).with_name("anchor_selector.html")
 
 
 def _make_planner_namespace(planner_cfg: dict[str, Any], quality_defaults: dict[str, Any]) -> SimpleNamespace:

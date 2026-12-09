@@ -175,7 +175,7 @@ A1 不再生成全覆盖扫描路线，区域中的每个安全格中心直接�
 使用 conda `test` 环境中的 RealSense Python SDK `pyrealsense2` 直接读取标定。当前已安装 `2.59.1.11053`；新环境可运行 `python -m pip install pyrealsense2`。在仓库根目录执行：
 
 ```bash
-python -B falhv2/capabilities/legacy_cli.py --task camera-parameters
+python -B -m falhv2.robot_adapter.camera_parameters --output outputs/camera.d435i.json
 ```
 
 默认读取 RGB **1280×720、BGR8、30 FPS** 对应的内参，保存到本地 `outputs/camera.d435i.json`。脚本查询设备标定，不启动视频采集；后续实际图像应使用相同的分辨率及几何处理。
@@ -200,10 +200,10 @@ python -B falhv2/capabilities/legacy_cli.py --task camera-parameters
 支持通过 `--width`、`--height`、`--fps`、`--format` 指定实际拍摄模式，`--serial` 选择设备；列出支持的 RGB 模式：
 
 ```bash
-python -B falhv2/capabilities/legacy_cli.py --task camera-parameters --list-modes
+python -B -m falhv2.robot_adapter.camera_parameters --list-modes
 ```
 
-在 `falhv2` 目录内运行时省略命令中的 `falhv2/` 即可。深度流可通过 `--stream depth --width 640 --height 480 --output outputs/camera.depth.json` 另存；后续 RGB 观察模型使用 RGB 配置。
+深度流可通过 `--stream depth --width 640 --height 480 --output outputs/camera.depth.json` 另存；后续 RGB 观察模型使用 RGB 配置。
 
 裁切、缩放或去畸变后，应使用对应的新内参。畸变模型与系数保持 SDK 返回值。标定含义参考 [RealSense SDK API](https://github.com/realsenseai/librealsense/blob/master/examples/sensor-control/api_how_to.h)及[投影说明](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0)。
 

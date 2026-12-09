@@ -192,6 +192,7 @@ class CapabilityRegistry:
             "valen_server_online": self._check_http_health(valen_health_url),
             "valen_endpoint": valen_endpoint,
             "valen_auto_cuda_fallback": bool(self.cfg.get("visual-search", {}).get("auto_cuda_fallback", True)),
+            "dashboard_online": self._check_http_health("http://127.0.0.1:18766/api/health"),
         }
         return summary
 

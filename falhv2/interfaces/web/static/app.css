@@ -1,0 +1,8 @@
+:root{font-family:Inter,"Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;background:#ededed;color:#252525}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+main{height:100dvh;min-height:420px;padding:18px 22px 22px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:20px;line-height:28px;margin:0;font-weight:700}
+canvas{display:block;width:100%;flex:1;min-height:0;background:#303030;border:1px solid #888;border-radius:2px;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+@media(max-width:600px){main{padding:12px;gap:10px}h1{font-size:18px}}

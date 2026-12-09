@@ -617,6 +617,39 @@ class SnapshotMapStore:
             for r in rows
         ]
 
+    def list_snapshot_images(self) -> list[dict[str, Any]]:
+        """Return image metadata for the current plan; image bytes stay on disk."""
+        if not self.snapshot_path.is_file():
+            return []
+        with closing(self._connect_ro()) as conn:
+            rows = conn.execute(
+                """SELECT s.station_index, s.yaw_index, s.slot, s.timestamp_ns,
+                          s.rgb_relpath, s.plan_revision
+                   FROM snapshots AS s
+                   JOIN anchor_views AS v ON v.station_index=s.station_index
+                       AND v.yaw_index=s.yaw_index AND v.plan_revision=s.plan_revision
+                   ORDER BY s.station_index, s.yaw_index, s.slot"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def snapshot_rgb_path(self, station_index: int, yaw_index: int, slot: str) -> Path | None:
+        """Resolve a current-plan RGB image without accepting a path from the caller."""
+        if slot not in ("first", "last") or not self.snapshot_path.is_file():
+            return None
+        with closing(self._connect_ro()) as conn:
+            row = conn.execute(
+                """SELECT s.rgb_relpath FROM snapshots AS s
+                   JOIN anchor_views AS v ON v.station_index=s.station_index
+                       AND v.yaw_index=s.yaw_index AND v.plan_revision=s.plan_revision
+                   WHERE s.station_index=? AND s.yaw_index=? AND s.slot=?""",
+                (int(station_index), int(yaw_index), slot),
+            ).fetchone()
+        if row is None:
+            return None
+        root = self.snapshots_dir.resolve()
+        candidate = (root / row["rgb_relpath"]).resolve()
+        return candidate if candidate.is_relative_to(root) and candidate.is_file() else None
+
     def validate_active_plan(self, *, live_map_id: str | None = None,
                              live_grid_sha256: str | None = None) -> None:
         """Guard physical navigation against a plan from another SLAM map."""
