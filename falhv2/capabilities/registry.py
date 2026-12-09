@@ -205,11 +205,25 @@ class CapabilityRegistry:
             return False
 
     def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
-        result: dict[str, Any] = {"object_map": self.objects.reset_boxes()}
-        self.snapshots.mark_all_stale("object_map_reset")
-        if reset_snapshots:
-            result["snapshot_map"] = self.snapshots.reset_snapshots()
-        return result
+        from fcntl import LOCK_EX, LOCK_NB, flock
+        from falhv2.map_maintainer.object_map.instance_mapping.config import load_config as load_object_map_config
+        checkpoint = load_object_map_config(
+            self.system_config.l3["object_map"], models_dir=self.system_config.runtime["models_dir"]
+        ).map_database.path
+        lock_path = self.objects.path.with_name(self.objects.path.name + ".writer.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as lock:
+            try:
+                flock(lock, LOCK_EX | LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Stop the L3 map daemon before resetting the object map") from exc
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                checkpoint.with_name(checkpoint.name + suffix).unlink(missing_ok=True)
+            result: dict[str, Any] = {"object_map": self.objects.reset_boxes()}
+            self.snapshots.mark_all_stale("object_map_reset")
+            if reset_snapshots:
+                result["snapshot_map"] = self.snapshots.reset_snapshots()
+            return result
 
     def get_live_map(self) -> dict[str, Any]:
         """Read the current L2 grid and camera without writing object.db."""

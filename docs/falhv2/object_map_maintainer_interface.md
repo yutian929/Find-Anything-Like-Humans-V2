@@ -37,11 +37,11 @@ process_frame(frame: RGBDFrame, grid: GridData | None,
 
 ## 实例建图插件
 
-`object_algorithm_config` 相对于 L3 YAML 解析。实例建图的模型路径相对于 FALHv2 的 `models_dir`，可用 `FALHV2_MODELS_DIR` 覆盖。Jetson 运行需要能在 `falhv2` Python 环境中导入与设备 TensorRT 版本匹配的 `tensorrt`。启用辅助 TextRegion 时，需将 `weights.textregion_detail` 指向对应的本地 OpenCLIP 模型目录。
+实例建图参数位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。实例建图的模型路径相对于 FALHv2 的 `models_dir`，可用 `FALHV2_MODELS_DIR` 覆盖。Jetson 运行需要能在 `falhv2` Python 环境中导入与设备 TensorRT 版本匹配的 `tensorrt`。启用辅助 TextRegion 时，需将 `weights.textregion_detail` 指向对应的本地 OpenCLIP 模型目录。
 
-- 默认保存内部 `data/instance_mapping/live_*/map.sqlite3`。将 `map_database.resume` 指向已有续建库即可恢复 ID、点云和外观特征。续建使用原地图坐标系和特征配置。正常停服会提交最后处理完的帧，双地图重置只作用于 FALHv2 的数据库和抓拍。
+- 默认保存内部 `data/maps/object_map/checkpoint.sqlite3`。正常重启自动从当前库恢复 ID、点云和外观特征；显式重置会清除该库。续建使用原地图坐标系和特征配置。正常停服会提交最后处理完的帧，双地图重置同时清除物体续建库、两个地图数据库和抓拍。
 - `textregion_detail.enabled`、`semantic_search.viser_enabled`、`semantic_search.http_enabled` 和 `live.save_snapshot` 默认关闭，`rerun.mode` 默认是 `"off"`。Viser 和 HTTP 可以独立启用，HTTP 的 `POST /api/query` 接收 `{"text": "椅子"}`。
-- 启用 `live.save_snapshot` 后，正常退出时将 `map.json`、`instances.npz`、`summary.json` 写到 `outputs/instance_mapping/live_*/`。离线文本检索和查看器使用同一导出目录。
+- 启用 `live.save_snapshot` 后，正常退出时将 `map.json`、`instances.npz`、`summary.json` 写到 `outputs/object_map/live_*/`。离线文本检索和查看器使用同一导出目录。
 
 ```bash
 python -m falhv2.map_maintainer.object_map.instance_mapping.cli query <导出目录> "椅子"

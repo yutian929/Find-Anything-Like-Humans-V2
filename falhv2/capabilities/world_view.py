@@ -12,14 +12,11 @@ class WorldView:
     def __init__(self, config_path):
         self.registry = CapabilityRegistry(config_path)
         root = self.registry.system_config
-        instance_name = root.l3["map_maintainer"].get("object_algorithm_config", "instance_mapping.yaml")
-        instance_path = root.path.parent / instance_name
-        instance_config = load_instance_config(instance_path, models_dir=root.runtime.get("models_dir"))
-        self.point_database_root = instance_config.map_database.output_root
-        self.point_database_resume = instance_config.map_database.resume
+        instance_config = load_instance_config(root.l3["object_map"], models_dir=root.runtime.get("models_dir"))
+        self.point_database = instance_config.map_database.path
 
     def read_cloud(self) -> dict:
-        return read_live_points(self.point_database_root, resume=self.point_database_resume)
+        return read_live_points(self.point_database)
 
     def read_pose(self) -> dict:
         return self.registry.get_robot_pose()

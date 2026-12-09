@@ -22,7 +22,7 @@ from .mapping.tracker import MapTracker, TrackerConfig
 from .models import Frame
 from .semantics.search import LiveSearch
 from .semantics.session import EncoderSession
-from .storage.map_store import DATABASE_NAME, MapProgress, MapStore
+from .storage.map_store import MapProgress, MapStore
 from .storage.snapshot import write_json, write_snapshot
 
 
@@ -64,19 +64,18 @@ class InstanceMapAlgorithm:
         self.output = config.live.output_root / run_name
         with ExitStack() as stack:
             if database.enabled and database.checkpoint_interval_s > 0:
-                path = database.resume
-                if path is None:
-                    path = database.output_root / run_name / DATABASE_NAME
-                    path.parent.mkdir(parents=True, exist_ok=True)
+                path = database.path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                resume = path.is_file()
                 signature = {
                     name: {key: value for key, value in options.items()
                            if key not in {"device", "dtype", "every"}}
                     for name, options in self.feature_setup.items() if options is not None
                 }
                 self.store = stack.enter_context(MapStore(
-                    path, database.checkpoint_interval_s, signature, resume=database.resume is not None,
+                    path, database.checkpoint_interval_s, signature, resume=resume,
                 ))
-                if database.resume is not None:
+                if resume:
                     self.progress = self.store.restore(self.tracker)
                 _LOG.info("Instance map database %s", path)
 
@@ -228,5 +227,4 @@ class InstanceMapAlgorithm:
 
 
 def create_algorithm(config):
-    path = config["map_maintainer"].get("object_algorithm_config")
-    return InstanceMapAlgorithm(load_config(path, models_dir=config.get("models_dir")))
+    return InstanceMapAlgorithm(load_config(config["object_map"], models_dir=config.get("models_dir")))

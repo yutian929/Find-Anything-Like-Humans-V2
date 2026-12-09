@@ -16,6 +16,7 @@ import zmq
 
 from falhv2.map_maintainer.object_map.contracts import ObjectMapAlgorithm
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
+from falhv2.map_maintainer.object_map.instance_mapping.config import load_config as load_object_map_config
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.map_maintainer.storage.fast_writer import reset_dual_map_storage
@@ -146,12 +147,14 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
         if threading.current_thread() is threading.main_thread():
             previous_sigterm = signal.signal(signal.SIGTERM, lambda *_: stop.set())
             lifecycle.callback(signal.signal, signal.SIGTERM, previous_sigterm)
-        if isinstance(algorithm, AbstractContextManager):
-            lifecycle.enter_context(algorithm)
         if stop.is_set():
             return 0
         if cfg["map_maintainer"]["reset_dual_map_on_start"]:
-            reset_dual_map_storage(objects, snapshots)
+            checkpoint = (load_object_map_config(cfg["object_map"], models_dir=cfg.get("models_dir")).map_database.path
+                          if "object_map" in cfg else None)
+            reset_dual_map_storage(objects, snapshots, checkpoint)
+        if isinstance(algorithm, AbstractContextManager):
+            lifecycle.enter_context(algorithm)
         objects.start_session()
         snapshots.ensure_initialized()
 

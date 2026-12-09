@@ -43,6 +43,22 @@ class LayerConfigTests(unittest.TestCase):
         self.assertEqual(mock_ros["sync_slop_ms"], 15.0)
         self.assertNotIn("camera_namespace", mock_ros)
 
+    def test_object_map_config_is_owned_by_l3(self):
+        from falhv2.map_maintainer.object_map.instance_mapping.config import load_config as load_object_map
+
+        system = load_config(self.root)
+        self.assertNotIn("object_algorithm_config", system.l3["map_maintainer"])
+        self.assertFalse((self.configs / "instance_mapping.yaml").exists())
+        settings = load_object_map(system.l3["object_map"], models_dir=system.runtime["models_dir"])
+        self.assertEqual(settings.map_database.path.name, "checkpoint.sqlite3")
+        self.assertEqual(settings.map_database.path.parent.name, "object_map")
+        l3_path = self.configs / "L3_map_maintainer.yaml"
+        l3 = yaml.safe_load(l3_path.read_text(encoding="utf-8"))
+        l3["object_map"]["map_database"]["checkpoint_interval_s"] = -1
+        l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "checkpoint_interval_s"):
+            load_config(self.root)
+
     def test_layer_path_is_relative_to_root_config(self):
         data = yaml.safe_load(self.root.read_text(encoding="utf-8"))
         data["layers"]["L2"] = "nested/custom_l2.yaml"
@@ -107,6 +123,30 @@ class LayerConfigTests(unittest.TestCase):
         l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
         registry = CapabilityRegistry(self.root)
         self.assertEqual(registry.snapshots.snapshots_dir, snapshots_dir.resolve())
+
+    def test_map_reset_clears_object_checkpoint_and_rejects_active_writer(self):
+        from fcntl import LOCK_EX, LOCK_NB, flock
+
+        l3_path = self.configs / "L3_map_maintainer.yaml"
+        l3 = yaml.safe_load(l3_path.read_text(encoding="utf-8"))
+        maps = Path(self.tmp.name) / "maps"
+        l3["maps"]["object_db"] = str(maps / "object.db")
+        l3["maps"]["snapshot_db"] = str(maps / "snapshot.db")
+        l3["maps"]["snapshots_dir"] = str(maps / "snapshots")
+        checkpoint = maps / "object_map" / "checkpoint.sqlite3"
+        l3["object_map"]["map_database"]["path"] = str(checkpoint)
+        l3_path.write_text(yaml.safe_dump(l3), encoding="utf-8")
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_bytes(b"old checkpoint")
+        registry = CapabilityRegistry(self.root)
+        lock_path = maps / "object.db.writer.lock"
+        with lock_path.open("a+b") as lock:
+            flock(lock, LOCK_EX | LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, "Stop the L3 map daemon"):
+                registry.reset_maps()
+        self.assertTrue(checkpoint.exists())
+        registry.reset_maps()
+        self.assertFalse(checkpoint.exists())
 
     def test_dual_map_reset_config_and_cli_override(self):
         self.assertIs(load_config(self.root).l3["map_maintainer"]["reset_dual_map_on_start"], False)

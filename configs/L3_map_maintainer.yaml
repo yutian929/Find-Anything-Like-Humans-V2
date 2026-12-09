@@ -5,7 +5,160 @@ maps:
 map_maintainer:
   reset_dual_map_on_start: false
   object_algorithm_factory: falhv2.map_maintainer.object_map.instance_mapping.algorithm:create_algorithm
-  object_algorithm_config: instance_mapping.yaml
 snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0
+object_map:
+  weights:
+    yoloe: yolo/yoloe-26l-seg-pf.pt
+    sam2: sam2/sam2.1-hiera-small
+    person: yolo/yolo26s-seg.pt
+    textregion: SigLIP2/ViT-B-16-SigLIP2-256
+    textregion_detail: SigLIP2/ViT-L-16-SigLIP2-512
+    lingbot_depth:  # Image width x height, with one fixed-shape TensorRT engine per size
+      640x480: lingbot-depth-trt/640x480/lingbot_depth_nt1200_fp16_qkv_opt2.engine
+      848x480: lingbot-depth-trt/848x480/lingbot_depth_nt1200_fp16.engine
+
+  frontend:
+    runtime:
+      device: auto
+      precision: auto
+    yolo:
+      imgsz: 960
+      conf: 0.25
+      nms_iou: 0.55
+      max_det: 48
+      indoor: true
+      scene_filter: true
+      exclude: ["youth hostel"]
+    sam2:
+      mask_threshold: 0.05
+    person:
+      enabled: true
+      overlap_threshold: 0.20
+      yolo:
+        image_size: 640
+        confidence: 0.30
+        iou_threshold: 0.70
+        max_people: 10
+    depth:
+      raw: false  # Also compute raw 3D projection. Raw 2D depth is always available.
+      repaired: true
+      overlap_inference: true
+      min_m: 0.1
+      max_m: 7.0
+    instance_refinement:
+      enabled: true
+      deduplicate_masks: true
+      check_depth_agreement: true
+      floor_z_m: 0.0
+      floor_distance_m: 0.055
+      layer_separation_m: 0.20
+      large_box_m: 1.15
+    instance_geometry:
+      edge_radius_px: 2
+      occlusion_radius_px: 5
+      depth_jump_m: 0.12
+      neighbor_tolerance_m: 0.025
+      grazing_slope: 3.6
+      orientation_border_px: 6
+      min_component_pixels: 8
+      tail_quantile: 0.01
+      tail_margin_m: 0.05
+      min_box_points: 12
+
+  textregion:
+    enabled: true
+    device: cuda
+    dtype: bf16
+    resize_method: multi_resolution
+    scale: [768, 512]
+    mask_sampling: coverage  # Fraction of each patch inside the instance mask
+    pooling: siglip  # Mask-conditioned SigLIP attention and its pretrained output head
+    every: 1  # Processed frames
+
+  textregion_detail:
+    enabled: false
+    device: cuda
+    dtype: bf16
+    resize_method: resize
+    scale: [768, 512]  # Used by multi_resolution.
+    mask_sampling: coverage
+    pooling: siglip
+    every: 1  # Encode every N primary semantic frames.
+
+  tracking:
+    voxel_m: 0.025
+    observation_points: 900
+    surface_points: 3200
+    surface_distance_m: 0.085
+    min_surface_overlap: 0.32
+    max_cost: 0.74
+    ambiguity_margin: 0.055
+    confirm_hits: 3
+    confirm_span_s: 0.15
+    candidate_timeout_s: 4.0
+    absence_checks: 3
+    absence_interval_s: 0.18
+    absence_reset_s: 1.8
+    removal_evidence_window_s: 6.0  # Time allowed for three distinct clearance checks at the live mapping rate.
+    min_depth_samples: 10
+    absence_fraction: 0.72
+    move_max_m: 0.60
+    move_max_gap_s: 0.90
+    semantic_weight: 0.0
+    check_replacement: true  # Verify changed geometry and appearance before reusing an identity.
+    replacement_max_gap_s: 4.0
+    protect_distinct_views: true
+    fusion_margin_m: 0.024
+    fusion_margin_fraction: 0.075
+    prune_free_space: true
+    box_refit_interval_s: 0.75  # Minimum interval for routine heading updates after fusion.
+    guard_part_identity: true
+    consolidate_instances: true
+    check_thin_removal: true
+    review_large_boxes: true
+
+  live:
+    output_root: outputs/object_map
+    save_snapshot: false
+
+  map_database:
+    enabled: true
+    path: data/maps/object_map/checkpoint.sqlite3
+    checkpoint_interval_s: 0.5  # Seconds between SQLite commits.
+
+  rerun:
+    mode: "connect"  # spawn, connect, save, or "off"
+    spawn_port: 9876
+    connect_url: rerun+http://127.0.0.1:9876/proxy
+    memory_limit: 75%
+    scene_every: 1
+    scene_stride: 5
+    diagnostics: false
+
+  visualization:
+    rgb: true
+    raw_depth: true
+    repaired_depth: true
+    yoloe: true
+    sam2: true
+    status: true
+    point_radius_m: 0.008
+    jpeg_quality: 88
+    mask_alpha: 0.50
+    depth_colormap: turbo
+    depth_range_m: [0.1, 7.0]  # Common color scale for both depth views
+
+  semantic_search:
+    viser_enabled: false
+    http_enabled: false
+    host: 127.0.0.1
+    port: 8080
+    api_port: 8081
+    device: cuda  # For serving saved maps. Live search reuses textregion.device.
+    refresh_hz: 2.0
+    point_size: 0.008
+    text_threshold: null  # Automatic: 0.12 for new maps, 0.10 for legacy snapshots.
+    use_templates: null  # Automatic: localized prompts for new maps, raw text for legacy snapshots.
+    include_absent: false

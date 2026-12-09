@@ -12,6 +12,7 @@ from falhv2.map_maintainer.object_map.instance_mapping.debug.http import search_
 from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import _merge_features, _remember_feature
 from falhv2.map_maintainer.object_map.instance_mapping.storage.snapshot import REFERENCE_SAMPLING
 from falhv2.map_maintainer.object_map.instance_mapping.config import SearchOptions, load_config
+from falhv2.config import load_config as load_system_config
 
 
 class SemanticMemoryTests(TestCase):
@@ -188,7 +189,7 @@ class SnapshotSearchTests(TestCase):
 
     def test_map_defaults_and_explicit_query_and_config_overrides(self):
         search = SnapshotSearch(self.path)
-        settings = load_config().search
+        settings = load_config(load_system_config().l3["object_map"]).search
         with patch.object(SnapshotSearch, "_encode_text", return_value=np.array([[1.0, 0.0]])) as encode:
             self.assertEqual(search_response(search, {"text": "chair"}, settings)["threshold"], 0.12)
             encode.assert_called_with("chair", True)

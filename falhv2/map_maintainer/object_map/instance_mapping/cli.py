@@ -5,13 +5,14 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
+from falhv2.config import default_config_path, load_config as load_system_config
 from .config import load_config
 from .semantics.search import query_snapshot
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="Instance mapping configuration")
+    parser.add_argument("--config", type=Path, help="FALHv2 root configuration")
     commands = parser.add_subparsers(dest="command", required=True)
     query = commands.add_parser("query", help="Rank exported instances by a text query")
     query.add_argument("--config", type=Path, default=argparse.SUPPRESS)
@@ -29,7 +30,8 @@ def main(argv=None):
     serve.add_argument("--api-port", type=int)
     serve.add_argument("--device")
     args = parser.parse_args(argv)
-    settings = load_config(args.config).search
+    system = load_system_config(args.config or default_config_path())
+    settings = load_config(system.l3["object_map"], models_dir=system.runtime["models_dir"]).search
     if args.command == "query":
         rows = query_snapshot(
             args.map, args.text, top=args.top, device=args.device or settings.device,

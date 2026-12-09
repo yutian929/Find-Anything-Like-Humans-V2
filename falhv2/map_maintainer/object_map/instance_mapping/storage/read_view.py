@@ -10,14 +10,11 @@ import numpy as np
 from .checkpoint import decode_arrays
 
 
-def read_live_points(database_root: Path, *, resume: Path | None = None,
-                     max_points: int = 12000) -> dict:
+def read_live_points(path: Path, *, max_points: int = 12000) -> dict:
     """Sample persisted map-frame XYZ/RGB surfaces without touching the writer."""
-    candidates = [resume] if resume else sorted(database_root.glob("live_*/map.sqlite3"))
-    paths = [Path(path) for path in candidates if path is not None and Path(path).is_file()]
-    if not paths:
+    path = Path(path)
+    if not path.is_file():
         return {"status": "unavailable", "points": [], "source": None, "committed_ns": None}
-    path = paths[-1]
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
         db.execute("PRAGMA busy_timeout=3000")
         db.execute("BEGIN")

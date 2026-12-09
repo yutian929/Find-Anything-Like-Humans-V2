@@ -16,7 +16,7 @@ Robot-independent dual-map object search CLI.
 Core services & maps:
   status                    Show object.db / snapshot.db summary and service health
   map-daemon                Maintain the object and snapshot maps
-  map-reset                 Reset current object boxes (--all to also clear snapshot.db)
+  map-reset                 Reset object map and checkpoint (--all also clears snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
   dashboard-serve            Start read-only dual-map web console
 
@@ -83,7 +83,7 @@ def _run_cmd(argv: list[str], cfg_path: Path) -> int:
 def _run_map_reset(cfg_path: Path, argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="falhv2 map-reset",
-        description="Clear persisted object boxes in object.db (and optionally snapshot.db).",
+        description="Reset the object map and its checkpoint (and optionally snapshot.db).",
     )
     parser.add_argument("--all", action="store_true", help="Also clear anchor plans and snapshots in snapshot.db")
     args = parser.parse_args(argv)

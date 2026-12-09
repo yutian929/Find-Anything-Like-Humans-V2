@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from falhv2.map_maintainer.object_map.instance_mapping.config import load_config
+from falhv2.config import load_config as load_system_config
 from falhv2.map_maintainer.object_map.instance_mapping.storage.snapshot import write_snapshot
 from falhv2.map_maintainer.object_map.instance_mapping.algorithm import InstanceMapAlgorithm
 from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import _keep_reference, _merge_features
@@ -24,7 +25,7 @@ from test_instance_tracking import observation
 class DetailSearchTests(TestCase):
     @skipUnless(find_spec("torch"), "Requires the optional PyTorch runtime")
     def test_detail_encoder_has_its_own_switch_and_settings(self):
-        config = load_config()
+        config = load_config(load_system_config().l3["object_map"])
         self.assertTrue(config.textregion_detail.model.is_absolute())
         self.assertFalse(config.textregion_detail.enabled)
         with patch("falhv2.map_maintainer.object_map.instance_mapping.semantics.encoder.SemanticEncoder") as create:
@@ -41,7 +42,7 @@ class DetailSearchTests(TestCase):
                                            scale=(640, 480), mask_sampling="bilinear", pooling="textregion")
 
     def test_detail_interval_counts_primary_semantic_frames(self):
-        config = load_config()
+        config = load_config(load_system_config().l3["object_map"])
         config = replace(config, textregion=replace(config.textregion, every=2),
                          textregion_detail=replace(config.textregion_detail, enabled=True, every=3),
                          tracking={"consolidate_instances": False, "prune_free_space": False})

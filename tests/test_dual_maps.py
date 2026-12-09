@@ -50,6 +50,13 @@ class DualMapTests(unittest.TestCase):
         self.assertTrue(self.snapshots.snapshot_path.exists())
         self.assertEqual(self.snapshots.get_world_summary()["object_count"], 0)
 
+    def test_reset_also_clears_internal_object_checkpoint(self):
+        checkpoint = self.objects.path.parent / "object_map" / "checkpoint.sqlite3"
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_bytes(b"old internal state")
+        reset_dual_map_storage(self.objects, self.snapshots, checkpoint)
+        self.assertFalse(checkpoint.exists())
+
     def test_reset_recreates_independent_stores(self):
         self.objects.replace_boxes({"frame_id": 1, "timestamp_ns": 1,
                                     "boxes": [box(7)]}, map_id="room")

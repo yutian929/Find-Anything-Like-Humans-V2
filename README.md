@@ -146,7 +146,7 @@ bash robot.sh realman
 bash falhv2.sh up
 ```
 
-> 实例建图配置位于 `configs/instance_mapping.yaml`。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
+> 实例建图配置位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
 >
 > **常用启动选项**：
 > - `FALHV2_START_VALEN=0 bash falhv2.sh up`：不启动 Valen 服务（节省显存）；地图界面仍按 `dashboard.enabled` 启动。
@@ -192,7 +192,7 @@ falhv2 cmd "帮我找蓝色马克杯"
 
 界面默认随 `bash falhv2.sh up` 启动，开关为 `configs/falhv2.yaml` 的 `dashboard.enabled`；`up --dashboard=true|false`（或 `--no-dashboard`）可覆盖此次启动。刷新间隔由同一段的 `map_refresh_s`（栅格、物体框与锚点）、`cloud_refresh_s`（物体点云）、`pose_refresh_s`（机器人位姿）控制，单位均为秒。修改配置后重启地图界面并刷新浏览器；页面不可见时会暂停请求。
 
-地图界面默认只监听机器人本机 `127.0.0.1:18766`，不发送导航或规划指令。从开发电脑访问时先运行 `ssh -L 18766:127.0.0.1:18766 realman`，再打开 `http://127.0.0.1:18766/`。页面仅保留“FALHv2 地图总览”标题和一张 3D 地图：L2 占据栅格作地面，叠加实例地图 `map.sqlite3` 的抽样点云、`object.db` 的 3D 框、`snapshot.db` 的锚点以及机器人实时位姿；两个数据库仍独立维护。页面没有点击选中或导航操作。
+地图界面默认只监听机器人本机 `127.0.0.1:18766`，不发送导航或规划指令。从开发电脑访问时先运行 `ssh -L 18766:127.0.0.1:18766 realman`，再打开 `http://127.0.0.1:18766/`。页面仅保留“FALHv2 地图总览”标题和一张 3D 地图：L2 占据栅格作地面，叠加实例地图 `data/maps/object_map/checkpoint.sqlite3` 的抽样点云、`object.db` 的 3D 框、`snapshot.db` 的锚点以及机器人实时位姿；两个数据库仍独立维护。页面没有点击选中或导航操作。
 
 ### 5. 停止服务
 
@@ -209,8 +209,8 @@ bash robot.sh down
 - **统一配置入口**：`configs/falhv2.yaml` 选择机器人、L2～L5 文件、共享运行路径及可视化刷新间隔。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
-- **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。实例建图参数在 `instance_mapping.yaml`。
-- **续建库**：实例建图插件把跟踪器状态另存为 `data/instance_mapping/live_*/map.sqlite3`。`object.db` 保存当前无类别 3D 包围盒。
+- **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。实例建图参数在 `L3_map_maintainer.yaml` 的 `object_map` 段。
+- **续建库**：实例建图插件把跟踪器状态另存为 `data/maps/object_map/checkpoint.sqlite3`。`object.db` 保存当前无类别 3D 包围盒。
 - **双地图并行**：物体处理器向 L4 发布 `object.db`；快照处理器只依据 L2 RGB-D/pose 和已发布的锚点计划抓拍，不读取物体变化事件。机器人位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；数据库保留首次和最新两张。L4 锚点重规划读取当前 3D 包围盒、直接使用 L2 栅格与相机参数并发布新计划。L3 只在锚点计划变更标记变化时重读视角列表，不再定时查询 `snapshot.db`。
 
 ---

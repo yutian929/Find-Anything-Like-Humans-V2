@@ -1,12 +1,12 @@
 """Runtime configuration for the instance-map plugin."""
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
 import re
 
-from falhv2.config import _read_mapping
-from falhv2.paths import config_path, resolve_model_path, resolve_path
+from falhv2.paths import resolve_model_path, resolve_path
 
 
 RERUN_MODES = ("save", "spawn", "connect", "off")
@@ -64,9 +64,8 @@ class SearchOptions:
 @dataclass(frozen=True)
 class MapDatabaseOptions:
     enabled: bool = True
-    output_root: Path = Path("data/instance_mapping")
+    path: Path = Path("data/maps/object_map/checkpoint.sqlite3")
     checkpoint_interval_s: float = 0.5
-    resume: Path | None = None
 
     def __post_init__(self):
         if not isfinite(self.checkpoint_interval_s) or self.checkpoint_interval_s < 0:
@@ -90,7 +89,7 @@ class ViewOptions:
 
 @dataclass(frozen=True)
 class LiveOptions:
-    output_root: Path = Path("outputs/instance_mapping")
+    output_root: Path = Path("outputs/object_map")
     save_snapshot: bool = False
 
 
@@ -115,14 +114,11 @@ class AppConfig:
             raise ValueError("semantic_search.http_enabled requires api_port")
         if not isfinite(self.search.refresh_hz) or self.search.refresh_hz <= 0:
             raise ValueError("semantic_search.refresh_hz must be positive")
-        database = self.map_database
-        if database.resume and (not database.enabled or database.checkpoint_interval_s <= 0):
-            raise ValueError("map_database.resume requires an enabled checkpoint writer")
 
 
-def load_config(path=None, *, models_dir=None):
-    path = Path(path) if path is not None else config_path("instance_mapping.yaml")
-    config = _read_mapping(path)
+def load_config(values: dict, *, models_dir=None):
+    """Parse the object_map section owned by the L3 layer."""
+    config = deepcopy(values)
     weights = config.pop("weights")
     frontend = config.pop("frontend")
     search = SearchOptions(**config.pop("semantic_search"))
@@ -150,9 +146,7 @@ def load_config(path=None, *, models_dir=None):
         config[key] = TextRegionOptions(**options)
 
     database = config["map_database"]
-    database["output_root"] = resolve_path(database["output_root"])
-    if database.get("resume"):
-        database["resume"] = resolve_path(database["resume"])
+    database["path"] = resolve_path(database["path"])
     config["map_database"] = MapDatabaseOptions(**database)
 
     live = config["live"]

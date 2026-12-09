@@ -12,6 +12,7 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.instance_mapping.algorithm import InstanceMapAlgorithm
 from falhv2.map_maintainer.object_map.instance_mapping.config import load_config
+from falhv2.config import load_config as load_system_config
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.online import run_parallel_map_daemon
 from falhv2.robot_adapter.adapters.mock import MockRobotAdapter
@@ -41,14 +42,14 @@ class InstanceL3Tests(unittest.TestCase):
     def test_stream_publishes_boxes_and_resume_keeps_instance_id(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            cfg = load_config()
+            cfg = load_config(load_system_config().l3["object_map"])
             cfg = replace(cfg, tracking={**cfg.tracking, "confirm_span_s": 0.0},
                           textregion=replace(cfg.textregion, enabled=False),
                           textregion_detail=replace(cfg.textregion_detail, enabled=False),
                           rerun=replace(cfg.rerun, mode="off"),
                           search=replace(cfg.search, viser_enabled=False, http_enabled=False),
-                          map_database=replace(cfg.map_database, enabled=True, output_root=root,
-                                               checkpoint_interval_s=60, resume=None),
+                          map_database=replace(cfg.map_database, enabled=True, path=root / "checkpoint.sqlite3",
+                                               checkpoint_interval_s=60),
                           live=replace(cfg.live, output_root=root / "exports", save_snapshot=False))
             endpoint = f"ipc://{root / 'l2.ipc'}"
             object_path = root / "object.db"
@@ -58,6 +59,7 @@ class InstanceL3Tests(unittest.TestCase):
                 "map_maintainer": {"reset_dual_map_on_start": False, "max_frames": 4},
                 "robot_adapter": {"stream_endpoint": endpoint},
                 "snapshot_maintainer": {},
+                "object_map": load_system_config().l3["object_map"],
             }
 
             def run(options):
@@ -85,12 +87,11 @@ class InstanceL3Tests(unittest.TestCase):
                 self.assertEqual([box["id"] for box in first["boxes"]], [1])
                 self.assertEqual(np.shape(first["boxes"][0]["corners_map"]), (8, 3))
                 self.assertFalse(cfg.live.output_root.exists())
-                checkpoint, = root.glob("live_*/map.sqlite3")
+                checkpoint = root / "checkpoint.sqlite3"
                 with sqlite3.connect(checkpoint) as db:
                     self.assertEqual(db.execute("SELECT frame_index FROM map_meta").fetchone(), (3,))
 
-                resumed = replace(cfg, map_database=replace(cfg.map_database, resume=checkpoint),
-                                  live=replace(cfg.live, save_snapshot=True))
+                resumed = replace(cfg, live=replace(cfg.live, save_snapshot=True))
                 second = run(resumed)
                 self.assertEqual([box["id"] for box in second["boxes"]], [1])
                 self.assertEqual(second["revision"], first["revision"] + 4)
