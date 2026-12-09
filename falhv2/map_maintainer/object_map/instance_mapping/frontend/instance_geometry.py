@@ -93,26 +93,32 @@ def _remove_small_components(pixel_indices, width, minimum):
     y, x = y - y.min(), x - x.min()
     mask = np.zeros((y.max() + 1, x.max() + 1), dtype=np.uint8)
     mask[y, x] = 1
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    keep = np.zeros(count, dtype=bool)
-    areas = stats[1:, cv2.CC_STAT_AREA]
-    keep[1:] = areas >= min(minimum, areas.max())
-    return keep[labels[y, x]]
+    count, labels = cv2.connectedComponents(mask, connectivity=8)
+    pixel_labels = labels[y, x]
+    areas = np.bincount(pixel_labels, minlength=count)
+    return areas[pixel_labels] >= min(minimum, areas.max())
 
 
 def _range_slope(depth, ids, K):
+    valid = (ids != 0) & (depth > 0)
     components = []
     for (a, b), focal in zip((_ADJACENT[1], _ADJACENT[0]), (K[0, 0], K[1, 1])):
-        same = (ids[a] == ids[b]) & (ids[a] != 0) & (depth[a] > 0) & (depth[b] > 0)
+        same = valid[a] & valid[b] & (ids[a] == ids[b])
         difference = np.where(same, depth[b] - depth[a], 0)
         derivative = np.zeros_like(depth)
-        derivative[a] += difference
+        derivative[a] = difference
         derivative[b] += difference
         count = np.zeros(ids.shape, dtype=np.uint8)
-        count[a] += same
+        count[a] = same
         count[b] += same
-        components.append(derivative * np.float32(focal) / np.maximum(count, 1))
-    return np.hypot(*components) / np.maximum(depth, 0.1)
+        np.maximum(count, 1, out=count)
+        derivative *= np.float32(focal)
+        derivative /= count
+        components.append(derivative)
+    horizontal, vertical = components
+    np.hypot(horizontal, vertical, out=horizontal)
+    horizontal /= np.maximum(depth, 0.1)
+    return horizontal
 
 
 def _occlusion_maps(depth, ids, valid, camera, raw, settings):
@@ -132,24 +138,27 @@ def _occlusion_maps(depth, ids, valid, camera, raw, settings):
 
 
 def _keep_occlusion_support(depth, raw, slope, raw_slope, boundary, discontinuity, angular_span, settings):
-    reliable = (raw > 0) & (raw_slope < 2.4)
+    raw_present = raw > 0
+    reliable = raw_present & (raw_slope < 2.4)
     delta = depth - raw
-    anchors = reliable & (slope < 2.4) & (np.abs(delta) < 0.30 + 0.025 * depth)
-    bias = np.median(delta[anchors]) if np.count_nonzero(anchors) >= 8 else 0.0
-    agrees = (raw > 0) & (np.abs(delta - bias) < 0.05 + 0.021 * depth)
+    anchors = delta[reliable & (slope < 2.4) & (np.abs(delta) < 0.30 + 0.025 * depth)]
+    bias = np.median(anchors) if len(anchors) >= 8 else 0.0
+    error = np.abs(delta - bias)
+    agrees = raw_present & (error < 0.05 + 0.021 * depth)
     risk = discontinuity & (boundary | (slope > 5))
     curtain = risk & (slope > settings.grazing_slope) & ~agrees
-    contradicted = risk & reliable & (slope > 1.7) & (np.abs(delta - bias) > 0.085 + 0.025 * depth)
+    contradicted = risk & reliable & (slope > 1.7) & (error > 0.085 + 0.025 * depth)
     keep = ~(curtain | contradicted)
 
-    if np.count_nonzero(keep) >= 25:
-        lo, median, hi = np.quantile(depth[keep], [0.2, 0.5, 0.8])
+    supported_depth = depth[keep]
+    if len(supported_depth) >= 25:
+        lo, median, hi = np.quantile(supported_depth, [0.2, 0.5, 0.8])
         spread = hi - lo
         compact = angular_span * median < 0.24 and spread < 0.15
         margin = (max(0.025 + 0.012 * median, 0.62 * spread) if compact
                   else max(0.060 + 0.019 * median, 0.8 * spread))
         tail = (depth < lo - margin) | (depth > hi + margin)
-        keep &= ~(tail & ((boundary & discontinuity) | ((raw > 0) & ~agrees) | compact))
+        keep &= ~(tail & ((boundary & discontinuity) | (raw_present & ~agrees) | compact))
     return keep
 
 

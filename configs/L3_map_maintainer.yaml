@@ -9,6 +9,7 @@ snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0
 object_map:
+  blas_threads: 1  # Small geometry operations share CPU cores with the robot services.
   weights:
     yoloe: yolo/yoloe-26l-seg-pf.pt
     sam2: sam2/sam2.1-hiera-small

@@ -104,8 +104,11 @@ class AppConfig:
     live: LiveOptions = field(default_factory=LiveOptions)
     map_database: MapDatabaseOptions = field(default_factory=MapDatabaseOptions)
     visualization: ViewOptions = field(default_factory=ViewOptions)
+    blas_threads: int | None = None
 
     def __post_init__(self):
+        if self.blas_threads is not None and (type(self.blas_threads) is not int or self.blas_threads < 1):
+            raise ValueError("object_map.blas_threads must be a positive integer or null")
         if self.textregion_detail.enabled and not self.textregion.enabled:
             raise ValueError("textregion_detail.enabled requires textregion.enabled")
         if (self.search.viser_enabled or self.search.http_enabled) and not self.textregion.enabled:

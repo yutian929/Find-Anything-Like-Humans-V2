@@ -90,18 +90,24 @@ class _Surface:
     xyz: np.ndarray
     colors: np.ndarray
     measured: np.ndarray
-    tree: cKDTree = field(init=False, repr=False)
     lower: np.ndarray = field(init=False, repr=False)
     upper: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self):
-        self.tree = cKDTree(self.xyz)
         self.lower = self.xyz.min(axis=0)
         self.upper = self.xyz.max(axis=0)
 
     @cached_property
+    def tree(self):
+        return cKDTree(self.xyz)
+
+    @cached_property
+    def median_color(self):
+        return np.median(self.colors, axis=0)
+
+    @cached_property
     def color_chroma(self):
-        color = np.median(self.colors, axis=0)
+        color = self.median_color
         brightness = color.sum()
         return color / brightness if brightness >= 135 else None
 
@@ -561,8 +567,8 @@ def _appearance_evidence(track, view):
         return "missing"
     contradicts = sim < 0.60 or (sim < 0.72 and view.observation.label not in track.labels)
     if sim < 0.86 and not contradicts:
-        current = np.median(view.surface.colors, axis=0)
-        old = np.median(track.surface.colors, axis=0)
+        current = view.surface.median_color
+        old = track.surface.median_color
         different_color = _different_surface_color(track.surface, view.surface)
         contradicts = different_color or abs(np.median(current) - np.median(old)) > 70
     return "conflict" if contradicts else "agree"
@@ -782,12 +788,17 @@ class MapTracker:
 
     def _pair(self, view, track, projected, delta, scale):
         current, previous = view.surface, track.surface
-        radius = self.config.surface_distance_m
-        distance = previous.tree.query(current.xyz, distance_upper_bound=radius)[0]
-        cover = float(np.mean(np.isfinite(distance)))
         mask_support = float(np.mean(view.cell_support[projected.cells])) if len(projected.cells) else 0.0
         anchor = track.anchor
         box = view.observation.box
+        if (self.config.guard_part_identity and anchor is not None and not anchor.partial
+                and not box.partial and mask_support < 0.32
+                and np.linalg.norm(box.size) < 0.48 * np.linalg.norm(anchor.size)):
+            # The image support veto is independent of the surface distances.
+            return None
+        radius = self.config.surface_distance_m
+        distance = previous.tree.query(current.xyz, distance_upper_bound=radius)[0]
+        cover = float(np.mean(np.isfinite(distance)))
         panel_offset = None
         if anchor is not None and mask_support >= 0.17:
             panel = panel_alignment(previous, anchor, current, box)
@@ -809,11 +820,6 @@ class MapTracker:
         if self.config.guard_part_identity and anchor is not None and not anchor.partial:
             anchor_span = float(np.linalg.norm(anchor.size))
             observation_span = float(np.linalg.norm(box.size))
-            # A mostly visible small mask needs substantial support on the
-            # original object's projection to stand in for a much larger body.
-            if (not box.partial and observation_span < 0.48 * anchor_span
-                    and mask_support < 0.32):
-                return None
             enclosing = not expanding and observation_span > 1.55 * anchor_span and near_cover < 0.56
             if (panel_offset is None and mask_support < 0.49
                     and (near_cover < 0.65 or observation_span < 0.62 * anchor_span)

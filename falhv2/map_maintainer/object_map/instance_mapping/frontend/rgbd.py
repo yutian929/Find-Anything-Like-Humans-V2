@@ -55,5 +55,9 @@ def project_depth(depth_m, rgb, ids, camera: Camera, limits_m) -> DepthCloud:
         colors, instance_ids = colors.copy(), instance_ids.copy()
     camera_xyz = rays * depth[:, None]
     pose = camera.target_from_camera
-    xyz = np.ascontiguousarray(camera_xyz @ pose[:3, :3].T + pose[:3, 3], dtype=np.float32)
+    # Each point is a three-term dot product. Keep the work linear in the
+    # point count without dispatching a tall, narrow matrix to threaded BLAS.
+    xyz = np.einsum("ij,kj->ik", camera_xyz, pose[:3, :3])
+    xyz += pose[:3, 3]
+    xyz = np.ascontiguousarray(xyz, dtype=np.float32)
     return DepthCloud(depth_m, xyz, colors, instance_ids, pixel_indices)

@@ -6,6 +6,21 @@ import numpy as np
 from ..models import Box, Observation
 
 
+def _voxel_representatives(xyz):
+    cells = np.floor(xyz / 0.018).astype(np.int32)
+    if len(cells) < 2:
+        return np.arange(len(cells))
+    # Lexicographic order matches unique(axis=0). Stable sorting keeps the
+    # first input point in each voxel and the same order for later subsampling.
+    x, y, z = cells.T
+    order = np.lexsort((z, y, x))
+    cells = cells[order]
+    first = np.empty(len(order), dtype=bool)
+    first[0] = True
+    first[1:] = np.any(cells[1:] != cells[:-1], axis=1)
+    return order[first]
+
+
 def collect_observations(capture, result):
     height, width = result.ids.shape
     camera = capture.camera
@@ -24,8 +39,7 @@ def collect_observations(capture, result):
         # CleanInstance retains XYZ but drops the original pixel indices. Recover
         # the exact RGB pixel by inverting the same calibrated depth projection.
         xyz = item.xyz
-        cells = np.floor(xyz / 0.018).astype(np.int32)
-        _, keep = np.unique(cells, axis=0, return_index=True)
+        keep = _voxel_representatives(xyz)
         if len(keep) > 1050:
             keep = keep[np.linspace(0, len(keep) - 1, 1050, dtype=np.int32)]
         xyz = xyz[keep]

@@ -6,15 +6,19 @@ import numpy as np
 
 def _mask_intersections(masks, bounds):
     intersections = np.zeros((len(masks), len(masks)), dtype=np.int32)
-    for i, (x0, y0, x1, y1) in enumerate(bounds):
-        for j in range(i):
-            left, top = max(x0, bounds[j][0]), max(y0, bounds[j][1])
-            right, bottom = min(x1, bounds[j][2]), min(y1, bounds[j][3])
-            if left >= right or top >= bottom:
-                continue
-            roi = np.s_[top:bottom, left:right]
-            overlap = np.count_nonzero(masks[i][roi] & masks[j][roi])
-            intersections[i, j] = intersections[j, i] = overlap
+    if not len(bounds):
+        return intersections
+    bounds = np.asarray(bounds)
+    starts, ends = bounds[:, :2], bounds[:, 2:]
+    top_left = np.maximum(starts[:, None], starts)
+    bottom_right = np.minimum(ends[:, None], ends)
+    overlapping = np.all(top_left < bottom_right, axis=2)
+    for i, j in zip(*np.nonzero(np.tril(overlapping, k=-1))):
+        left, top = top_left[i, j]
+        right, bottom = bottom_right[i, j]
+        roi = np.s_[top:bottom, left:right]
+        overlap = np.count_nonzero(masks[i][roi] & masks[j][roi])
+        intersections[i, j] = intersections[j, i] = overlap
     return intersections
 
 

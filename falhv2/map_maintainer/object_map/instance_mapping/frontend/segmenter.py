@@ -70,8 +70,8 @@ class Sam2BoxSegmenter:
 
 def instance_id_image(masks):
     """Give each pixel a single ID, with smaller masks taking priority in overlaps."""
-    areas = masks.sum(axis=(1, 2), dtype=np.int64)
+    areas = np.asarray([cv2.countNonZero(mask) for mask in masks.view(np.uint8)], dtype=np.int64)
     ids = np.zeros(masks.shape[1:], dtype=np.uint16)
     for index in np.argsort(-areas, kind="stable"):
-        ids[masks[index]] = index + 1
+        np.copyto(ids, np.uint16(index + 1), where=masks[index])
     return ids, areas

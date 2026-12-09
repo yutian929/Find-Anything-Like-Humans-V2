@@ -41,9 +41,10 @@ class PersonMask:
 def person_overlap(masks: np.ndarray, person_union: np.ndarray, threshold: float):
     if masks.ndim != 3 or masks.shape[1:] != person_union.shape:
         raise ValueError("Person and instance masks must use the same image grid")
-    area = np.count_nonzero(masks, axis=(1, 2))
     overlap = np.zeros(len(masks), dtype=np.int64)
+    fraction = np.zeros(len(masks), dtype=np.float64)
     if len(masks) and person_union.any():
+        area = np.count_nonzero(masks, axis=(1, 2))
         overlap = np.count_nonzero(masks[:, person_union], axis=1)
-    fraction = np.divide(overlap, area, out=np.zeros(len(masks), dtype=np.float64), where=area > 0)
+        np.divide(overlap, area, out=fraction, where=area > 0)
     return fraction > threshold, fraction, overlap

@@ -50,6 +50,7 @@ class LayerConfigTests(unittest.TestCase):
         self.assertNotIn("object_algorithm_config", system.l3["map_maintainer"])
         self.assertFalse((self.configs / "instance_mapping.yaml").exists())
         settings = load_object_map(system.l3["object_map"], models_dir=system.runtime["models_dir"])
+        self.assertEqual(settings.blas_threads, 1)
         self.assertEqual(settings.map_database.path.name, "checkpoint.sqlite3")
         self.assertEqual(settings.map_database.path.parent.name, "object_map")
         l3_path = self.configs / "L3_map_maintainer.yaml"

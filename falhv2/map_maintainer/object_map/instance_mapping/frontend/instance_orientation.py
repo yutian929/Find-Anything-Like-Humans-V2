@@ -1,5 +1,6 @@
 """Estimate horizontal box axes from surfaces and edges inside the image."""
 
+from functools import lru_cache
 from math import pi
 
 import cv2
@@ -11,11 +12,12 @@ def _axis_consensus(vectors, weights, tolerance_deg, minimum_votes, minimum_frac
         return None
     angles = np.arctan2(vectors[:, 1], vectors[:, 0])
     # Reversing a surface normal or exchanging the two horizontal axes leaves the same box.
-    bins = np.rint(np.degrees(angles)).astype(np.int32) % 90
+    degrees = np.degrees(angles)
+    bins = np.rint(degrees).astype(np.int32) % 90
     histogram = np.bincount(bins, weights=weights, minlength=90)
     extended = np.concatenate((histogram[-tolerance_deg:], histogram, histogram[:tolerance_deg]))
     peak = np.argmax(np.convolve(extended, np.ones(2 * tolerance_deg + 1), mode="valid"))
-    delta = (np.degrees(angles) - peak + 45) % 90 - 45
+    delta = (degrees - peak + 45) % 90 - 45
     inliers = np.abs(delta) <= tolerance_deg
     fraction = float(weights[inliers].sum() / weights.sum())
     if fraction < minimum_fraction or np.count_nonzero(inliers) < minimum_votes:
@@ -26,18 +28,24 @@ def _axis_consensus(vectors, weights, tolerance_deg, minimum_votes, minimum_frac
     return float(yaw), fraction
 
 
+@lru_cache(maxsize=16)
+def _normal_sample_positions(shape, stride, guard):
+    height, width = shape
+    y, x = np.arange(height), np.arange(width)
+    rows = (y % stride == 0) & (y >= guard) & (y < height - guard)
+    cols = (x % stride == 0) & (x >= guard) & (x < width - guard)
+    return (rows[:, None] & cols).ravel()
+
+
 def surface_axis(xyz, pixel_indices, row_image, camera_position, border):
     """Vote with locally planar, near-vertical patches sampled from the organized cloud."""
-    height, width = row_image.shape
-    y, x = np.divmod(pixel_indices, width)
+    width = row_image.shape[1]
     step = 2
-    guard = max(step, border)
     stride = 3 if len(pixel_indices) >= 1500 else 2
-    sample = (y % stride == 0) & (x % stride == 0)
-    sample &= (y >= guard) & (x >= guard) & (y < height - guard) & (x < width - guard)
-    y, x = y[sample], x[sample]
-    rows = np.stack((row_image[y, x], row_image[y, x - step], row_image[y, x + step],
-                     row_image[y - step, x], row_image[y + step, x]))
+    eligible = _normal_sample_positions(row_image.shape, stride, max(step, border))
+    pixels = pixel_indices[eligible[pixel_indices]]
+    row_image = row_image.ravel()
+    rows = np.stack([row_image[pixels + offset] for offset in (0, -step, step, -step * width, step * width)])
     rows = rows[:, np.all(rows >= 0, axis=0)]
     if rows.shape[1] < 8:
         return None
@@ -50,8 +58,9 @@ def surface_axis(xyz, pixel_indices, row_image, camera_position, border):
     ray = center - camera_position
     incidence = np.abs(np.sum(direction * ray, axis=1)) / np.maximum(np.linalg.norm(ray, axis=1), 1e-9)
     # A centered chord crossing a hole or a rounded transition often misses the center plane.
-    midpoints = np.stack(((left + right) * 0.5 - center, (top + bottom) * 0.5 - center))
-    residual = np.max(np.abs(np.sum(midpoints * direction, axis=2)), axis=0)
+    across = np.abs(np.sum(((left + right) * 0.5 - center) * direction, axis=1))
+    along = np.abs(np.sum(((top + bottom) * 0.5 - center) * direction, axis=1))
+    residual = np.maximum(across, along)
     good = (norm > 1e-8) & (np.abs(direction[:, 2]) <= 0.52) & (incidence >= 0.24) & (residual <= 0.012)
     return _axis_consensus(direction[good, :2], incidence[good], 9, 8, 0.46)
 

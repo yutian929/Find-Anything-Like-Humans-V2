@@ -10,6 +10,7 @@ from typing import Sequence
 
 import cv2
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 from falhv2.map_maintainer.object_map.contracts import ObjectBox, ObjectMapUpdate
 from falhv2.robot_adapter.models import GridData, RGBDFrame
@@ -63,6 +64,8 @@ class InstanceMapAlgorithm:
         run_name = datetime.now().strftime("live_%Y%m%d_%H%M%S_%f")
         self.output = config.live.output_root / run_name
         with ExitStack() as stack:
+            if config.blas_threads is not None:
+                stack.enter_context(threadpool_limits(limits=config.blas_threads, user_api="blas"))
             if database.enabled and database.checkpoint_interval_s > 0:
                 path = database.path
                 path.parent.mkdir(parents=True, exist_ok=True)
