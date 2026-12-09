@@ -155,6 +155,15 @@ bash falhv2.sh up
 > - `bash falhv2.sh status`：查看地图界面及其他服务是否运行；`bash falhv2.sh down` 会一并停止地图界面。
 > - `bash falhv2.sh logs` / `bash robot.sh logs`：实时查看服务日志。
 
+从空白 FALHv2 状态重新开始：
+
+```bash
+bash falhv2.sh clear
+bash falhv2.sh up
+```
+
+`clear` 先列出将清理的路径，输入 `y` 确认（直接回车或输入 `N` 取消）后停止 FALHv2 服务并删除双地图数据库、实例续建检查点、锚点快照、`outputs/` 导出、旧 `data/instance_mapping/live_*` 记录及 FALHv2 服务日志。非交互调用可使用 `bash falhv2.sh clear --yes`。`.run/*backup*` 人工备份默认保留；需要同时清理时加 `--include-backups`。机器人适配器、SLAM 地图、模型权重、配置和 `.run/robot-adapter.log` 不在清理范围内。清理后服务保持停止。
+
 ### 4. 常用命令
 
 ```bash

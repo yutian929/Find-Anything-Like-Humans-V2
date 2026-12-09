@@ -121,6 +121,32 @@ case "$action" in
     echo "FALHv2 L3 workers ready (vector-search:$VEC_PORT optional, visual-search:$VALEN_PORT)"
     ;;
   down) stop dashboard; stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
+  clear)
+    include_backups=0
+    assume_yes=0
+    for arg in "$@"; do
+      case "$arg" in
+        --yes) assume_yes=1 ;;
+        --include-backups) include_backups=1 ;;
+        *) echo "unknown clear option: $arg" >&2; exit 2 ;;
+      esac
+    done
+    clear_args=(--config "$CONFIG_PATH")
+    if [[ $include_backups == 1 ]]; then clear_args+=(--include-backups); fi
+    "$PYTHON_BIN" -m falhv2.clear "${clear_args[@]}" --dry-run
+    if [[ $assume_yes != 1 ]]; then
+      if [[ ! -t 0 ]]; then
+        echo 'clear requires a terminal confirmation (or --yes)' >&2
+        exit 2
+      fi
+      read -r -p '确认删除以上 FALHv2 数据？[y/N]: ' answer
+      [[ $answer == y || $answer == Y ]] || { echo '已取消清理'; exit 1; }
+    fi
+    stop dashboard
+    stop valen-serve
+    stop map-daemon
+    "$PYTHON_BIN" -m falhv2.clear "${clear_args[@]}" --execute
+    ;;
   status)
     for service in map-daemon valen-serve dashboard; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
@@ -128,5 +154,5 @@ case "$action" in
     "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
   logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log .run/dashboard.log ;;
-  *) echo 'usage: bash falhv2.sh [up|down|status|logs] [--dashboard[=true|false]|--no-dashboard] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
+  *) echo 'usage: bash falhv2.sh [up|down|status|logs|clear] [--yes] [--include-backups] [--dashboard[=true|false]|--no-dashboard] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
 esac

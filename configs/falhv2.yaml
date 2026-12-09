@@ -11,6 +11,6 @@ runtime:
 
 dashboard:
   enabled: true
-  map_refresh_s: 10
-  cloud_refresh_s: 30
+  map_refresh_s: 5
+  cloud_refresh_s: 10
   pose_refresh_s: 2
