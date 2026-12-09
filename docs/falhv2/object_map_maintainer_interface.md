@@ -18,6 +18,8 @@ process_frame(frame: RGBDFrame, grid: GridData | None,
 
 插件返回 `None` 时跳过发布，例如收到重复时间戳。对每个有效更新，L3 调用 `ObjectMapStore.replace_boxes(update, map_id=frame.map_id)`，原子替换当前全部盒子。
 
+短时测试可用 `falhv2 map-daemon --max-frames N`。物体地图线程按成功写入的更新数计数，快照线程按有效输入帧数计数。两个线程均达到上限后，插件提交最后一批续建数据，随后 `map-daemon` 退出。省略该参数时，服务持续运行。
+
 ## object.db
 
 新 schema 仅有两张表：

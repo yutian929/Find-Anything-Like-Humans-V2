@@ -6,6 +6,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -62,13 +63,25 @@ class InstanceL3Tests(unittest.TestCase):
             def run(options):
                 algorithm = InstanceMapAlgorithm(options)
                 algorithm.frontend = SimpleNamespace(process=synthetic_detection)
-                self.assertEqual(run_parallel_map_daemon(l3, algorithm), 0)
+                process_frame = algorithm.process_frame
+                received = []
+
+                def process_with_duplicate(frame, grid, previous_boxes):
+                    received.append(frame)
+                    if len(received) == 2:
+                        frame = received[0]
+                    return process_frame(frame, grid, previous_boxes)
+
+                with patch.object(algorithm, "process_frame", side_effect=process_with_duplicate):
+                    self.assertEqual(run_parallel_map_daemon(l3, algorithm), 0)
+                self.assertEqual(len(received), 5)
                 return ObjectMapStore(object_path).read_boxes()
 
             adapter = MockRobotAdapter({"stream_endpoint": endpoint})
             adapter.start()
             try:
                 first = run(cfg)
+                self.assertEqual(first["revision"], 4)
                 self.assertEqual([box["id"] for box in first["boxes"]], [1])
                 self.assertEqual(np.shape(first["boxes"][0]["corners_map"]), (8, 3))
                 self.assertFalse(cfg.live.output_root.exists())

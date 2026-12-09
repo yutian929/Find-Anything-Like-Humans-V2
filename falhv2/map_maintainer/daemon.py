@@ -28,7 +28,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="Delete and recreate both map databases and all snapshot files at startup")
     group.add_argument("--keep-dual-map", dest="reset_dual_map", action="store_false",
                        help="Keep both persisted maps and snapshot files at startup")
-    parser.add_argument("--max-frames", type=int)
+    parser.add_argument(
+        "--max-frames", type=int,
+        help="Exit after the object-map and snapshot workers each process this many frames",
+    )
     args = parser.parse_args(argv)
     app = load_config(args.config).capability_config()
     if args.reset_dual_map is not None:
