@@ -6,9 +6,10 @@ plan. Neither worker sends updates to the other.
 """
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, ExitStack
 import fcntl
+import signal
 import threading
-import time
 from typing import Any
 
 import zmq
@@ -39,8 +40,11 @@ def _object_loop(
     previous = objects.read_boxes()["boxes"]
     grid = None
     processed = 0
+    on_idle = getattr(algorithm, "on_idle", None)
     with _subscribe(endpoint, (b"rgbd.pose", b"slam.grid")) as socket:
         while not stop.is_set() and (max_frames is None or processed < max_frames):
+            if on_idle is not None:
+                on_idle()
             if not socket.poll(200):
                 continue
             parts = socket.recv_multipart()
@@ -53,6 +57,8 @@ def _object_loop(
                 continue
             current_grid = grid if grid is not None and grid.map_id == frame.map_id else None
             update = algorithm.process_frame(frame, current_grid, previous)
+            if update is None:
+                continue
             objects.replace_boxes(update, map_id=frame.map_id)
             previous = list(update["boxes"])
             processed += 1
@@ -89,17 +95,24 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
         raise ValueError("map_maintainer.max_frames must be a positive integer")
     lock_path = objects.path.with_name(objects.path.name + ".writer.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_file:
+    with lock_path.open("a+b") as lock_file, ExitStack() as lifecycle:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("Another L3 map writer is already active") from exc
+        stop = threading.Event()
+        if threading.current_thread() is threading.main_thread():
+            previous_sigterm = signal.signal(signal.SIGTERM, lambda *_: stop.set())
+            lifecycle.callback(signal.signal, signal.SIGTERM, previous_sigterm)
+        if isinstance(algorithm, AbstractContextManager):
+            lifecycle.enter_context(algorithm)
+        if stop.is_set():
+            return 0
         if cfg["map_maintainer"]["reset_dual_map_on_start"]:
             reset_dual_map_storage(objects, snapshots)
         objects.start_session()
         snapshots.ensure_initialized()
 
-        stop = threading.Event()
         failures: list[tuple[str, BaseException]] = []
 
         def worker(name: str, target, *args) -> None:
@@ -120,15 +133,14 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
             thread.start()
         try:
             while any(thread.is_alive() for thread in threads):
-                if failures:
+                if stop.wait(0.1):
                     break
-                time.sleep(0.1)
         except KeyboardInterrupt:
             stop.set()
         finally:
             stop.set()
             for thread in threads:
-                thread.join(timeout=5)
+                thread.join()
         if failures:
             name, exc = failures[0]
             raise RuntimeError(f"L3 {name} worker failed: {exc}") from exc

@@ -28,6 +28,7 @@ include = ["falhv2*"]
 
 [tool.setuptools.package-data]
 falhv2 = [
+  "map_maintainer/object_map/instance_mapping/semantics/LICENSE.TextRegion",
   "map_maintainer/visualization/assets/*.html",
   "map_maintainer/visualization/*.html",
   "map_maintainer/visualization/assets/semantic_search/*.json",

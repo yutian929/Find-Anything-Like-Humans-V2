@@ -47,7 +47,7 @@ class MockRobotAdapter(RobotAdapterBase):
 
     def get_camera_calibration(self) -> dict[str, Any]:
         return dict(self.config.get("camera_calibration", {
-            "camera": {"width": 64, "height": 48, "fx": 50.0, "fy": 50.0, "cx": 32.0, "cy": 24.0},
+            "camera": {"width": 640, "height": 480, "fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
             "mount": {"position_in_base_m": [0.0, 0.0, 1.0], "roll_deg": 0.0,
                       "pitch_deg": 15.0, "yaw_deg": 0.0},
             "observation_quality": {"min_distance_m": 0.2, "max_distance_m": 3.0}}))

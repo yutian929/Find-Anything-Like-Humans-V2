@@ -1,0 +1,350 @@
+"""Suppress depth-edge artifacts and fit upright boxes to visible instance points."""
+
+from dataclasses import dataclass
+from math import atan2, cos, pi, sin
+
+import cv2
+import numpy as np
+
+from .instance_orientation import contour_axis, long_axis_yaw, surface_axis
+from .rgbd import Camera, DepthCloud
+
+
+@dataclass(frozen=True)
+class GeometrySettings:
+    edge_radius_px: int = 2
+    depth_jump_m: float = 0.12
+    neighbor_tolerance_m: float = 0.025
+    min_component_pixels: int = 8
+    tail_quantile: float = 0.01
+    tail_margin_m: float = 0.05
+    min_box_points: int = 12
+    occlusion_radius_px: int = 5
+    grazing_slope: float = 3.6
+    orientation_border_px: int = 6
+
+    def __post_init__(self):
+        for name in ("edge_radius_px", "min_component_pixels", "min_box_points", "occlusion_radius_px",
+                     "orientation_border_px"):
+            value = getattr(self, name)
+            minimum = 0 if name == "edge_radius_px" else 1
+            if type(value) is not int or value < minimum:
+                raise ValueError(f"instance_geometry.{name} must be an integer >= {minimum}")
+        for name in ("depth_jump_m", "neighbor_tolerance_m", "tail_margin_m", "grazing_slope"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"instance_geometry.{name} must be finite and positive")
+        if not 0 <= self.tail_quantile <= 0.1:
+            raise ValueError("instance_geometry.tail_quantile must be between 0 and 0.1")
+
+
+@dataclass(frozen=True)
+class UprightBox:
+    center_xyz_m: tuple[float, float, float]
+    size_xyz_m: tuple[float, float, float]
+    yaw_rad: float
+    orientation_source: str
+    orientation_support: float | None
+
+
+@dataclass(frozen=True)
+class CleanInstance:
+    instance_id: int
+    xyz: np.ndarray
+    box: UprightBox | None
+    truncated_image_edges: tuple[str, ...]
+    bbox_suppression: dict | None = None
+
+
+# Compare four undirected pairs to count all eight neighbours.
+_ADJACENT = (
+    (np.s_[:-1, :], np.s_[1:, :]),
+    (np.s_[:, :-1], np.s_[:, 1:]),
+    (np.s_[:-1, :-1], np.s_[1:, 1:]),
+    (np.s_[:-1, 1:], np.s_[1:, :-1]),
+)
+
+
+def _supported_pixels(depth, ids, valid, settings):
+    depth = np.where(valid, depth, 0).astype(np.float32, copy=False)
+    tolerance = settings.neighbor_tolerance_m + 0.005 * depth
+    supported = np.zeros(ids.shape, dtype=np.uint8)
+    for a, b in _ADJACENT:
+        same = (ids[a] == ids[b]) & valid[a] & valid[b]
+        close = same & (np.abs(depth[a] - depth[b]) <= np.minimum(tolerance[a], tolerance[b]))
+        supported[a] += close
+        supported[b] += close
+    keep = (ids > 0) & (supported >= 2)
+
+    if settings.edge_radius_px:
+        diameter = 2 * settings.edge_radius_px + 1
+        kernel = np.ones((diameter, diameter), dtype=np.uint8)
+        near_boundary = cv2.erode(ids, kernel) != cv2.dilate(ids, kernel)
+        near_depth = cv2.erode(np.where(valid, depth, np.finfo(np.float32).max), kernel)
+        far_depth = cv2.dilate(depth, kernel)
+        depth_edge = (far_depth - near_depth) > settings.depth_jump_m + 0.015 * depth
+        # Require more same-instance support where depth jumps at a mask boundary.
+        keep &= ~(near_boundary & depth_edge & (supported < 3))
+    return keep
+
+
+def _remove_small_components(pixel_indices, width, minimum):
+    y, x = np.divmod(pixel_indices, width)
+    y, x = y - y.min(), x - x.min()
+    mask = np.zeros((y.max() + 1, x.max() + 1), dtype=np.uint8)
+    mask[y, x] = 1
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep = np.zeros(count, dtype=bool)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    keep[1:] = areas >= min(minimum, areas.max())
+    return keep[labels[y, x]]
+
+
+def _range_slope(depth, ids, K):
+    components = []
+    for (a, b), focal in zip((_ADJACENT[1], _ADJACENT[0]), (K[0, 0], K[1, 1])):
+        same = (ids[a] == ids[b]) & (ids[a] != 0) & (depth[a] > 0) & (depth[b] > 0)
+        difference = np.where(same, depth[b] - depth[a], 0)
+        derivative = np.zeros_like(depth)
+        derivative[a] += difference
+        derivative[b] += difference
+        count = np.zeros(ids.shape, dtype=np.uint8)
+        count[a] += same
+        count[b] += same
+        components.append(derivative * np.float32(focal) / np.maximum(count, 1))
+    return np.hypot(*components) / np.maximum(depth, 0.1)
+
+
+def _occlusion_maps(depth, ids, valid, camera, raw, settings):
+    working = np.where(valid, depth, 0).astype(np.float32, copy=False)
+    size = 2 * settings.occlusion_radius_px + 1
+    kernel = np.ones((size, size), dtype=np.uint8)
+    nearer = cv2.erode(np.where(valid, working, np.finfo(np.float32).max), kernel)
+    farther = cv2.dilate(working, kernel)
+    boundary = cv2.erode(ids, kernel) != cv2.dilate(ids, kernel)
+    discontinuity = (farther - nearer) > settings.depth_jump_m + 0.020 * working
+    slope = _range_slope(working, ids, camera.K)
+    if raw is None:
+        raw = np.zeros_like(working)
+    else:
+        raw = np.where(np.isfinite(raw) & (raw > 0), raw, 0).astype(np.float32, copy=False)
+    return boundary.ravel(), discontinuity.ravel(), slope.ravel(), raw.ravel(), _range_slope(raw, ids, camera.K).ravel()
+
+
+def _keep_occlusion_support(depth, raw, slope, raw_slope, boundary, discontinuity, angular_span, settings):
+    reliable = (raw > 0) & (raw_slope < 2.4)
+    delta = depth - raw
+    anchors = reliable & (slope < 2.4) & (np.abs(delta) < 0.30 + 0.025 * depth)
+    bias = np.median(delta[anchors]) if np.count_nonzero(anchors) >= 8 else 0.0
+    agrees = (raw > 0) & (np.abs(delta - bias) < 0.05 + 0.021 * depth)
+    risk = discontinuity & (boundary | (slope > 5))
+    curtain = risk & (slope > settings.grazing_slope) & ~agrees
+    contradicted = risk & reliable & (slope > 1.7) & (np.abs(delta - bias) > 0.085 + 0.025 * depth)
+    keep = ~(curtain | contradicted)
+
+    if np.count_nonzero(keep) >= 25:
+        lo, median, hi = np.quantile(depth[keep], [0.2, 0.5, 0.8])
+        spread = hi - lo
+        compact = angular_span * median < 0.24 and spread < 0.15
+        margin = (max(0.025 + 0.012 * median, 0.62 * spread) if compact
+                  else max(0.060 + 0.019 * median, 0.8 * spread))
+        tail = (depth < lo - margin) | (depth > hi + margin)
+        keep &= ~(tail & ((boundary & discontinuity) | ((raw > 0) & ~agrees) | compact))
+    return keep
+
+
+def _box_coordinates(xyz, yaw):
+    c, s = cos(yaw), sin(yaw)
+    x, y, z = xyz.T
+    return np.stack((c * x + s * y, -s * x + c * y, z))
+
+
+def _principal_yaw(xyz):
+    x, y = xyz[:, :2].T
+    x, y = x - x.mean(), y - y.mean()
+    return 0.5 * atan2(2 * np.sum(x * y), np.sum(x * x - y * y))
+
+
+def _trim_tails(xyz, settings):
+    q = settings.tail_quantile
+    if not q or len(xyz) * q < 1:
+        return np.ones(len(xyz), dtype=bool)
+    local = _box_coordinates(xyz, _principal_yaw(xyz))
+    lower, upper = np.quantile(local, [q, 1 - q], axis=1)
+    margin = np.maximum(settings.tail_margin_m, 0.05 * (upper - lower))
+    inliers = np.all((local >= (lower - margin)[:, None]) & (local <= (upper + margin)[:, None]), axis=0)
+    return inliers if np.count_nonzero(inliers) >= settings.min_box_points else np.ones(len(xyz), dtype=bool)
+
+
+def _dominant_depth_layer(depth):
+    """Keep the main layer when a small, clearly separated group stretches the cloud."""
+    if np.ptp(depth) < 0.65:
+        return None
+    ordered = np.sort(depth)
+    gaps = np.diff(ordered)
+    split = int(gaps.argmax()) + 1
+    if (min(split, len(depth) - split) > 0.08 * len(depth)
+            or gaps[split - 1] < max(0.40, 0.065 * ordered[len(depth) // 2])):
+        return None
+    cut = (ordered[split - 1] + ordered[split]) / 2
+    return depth > cut if split < len(depth) / 2 else depth < cut
+
+
+def _fit_box(xyz, yaw, source, support):
+    local = _box_coordinates(xyz.astype(np.float64), yaw)
+    lo, hi = local.min(axis=1), local.max(axis=1)
+    x, y, z = (lo + hi) / 2
+    c, s = cos(yaw), sin(yaw)
+    center = (float(c * x - s * y), float(s * x + c * y), float(z))
+    # Give planar and linear observations a thin, renderable box.
+    length, width, height = (float(value) for value in np.maximum(hi - lo, 0.005))
+    if width > length:
+        length, width = width, length
+        yaw += pi / 2
+    yaw = (yaw + pi / 2) % pi - pi / 2
+    return UprightBox(center, (length, width, height), yaw, source, support)
+
+
+def _fit_visible_box(cloud, group, xyz, depth, row_image, ids, camera, truncated, supported_count, settings):
+    if len(group) < settings.min_box_points:
+        return None
+    pixels = cloud.pixel_indices[group]
+    row_image.ravel()[pixels] = group
+    surface = surface_axis(cloud.xyz, pixels, row_image, camera.target_from_camera[:3, 3],
+                           settings.orientation_border_px)
+    if surface is not None:
+        axis = (*surface, "surface_normals")
+    else:
+        edge = contour_axis(cloud.xyz, pixels, row_image, ids, cloud.depth_m, settings.orientation_border_px)
+        axis = (*edge, "horizontal_edges") if edge is not None else None
+    row_image.ravel()[pixels] = -1
+    if axis is not None:
+        yaw, support, source = axis
+        return _fit_box(xyz, yaw, source, support)
+
+    if not truncated:
+        return _fit_box(xyz, long_axis_yaw(xyz[:, :2]), "footprint", None)
+    if len(xyz) < max(24, 0.45 * supported_count) or np.ptp(depth) > 0.60:
+        return None
+
+    # Cropped rods and tripod legs can have too few planar pixels for a surface vote.
+    # Fit their visible footprint only when the depth and shape support a slender object.
+    box = _fit_box(xyz, long_axis_yaw(xyz[:, :2]), "slender_footprint", None)
+    _, middle, longest = sorted(box.size_xyz_m)
+    if longest < 2.4 * middle or np.ptp(depth) > 0.22 + 0.27 * longest:
+        return None
+    y, x = np.divmod(pixels, ids.shape[1])
+    rays = np.column_stack((x / camera.K[0, 0], y / camera.K[1, 1])).astype(np.float32)
+    _, sides, _ = cv2.minAreaRect(rays)
+    short, long = sorted(sides)
+    return box if long >= 2.7 * short else None
+
+
+def _depth_support_conflict(depth, raw, pixels, width, camera, limits):
+    """Check whether a broad instance has surface support in both depth images."""
+    if len(depth) < 1200 or np.ptp(depth) < 0.55:
+        return None
+    y, x = np.divmod(pixels, width)
+    x, y = x - x.min(), y - y.min()
+    span_x, span_y = x.max(), y.max()
+    reference = np.median(depth[::8])
+    short, long = sorted((span_x * reference / camera.K[0, 0], span_y * reference / camera.K[1, 1]))
+    if short < 0.32 or long < 0.85:
+        return None
+
+    # Sample the surviving mask pixels across a 3x3 grid in image coordinates.
+    sample = (x % 3 == 0) & (y % 3 == 0)
+    sensor = raw[pixels[sample]]
+    paired = (sensor >= limits[0]) & (sensor <= limits[1])
+    count = np.count_nonzero(paired)
+    sampled = len(sensor)
+    if count < max(100, 0.50 * sampled):
+        return None
+
+    regions = (3 * (3 * y[sample] // (span_y + 1)) + 3 * x[sample] // (span_x + 1))[paired]
+    observed = np.bincount(regions, minlength=9)
+    sensor = sensor[paired]
+    difference = np.abs(depth[sample][paired] - sensor)
+    conflict = difference > 0.16 + 0.044 * sensor
+    fraction = np.count_nonzero(conflict) / count
+    if fraction < 0.39:
+        return None
+
+    usable = observed >= max(12, 0.035 * count)
+    usable_count = int(np.count_nonzero(usable))
+    conflicts = np.bincount(regions[conflict], minlength=9)
+    conflict_count = int(np.count_nonzero(usable & (conflicts >= 0.44 * observed)))
+    if usable_count < 3 or conflict_count < max(2, 0.40 * usable_count):
+        return None
+
+    agrees = difference <= 0.08 + 0.025 * sensor
+    support = np.bincount(regions[agrees], minlength=9)
+    supported_count = int(np.count_nonzero(usable & (support >= 0.50 * observed)))
+    if supported_count >= 0.60 * usable_count:
+        return None
+
+    return {"reason": "depth_source_conflict", "paired_depth_fraction": count / sampled,
+            "depth_conflict_fraction": fraction, "comparable_regions": usable_count,
+            "conflicting_regions": conflict_count, "supported_regions": supported_count}
+
+
+def _image_truncations(ids):
+    count = int(ids.max()) + 1
+    return {name: np.bincount(side.ravel(), minlength=count) >= 3 for name, side in (
+        ("left", ids[:, :2]), ("right", ids[:, -2:]), ("top", ids[:2, :]), ("bottom", ids[-2:, :]),
+    )}
+
+
+def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettings, *, camera: Camera,
+                    raw_depth_m: np.ndarray | None = None,
+                    depth_agreement_limits: tuple[float, float] | None = None) -> list[CleanInstance]:
+    """Filter on the image grid and reuse the projected XYZ of the surviving pixels."""
+    valid = np.zeros(ids.shape, dtype=bool)
+    valid.ravel()[cloud.pixel_indices] = True
+    keep = _supported_pixels(cloud.depth_m, ids, valid, settings)
+    rows = np.flatnonzero(keep.ravel()[cloud.pixel_indices])
+    if not rows.size:
+        return []
+    rows = rows[np.argsort(cloud.instance_ids[rows], kind="stable")]
+    splits = np.flatnonzero(np.diff(cloud.instance_ids[rows])) + 1
+    boundary, discontinuity, slope, raw, raw_slope = _occlusion_maps(
+        cloud.depth_m, ids, valid, camera, raw_depth_m, settings,
+    )
+    depth = cloud.depth_m.ravel()
+    width = ids.shape[1]
+    row_image = np.full(ids.shape, -1, dtype=np.int32)
+    cut = _image_truncations(ids)
+    instances = []
+    for group in np.split(rows, splits):
+        supported_count = len(group)
+        instance_id = int(cloud.instance_ids[group[0]])
+        truncated = tuple(name for name, touched in cut.items() if touched[instance_id])
+        pixels = cloud.pixel_indices[group]
+        y, x = np.divmod(pixels, width)
+        angular_span = max(np.ptp(x) / camera.K[0, 0], np.ptp(y) / camera.K[1, 1])
+        supported = _keep_occlusion_support(depth[pixels], raw[pixels], slope[pixels], raw_slope[pixels],
+                                            boundary[pixels], discontinuity[pixels], angular_span, settings)
+        group, pixels = group[supported], pixels[supported]
+        if not len(group):
+            continue
+        connected = _remove_small_components(pixels, width, settings.min_component_pixels)
+        group = group[connected]
+        xyz = cloud.xyz[group]
+        tail_keep = _trim_tails(xyz, settings)
+        if not tail_keep.all():
+            group, xyz = group[tail_keep], xyz[tail_keep]
+        group_depth = depth[cloud.pixel_indices[group]]
+        main_layer = _dominant_depth_layer(group_depth)
+        if main_layer is not None:
+            group, xyz, group_depth = group[main_layer], xyz[main_layer], group_depth[main_layer]
+        suppression = None
+        if depth_agreement_limits is not None and raw_depth_m is not None:
+            pixels = cloud.pixel_indices[group]
+            suppression = _depth_support_conflict(group_depth, raw, pixels, width, camera,
+                                                  depth_agreement_limits)
+        box = None
+        if suppression is None:
+            box = _fit_visible_box(cloud, group, xyz, group_depth, row_image, ids, camera, truncated,
+                                   supported_count, settings)
+        instances.append(CleanInstance(instance_id, xyz, box, truncated, suppression))
+    return instances

@@ -1,0 +1,52 @@
+"""Search or view an exported instance map."""
+
+import argparse
+from dataclasses import replace
+import json
+from pathlib import Path
+
+from .config import load_config
+from .semantics.search import query_snapshot
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Instance mapping configuration")
+    commands = parser.add_subparsers(dest="command", required=True)
+    query = commands.add_parser("query", help="Rank exported instances by a text query")
+    query.add_argument("--config", type=Path, default=argparse.SUPPRESS)
+    query.add_argument("map", type=Path)
+    query.add_argument("text")
+    query.add_argument("--top", type=int, default=5)
+    query.add_argument("--include-absent", action=argparse.BooleanOptionalAction, default=None)
+    query.add_argument("--use-templates", action=argparse.BooleanOptionalAction, default=None)
+    query.add_argument("--device")
+    serve = commands.add_parser("serve", help="Open an exported map in Viser")
+    serve.add_argument("--config", type=Path, default=argparse.SUPPRESS)
+    serve.add_argument("map", type=Path)
+    serve.add_argument("--host")
+    serve.add_argument("--port", type=int)
+    serve.add_argument("--api-port", type=int)
+    serve.add_argument("--device")
+    args = parser.parse_args(argv)
+    settings = load_config(args.config).search
+    if args.command == "query":
+        rows = query_snapshot(
+            args.map, args.text, top=args.top, device=args.device or settings.device,
+            include_absent=settings.include_absent if args.include_absent is None else args.include_absent,
+            use_templates=settings.use_templates if args.use_templates is None else args.use_templates,
+        )
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        from .debug.search_viewer import serve_search
+
+        overrides = {name: value for name in ("device", "host", "port", "api_port")
+                     if (value := getattr(args, name)) is not None}
+        if args.api_port is not None:
+            overrides["http_enabled"] = True
+        serve_search(args.map, settings=replace(settings, **overrides))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

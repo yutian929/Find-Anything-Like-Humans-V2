@@ -15,7 +15,7 @@ Robot-independent dual-map object search CLI.
 
 Core services & maps:
   status                    Show object.db / snapshot.db summary and service health
-  map-daemon                L3 algorithm entry point (currently unimplemented)
+  map-daemon                Maintain the object and snapshot maps
   map-reset                 Reset current object boxes (--all to also clear snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
 

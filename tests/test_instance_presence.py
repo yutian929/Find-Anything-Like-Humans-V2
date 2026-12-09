@@ -1,0 +1,131 @@
+from dataclasses import replace
+import unittest
+
+import numpy as np
+
+from falhv2.map_maintainer.object_map.instance_mapping.models import Box, Frame, Observation
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.presence import (
+    remember_thin_observation,
+    thin_removal_evidence,
+)
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import MapTracker
+
+
+def sample_scene():
+    height, width = 100, 140
+    k = np.array([[180.0, 0, 70.0], [0, 180.0, 50.0], [0, 0, 1.0]])
+    pose = np.eye(4)
+    x, y = np.meshgrid(np.arange(59, 82, 2), np.arange(45, 55, 2))
+    x, y = x.ravel(), y.ravel()
+    xyz = np.column_stack(((x - 70.0) / 90.0, (y - 50.0) / 90.0, np.full(len(x), 2.0)))
+    rgb = np.empty((height, width, 3), dtype=np.uint8)
+    rgb[:] = (80, 122, 90)
+    rgb[43:57, 57:84] = (30, 33, 32)
+    depth = np.full((height, width), 2.035, dtype=np.float32)
+    depth[43:57, 57:84] = 2.0
+    box = Box(np.array((0.0, 0.0, 2.0)), np.array((0.25, 0.11, 0.027)), 0.0)
+    observation = Observation(1, "item", 1.0, box, xyz, rgb[y, x], y * width + x,
+                              (57, 43, 84, 57))
+    frame = Frame(1, 1, 100_000_000, k, pose, rgb, depth, None, [observation])
+    return frame, observation
+
+
+class PresenceTests(unittest.TestCase):
+    def test_shallow_removal_needs_a_stable_reference_and_combined_change(self):
+        frame, observation = sample_scene()
+        first = remember_thin_observation(None, observation, frame)
+        self.assertIs(remember_thin_observation(first, observation, frame), first)
+        ref = remember_thin_observation(first, observation, replace(frame, stamp_ns=350_000_000))
+        background = np.empty_like(frame.rgb)
+        background[:] = (80, 122, 90)
+        farther = np.full_like(frame.raw_depth, 2.035)
+        empty = replace(frame, rgb=background, raw_depth=farther, observations=[])
+        self.assertIsNone(thin_removal_evidence(first, empty))
+        self.assertIsNone(thin_removal_evidence(ref, replace(frame, rgb=background)))
+        self.assertIsNone(thin_removal_evidence(ref, replace(frame, raw_depth=farther)))
+        self.assertEqual(thin_removal_evidence(ref, empty)["evidence"], "thin_surface_replaced")
+        self.assertIsNone(thin_removal_evidence(ref, frame))
+
+    def test_nearer_person_depth_holes_and_changed_pose_are_not_removal(self):
+        frame, observation = sample_scene()
+        first = remember_thin_observation(None, observation, frame)
+        ref = remember_thin_observation(first, observation, replace(frame, stamp_ns=350_000_000))
+        changed = np.full_like(frame.rgb, 142)
+        cleared = replace(frame, rgb=changed, raw_depth=np.full_like(frame.raw_depth, 2.036))
+        self.assertIsNotNone(thin_removal_evidence(ref, cleared))
+        self.assertIsNone(thin_removal_evidence(ref, replace(cleared, raw_depth=np.full_like(frame.raw_depth, 1.8))))
+        self.assertIsNone(thin_removal_evidence(ref, replace(cleared, raw_depth=np.zeros_like(frame.raw_depth))))
+        self.assertIsNone(thin_removal_evidence(
+            ref, replace(cleared, person_mask=np.ones(frame.raw_depth.shape, dtype=bool))
+        ))
+        moved = frame.T_map_camera.copy()
+        moved[0, 3] += 0.10
+        self.assertIsNone(thin_removal_evidence(ref, replace(cleared, T_map_camera=moved)))
+
+    def test_nearby_observation_cannot_replace_the_same_view_reference(self):
+        frame, observation = sample_scene()
+        first = remember_thin_observation(None, observation, frame)
+        ref = remember_thin_observation(first, observation, replace(frame, stamp_ns=350_000_000))
+        offset = np.array((0.16, 0, 0))
+        nearby = replace(observation, box=replace(observation.box, center=observation.box.center + offset))
+        self.assertIs(remember_thin_observation(ref, nearby, replace(frame, stamp_ns=600_000_000)), ref)
+
+    def test_exposed_support_cannot_keep_removed_objects_id(self):
+        tracker = MapTracker()
+        frame, observation = sample_scene()
+        for i in range(3):
+            update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+        self.assertEqual(update.assignments[1], "G1")
+
+        rgb = np.empty_like(frame.rgb)
+        rgb[:] = (80, 122, 90)
+        depth = np.full_like(frame.raw_depth, 2.035)
+        support_xyz = observation.xyz * (2.035 / 2.0)
+        support = replace(observation, local_id=2, xyz=support_xyz,
+                          colors=np.repeat(np.array([[80, 122, 90]], dtype=np.uint8), len(support_xyz), axis=0),
+                          box=replace(observation.box, center=np.array([0., 0., 2.035])))
+        for i in range(3, 6):
+            update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000,
+                                            rgb=rgb, raw_depth=depth, observations=[support]))
+            self.assertNotEqual(update.assignments.get(2), "G1")
+        self.assertEqual(tracker.tracks[1].state, "absent")
+        self.assertTrue(any(event["type"] == "removed" and event["track"] == "G1" for event in update.events))
+
+    def test_cropped_shallow_object_can_be_removed_from_its_visible_samples(self):
+        frame, observation = sample_scene()
+        bottom = 51
+        visible = observation.pixels < bottom * frame.rgb.shape[1]
+        cropped = replace(observation, box=replace(observation.box, partial=True),
+                          xyz=observation.xyz[visible], pixels=observation.pixels[visible],
+                          colors=observation.colors[visible], mask_bbox=(57, 43, 84, bottom))
+        frame = replace(frame, rgb=frame.rgb[:bottom], raw_depth=frame.raw_depth[:bottom], observations=[cropped])
+        tracker = MapTracker()
+        for i in range(3):
+            update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+        self.assertEqual(update.assignments[1], "G1")
+
+        empty = replace(frame, rgb=np.full_like(frame.rgb, 120),
+                        raw_depth=np.full_like(frame.raw_depth, 2.035), observations=[])
+        for i in range(3, 6):
+            update = tracker.update(replace(empty, index=i, stamp_ns=(i + 1) * 250_000_000))
+        self.assertEqual(tracker.tracks[1].state, "absent")
+        self.assertTrue(any(event.get("evidence") == "thin_surface_replaced" for event in update.events))
+
+    def test_confirmed_removal_requires_new_id_when_object_returns(self):
+        frame, _ = sample_scene()
+        tracker = MapTracker()
+        for i in range(3):
+            update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+        self.assertEqual(update.assignments[1], "G1")
+
+        empty = replace(frame, rgb=np.full_like(frame.rgb, 120),
+                        raw_depth=np.full_like(frame.raw_depth, 2.035), observations=[])
+        for i in range(3, 6):
+            tracker.update(replace(empty, index=i, stamp_ns=(i + 1) * 250_000_000))
+        self.assertEqual(tracker.tracks[1].state, "absent")
+
+        for i in range(6, 9):
+            update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+            self.assertNotEqual(update.assignments[1], "G1")
+        self.assertEqual(update.assignments[1], "G2")
+        self.assertEqual(tracker.tracks[1].state, "absent")

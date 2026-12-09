@@ -1,4 +1,4 @@
-"""Online L3 entry point; the object perception algorithm remains TODO."""
+"""Load the configured object-map plugin and run both L3 workers."""
 from __future__ import annotations
 
 import importlib
@@ -11,7 +11,7 @@ def load_algorithm(cfg: dict[str, Any]) -> ObjectMapAlgorithm:
     """Load a module:function factory after config validation and before map reset.
 
     The factory receives the effective L3/L4 config and returns an object with
-    process_frame(frame, grid, previous_boxes) -> ObjectMapUpdate.
+    process_frame(frame, grid, previous_boxes) -> ObjectMapUpdate | None.
     """
     spec = cfg["map_maintainer"].get("object_algorithm_factory")
     if not spec:

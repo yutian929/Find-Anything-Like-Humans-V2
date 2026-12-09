@@ -187,9 +187,17 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
             raise ValueError(f"L2.{key} must use ipc://")
     for key in L2_KEYS - {"rpc_endpoint", "stream_endpoint"}:
         _positive_number(l2[key], f"L2.{key}")
-    for name, allowed in L3_SUBKEYS.items():
-        _keys(_mapping(l3[name], f"L3.{name}"), allowed=allowed, required=allowed,
-              path=(root_path.parent / refs["L3"]).resolve())
+    l3_path = (root_path.parent / refs["L3"]).resolve()
+    for name, required in L3_SUBKEYS.items():
+        allowed = required | {"object_algorithm_config"} if name == "map_maintainer" else required
+        _keys(_mapping(l3[name], f"L3.{name}"), allowed=allowed, required=required, path=l3_path)
+    plugin_config = l3["map_maintainer"].get("object_algorithm_config")
+    if plugin_config is not None:
+        if not isinstance(plugin_config, str) or not plugin_config.strip():
+            raise ValueError("L3.map_maintainer.object_algorithm_config must name a YAML file")
+        l3["map_maintainer"]["object_algorithm_config"] = str(
+            (l3_path.parent / Path(plugin_config).expanduser()).resolve()
+        )
     if type(l3["map_maintainer"]["reset_dual_map_on_start"]) is not bool:
         raise ValueError("L3.map_maintainer.reset_dual_map_on_start must be a boolean")
     factory = l3["map_maintainer"]["object_algorithm_factory"]

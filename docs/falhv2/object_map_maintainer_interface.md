@@ -1,6 +1,6 @@
 # 无类别物体地图接口
 
-`object_map` 的识别与跟踪算法尚未实现。当前只确定 L3 插件、`object.db` 和 L4 的接口；`map-daemon` 默认因 `object_algorithm_factory: null` 而停止。
+`configs/L3_map_maintainer.yaml` 默认加载 `object_map/instance_mapping` 插件。它使用 YOLOE、SAM2、LingBot 和跨帧跟踪生成当前物体框。
 
 ## L3 输入与输出
 
@@ -8,7 +8,7 @@
 
 ```python
 process_frame(frame: RGBDFrame, grid: GridData | None,
-              previous_boxes: Sequence[ObjectBox]) -> ObjectMapUpdate
+              previous_boxes: Sequence[ObjectBox]) -> ObjectMapUpdate | None
 ```
 
 - `frame` 来自 L2 的 `rgbd.pose` 流，含 RGB、米制深度、相机内参、地图坐标系位姿、地图 ID、帧号和时间戳。
@@ -16,7 +16,7 @@ process_frame(frame: RGBDFrame, grid: GridData | None,
 - `previous_boxes` 是上次发布的完整物体列表，供算法保持整数 ID。算法负责决定哪些盒子属于当前完整地图。
 - 返回 `{"frame_id": int, "timestamp_ns": int, "boxes": [...]}`。每个 `ObjectBox` 为 `{"id": int, "corners_map": [[x, y, z], ...]}`，八个角点均以米为单位，位于 `map` 坐标系。没有类别、状态或外观字段。
 
-L3 对每帧调用 `ObjectMapStore.replace_boxes(update, map_id=frame.map_id)`，原子替换当前全部盒子。
+插件返回 `None` 时跳过发布，例如收到重复时间戳。对每个有效更新，L3 调用 `ObjectMapStore.replace_boxes(update, map_id=frame.map_id)`，原子替换当前全部盒子。
 
 ## object.db
 
@@ -32,3 +32,16 @@ L3 对每帧调用 `ObjectMapStore.replace_boxes(update, map_id=frame.map_id)`�
 ## L4 读取边界
 
 每次 `plan_anchors` 从 L2 请求**当前**占据栅格、机器人规格和相机标定，同时从 `object.db` 读取无类别 3D 盒子，将锚点计划写到 `snapshot.db`。不向 `object.db` 复制栅格或标定。`snapshot_map` 独立消费 L2 RGB-D 与位姿，在 `snapshot.db` 管理锚点和抓拍。
+
+## 实例建图插件
+
+`object_algorithm_config` 相对于 L3 YAML 解析。实例建图的模型路径相对于 FALHv2 的 `models_dir`，可用 `FALHV2_MODELS_DIR` 覆盖。Jetson 运行需要能在 `falhv2` Python 环境中导入与设备 TensorRT 版本匹配的 `tensorrt`。启用辅助 TextRegion 时，需将 `weights.textregion_detail` 指向对应的本地 OpenCLIP 模型目录。
+
+- 默认保存内部 `data/instance_mapping/live_*/map.sqlite3`。将 `map_database.resume` 指向已有续建库即可恢复 ID、点云和外观特征。续建使用原地图坐标系和特征配置。正常停服会提交最后处理完的帧，双地图重置只作用于 FALHv2 的数据库和抓拍。
+- `textregion_detail.enabled`、`semantic_search.viser_enabled`、`semantic_search.http_enabled` 和 `live.save_snapshot` 默认关闭，`rerun.mode` 默认是 `"off"`。Viser 和 HTTP 可以独立启用，HTTP 的 `POST /api/query` 接收 `{"text": "椅子"}`。
+- 启用 `live.save_snapshot` 后，正常退出时将 `map.json`、`instances.npz`、`summary.json` 写到 `outputs/instance_mapping/live_*/`。离线文本检索和查看器使用同一导出目录。
+
+```bash
+python -m falhv2.map_maintainer.object_map.instance_mapping.cli query <导出目录> "椅子"
+python -m falhv2.map_maintainer.object_map.instance_mapping.cli serve <导出目录>
+```

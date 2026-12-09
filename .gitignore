@@ -12,6 +12,7 @@ __pycache__/
 /benchmarks/
 /data/world/
 /data/maps/
+/data/instance_mapping/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

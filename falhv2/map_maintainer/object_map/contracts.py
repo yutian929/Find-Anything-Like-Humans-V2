@@ -1,4 +1,4 @@
-"""Interface for the future category-free 3D object-map algorithm.
+"""Interface for the category-free 3D object-map algorithm.
 
 The algorithm consumes L2 frames and the current L2 grid. It publishes one
 complete set of map-frame boxes. No class labels or cached L2 calibration live
@@ -28,5 +28,5 @@ class ObjectMapAlgorithm(Protocol):
         frame: RGBDFrame,
         grid: GridData | None,
         previous_boxes: Sequence[ObjectBox],
-    ) -> ObjectMapUpdate:
-        """Return the complete current set of boxes for this frame."""
+    ) -> ObjectMapUpdate | None:
+        """Return the complete current set of boxes, or None to skip publication."""

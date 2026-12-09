@@ -4,7 +4,8 @@ maps:
   snapshots_dir: ./data/maps/snapshots
 map_maintainer:
   reset_dual_map_on_start: false
-  object_algorithm_factory: null  # TODO: module:function returning an ObjectMapAlgorithm
+  object_algorithm_factory: falhv2.map_maintainer.object_map.instance_mapping.algorithm:create_algorithm
+  object_algorithm_config: instance_mapping.yaml
 snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0

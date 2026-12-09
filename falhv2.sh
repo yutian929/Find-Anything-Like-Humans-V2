@@ -57,10 +57,15 @@ start() {
 healthy() { curl -fsS "http://127.0.0.1:$1/health" > /dev/null 2>&1; }
 
 stop() {
-  local service=$1
+  local service=$1 attempts=15
   if active "$service"; then
     kill "$(cat ".run/$service.pid")"
-    for _ in $(seq 1 15); do active "$service" || break; sleep 1; done
+    if [[ $service == map-daemon ]]; then attempts=60; fi
+    for _ in $(seq 1 "$attempts"); do active "$service" || break; sleep 1; done
+    if active "$service"; then
+      echo "$service is still stopping (see .run/$service.log)" >&2
+      return 1
+    fi
   fi
   rm -f ".run/$service.pid"
 }
