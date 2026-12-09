@@ -38,30 +38,72 @@ def _object_loop(
     stop: threading.Event, max_frames: int | None,
 ) -> None:
     previous = objects.read_boxes()["boxes"]
+    ready = threading.Condition()
+    receiver_stop = threading.Event()
+    pending = None
     grid = None
+    overwritten = 0
+    failure = None
+
+    def receive():
+        nonlocal pending, grid, overwritten, failure
+        try:
+            with _subscribe(endpoint, (b"rgbd.pose", b"slam.grid")) as socket:
+                while not stop.is_set() and not receiver_stop.is_set():
+                    if not socket.poll(100):
+                        continue
+                    parts = socket.recv_multipart()
+                    if parts[0] == b"slam.grid":
+                        try:
+                            new_grid = decode_slam_grid(parts)
+                        except (ValueError, TypeError, KeyError, OverflowError):
+                            continue
+                        with ready:
+                            grid = new_grid
+                    elif parts[0] == b"rgbd.pose" and len(parts) == 4:
+                        with ready:
+                            if pending is not None:
+                                overwritten += 1
+                            pending = parts
+                            ready.notify()
+        except BaseException as exc:
+            with ready:
+                failure = exc
+                ready.notify()
+
     processed = 0
     on_idle = getattr(algorithm, "on_idle", None)
-    with _subscribe(endpoint, (b"rgbd.pose", b"slam.grid")) as socket:
+    report_overwrites = getattr(algorithm, "report_input_overwrites", None)
+    receiver = threading.Thread(target=receive, name="l3-object-input")
+    receiver.start()
+    try:
         while not stop.is_set() and (max_frames is None or processed < max_frames):
             if on_idle is not None:
                 on_idle()
-            if not socket.poll(200):
-                continue
-            parts = socket.recv_multipart()
-            try:
-                if parts[0] == b"slam.grid":
-                    grid = decode_slam_grid(parts)
+            with ready:
+                ready.wait_for(lambda: pending is not None or failure is not None or stop.is_set(), timeout=0.1)
+                if failure is not None:
+                    raise failure
+                if pending is None or stop.is_set():
                     continue
+                parts, pending = pending, None
+                latest_grid, total_overwritten = grid, overwritten
+            try:
                 frame = decode_rgbd_pose(parts)
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
-            current_grid = grid if grid is not None and grid.map_id == frame.map_id else None
+            current_grid = latest_grid if latest_grid is not None and latest_grid.map_id == frame.map_id else None
+            if report_overwrites is not None:
+                report_overwrites(total_overwritten)
             update = algorithm.process_frame(frame, current_grid, previous)
             if update is None:
                 continue
             objects.replace_boxes(update, map_id=frame.map_id)
             previous = list(update["boxes"])
             processed += 1
+    finally:
+        receiver_stop.set()
+        receiver.join()
 
 
 def _snapshot_loop(

@@ -1,6 +1,7 @@
 """Four live 3D views and the synchronized RGB-D front-end images."""
 
-from time import perf_counter
+from dataclasses import replace
+from time import perf_counter, time_ns
 
 import numpy as np
 
@@ -136,11 +137,17 @@ class LiveRerun(RerunVisualizer):
         started = perf_counter()
         self._set_time(frame)
         self._images(frame, result)
-        self._observations(frame, result)
+        hidden = {track.key for track in tracker.tracks.values() if getattr(track, "box_review_reason", None)}
+        if hidden and tracker.config.review_large_boxes:
+            visible = [obs for obs in frame.observations if update.assignments.get(obs.local_id) not in hidden]
+            self._observations(replace(frame, observations=visible), result)
+        else:
+            self._observations(frame, result)
         self._log_map(tracker)
         if self.options.diagnostics:
             self._log_evidence(update, tracker)
         if self.views.status:
-            status_timings = dict(timings, rerun_enqueue=(perf_counter() - started) * 1000)
+            status_timings = dict(timings, rerun_enqueue=(perf_counter() - started) * 1000,
+                                  capture_to_rerun=(time_ns() - frame.stamp_ns) / 1e6)
             self._log_status(frame, update, tracker, status_timings)
         self.frame_count += 1

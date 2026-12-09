@@ -4,7 +4,11 @@ import unittest
 import numpy as np
 
 from falhv2.map_maintainer.object_map.instance_mapping.models import Box, Frame, Observation
-from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import MapTracker, TrackerConfig, Update, _projections, _views
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.box_review import large_clear_volume, weak_box_support
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.shape import box_corners
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import (
+    MapTracker, TrackerConfig, Update, _Surface, _projections, _views,
+)
 from falhv2.map_maintainer.object_map.instance_mapping.mapping.support import support_cleared, support_footprint
 
 
@@ -87,6 +91,84 @@ def front_view(index, width, height, *, distance=2.0, thickness=0.0, partial=Fal
 
 
 class TrackingTests(unittest.TestCase):
+    def test_large_box_review_needs_repeated_free_space_and_weak_shape(self):
+        tracker = MapTracker()
+        for index in range(3):
+            tracker.update(capture(index, [observation(1, 0.)], 2.))
+        track = tracker.tracks[1]
+        box = Box(np.array([0., 0., 4.]), np.array([3., 2., 2.]), 0.)
+        corners = box_corners(box)
+        corner_clusters = np.vstack((corners - 0.01, corners + 0.01, corners))
+        track.box = box
+        track.surface = _Surface(corner_clusters, np.zeros_like(corner_clusters), np.ones(len(corner_clusters), bool))
+        self.assertEqual(weak_box_support(box, track.xyz), "corner_supported")
+        self.assertIsNone(large_clear_volume(box, capture(3, [], 0.)))
+        for index, raw_depth in enumerate((7., 3.05, 7., 0., 7., 7.), start=3):
+            update = Update()
+            tracker.review_published_boxes(capture(index, [], raw_depth), update)
+            if index < 8:
+                self.assertIsNone(track.box_review_reason)
+        self.assertEqual(track.box_review_reason, "corner_supported")
+        self.assertIn(track.local_track_id, update.changed_tracks)
+        y, z = np.meshgrid(np.linspace(-1., 1., 16), np.linspace(3., 5., 16))
+        x, zz = np.meshgrid(np.linspace(-1.5, 1.5, 16), np.linspace(3., 5., 16))
+        walls = np.vstack((np.column_stack((np.full(y.size, -1.5), y.ravel(), z.ravel())),
+                           np.column_stack((x.ravel(), np.full(x.size, -1.), zz.ravel()))))
+        self.assertEqual(weak_box_support(box, walls), "multiple_vertical_surfaces")
+        # A frame with supported rails can be open throughout its interior.
+        rails = np.concatenate([np.linspace(a, b, 16) for i, a in enumerate(corners)
+                                for b in corners[i + 1:] if np.count_nonzero(a != b) == 1])
+        self.assertIsNone(weak_box_support(box, rails))
+
+    def test_exposed_support_distinguishes_cleared_body_from_contact_points(self):
+        pose = np.diag((1., -1., -1., 1.))
+        pose[2, 3] = 2.
+        upper = observation(1, 0, width=0.25, z=1.84)
+        xyz = upper.xyz.copy()
+        xyz[xyz[:, 0] < -0.02, 2] = 1.98
+        xyz = xyz @ pose[:3, :3].T + pose[:3, 3]
+        item = replace(upper, xyz=xyz, box=Box(np.array([0., 0., 0.09]), np.array([0.25, 0.25, 0.14]), 0.))
+        for still_present in (False, True):
+            with self.subTest(still_present=still_present):
+                tracker = MapTracker()
+                occupied = capture(0, [item], 2., pose)
+                occupied.raw_depth.flat[item.pixels] = 2. - xyz[:, 2]
+                for i in range(3):
+                    tracker.update(replace(occupied, index=i, stamp_ns=(i + 1) * 250_000_000))
+                for i in range(3, 6):
+                    scene = replace(occupied, observations=[]) if still_present else capture(i, [], 2., pose)
+                    tracker.update(replace(scene, index=i, stamp_ns=(i + 1) * 250_000_000))
+                track = tracker.tracks[1]
+                self.assertEqual(track.state, "unknown" if still_present else "absent")
+                if not still_present:
+                    self.assertEqual(track.presence["evidence"], "exposed_support")
+
+    def test_replacement_requires_changed_geometry_and_persistent_appearance(self):
+        pose = np.diag((1., -1., -1., 1.))
+        pose[2, 3] = 2.
+
+        def scene(index, width, distance, feature):
+            item = observation(1, 0, width=width, z=distance, feature=np.array(feature, dtype=float))
+            xyz = item.xyz @ pose[:3, :3].T + pose[:3, 3]
+            item = replace(item, xyz=xyz, box=replace(item.box, center=xyz.mean(axis=0)))
+            frame = capture(index, [item], 2., pose)
+            frame.raw_depth.flat[item.pixels] = distance
+            return replace(frame, stamp_ns=(index + 1) * 2_000_000_000)
+
+        for feature, expected in (((0, 1), "absent"), ((1, 0), "present")):
+            with self.subTest(feature=feature):
+                tracker = MapTracker(TrackerConfig(replacement_max_gap_s=4.0, consolidate_instances=False))
+                for i in range(7):
+                    tracker.update(scene(i, 0.25, 1.92, (1, 0)))
+                old = tracker.tracks[1]
+                self.assertGreaterEqual(len(old.features), 5)
+                for i in range(7, 10):
+                    update = tracker.update(scene(i, 0.105, 1.90, feature))
+                self.assertEqual(old.state, expected)
+                if expected == "absent":
+                    self.assertEqual(update.assignments[1], "G2")
+                    self.assertLess(tracker.tracks[2].box.size[:2].max(), 0.12)
+
     def _leave_object_behind(self, feature=(1, 0), *, config=None, width=0.4):
         tracker = MapTracker(config)
         old = observation(1, 0, feature=feature, width=width)
@@ -440,6 +522,24 @@ class TrackingTests(unittest.TestCase):
         for index in range(6, 9):
             tracker.update(capture(index, [], 3))
         assert all(track.state == "absent" for track in tracker.tracks.values())
+
+    def test_removal_evidence_at_live_mapping_rate(self):
+        for sequence, expected in (
+            ([3, 0, 3, 3], ("absent", 3)),
+            ([3, 1.5, 3, 3], ("unknown", 2)),
+            ([3, 2, 3, 3], ("unknown", 2)),
+            ([3, 0, 0, 0, 3], ("unknown", 1)),
+        ):
+            with self.subTest(depths=sequence):
+                tracker = MapTracker(TrackerConfig(removal_evidence_window_s=6.0))
+                item = observation(1, -0.4)
+                for index in range(3):
+                    tracker.update(capture(index, [item], 2))
+                for index, depth in enumerate(sequence):
+                    frame = replace(capture(index + 3, [], depth), stamp_ns=(index + 1) * 2_000_000_000)
+                    tracker.update(frame)
+                track = tracker.tracks[1]
+                self.assertEqual((track.state, track.negative_hits), expected)
 
     def test_clear_rays_at_image_edge_do_not_remove_the_whole_instance(self):
         tracker = MapTracker()

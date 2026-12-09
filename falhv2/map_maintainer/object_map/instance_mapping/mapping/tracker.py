@@ -12,7 +12,9 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
 from ..models import Box, Frame, Observation
-from .presence import ThinReference, body_cleared, remember_thin_observation, thin_removal_evidence
+from .box_review import large_box, large_clear_volume, weak_box_support
+from .presence import (ThinReference, body_cleared, exposed_support_clearance, observed_support_plane,
+                       remember_thin_observation, repaired_surface_clearance, thin_removal_evidence)
 from .consolidation import Consolidator
 from .shape import (axes, connected_horizontal_extent, covers_extent, end_on_axes, extension_region, footprint_yaw,
                     panel_alignment, panel_normal, shortens_end_on_axis, union_extent)
@@ -34,12 +36,14 @@ class TrackerConfig:
     absence_checks: int = 3
     absence_interval_s: float = 0.18
     absence_reset_s: float = 1.8
+    removal_evidence_window_s: float | None = None
     min_depth_samples: int = 10
     absence_fraction: float = 0.72
     move_max_m: float = 0.60
     move_max_gap_s: float = 0.90
     semantic_weight: float = 0.0
     check_replacement: bool = True
+    replacement_max_gap_s: float | None = None
     protect_distinct_views: bool = True
     fusion_margin_m: float = 0.024
     fusion_margin_fraction: float = 0.075
@@ -48,6 +52,7 @@ class TrackerConfig:
     guard_part_identity: bool = True
     consolidate_instances: bool = True
     check_thin_removal: bool = True
+    review_large_boxes: bool = True
 
     def __post_init__(self):
         if self.voxel_m <= 0 or self.surface_distance_m <= 0:
@@ -56,6 +61,13 @@ class TrackerConfig:
             raise ValueError("Point budgets must satisfy 8 <= observation_points <= surface_points")
         if min(self.confirm_hits, self.absence_checks, self.min_depth_samples) < 1:
             raise ValueError("Tracking evidence counts must be positive")
+        if (self.removal_evidence_window_s is not None
+                and (not np.isfinite(self.removal_evidence_window_s)
+                     or self.removal_evidence_window_s < self.absence_interval_s * (self.absence_checks - 1))):
+            raise ValueError("Removal evidence window must fit the required clearance checks")
+        if (self.replacement_max_gap_s is not None
+                and (not np.isfinite(self.replacement_max_gap_s) or self.replacement_max_gap_s <= 0)):
+            raise ValueError("Replacement gap must be positive")
         if not 0 <= self.semantic_weight <= 1:
             raise ValueError("semantic_weight must be between zero and one")
         if (not np.isfinite([self.fusion_margin_m, self.fusion_margin_fraction]).all()
@@ -156,8 +168,11 @@ class Track:
     detail_features: dict[int, np.ndarray] = field(default_factory=dict, repr=False)
     feature_sum: np.ndarray | None = field(default=None, repr=False)
     presence: dict = field(default_factory=dict)
+    box_review_reason: str | None = None
+    box_review_votes: int = 0
     negative_hits: int = 0
     last_negative_ns: int | None = None
+    first_negative_ns: int | None = None
     pending_move: tuple[_View, int] | None = field(default=None, repr=False)
     motion_step: np.ndarray | None = field(default=None, repr=False)
     last_motion_ns: int | None = None
@@ -566,6 +581,32 @@ def _replacement_evidence(track, view, projection):
             or not len(projection.cells) or view.cell_support[projection.cells].mean() < 0.45):
         return "incomplete"
     return "conflict"
+
+
+def _support_reveals_replacement(track, view, projection, frame):
+    """Check a changed footprint against raw support and the historical appearance bank."""
+    old, new = track.box, view.observation.box
+    if (track.global_id is None or old.partial or new.partial or track.support is not None
+            or len(projection.pixels) < 24 or not _clear_view(view) or view.feature is None
+            or np.prod(new.size[:2]) >= 0.52 * np.prod(old.size[:2])):
+        return False
+    references = [ref for ref in track.features if ref.shape == view.feature.shape]
+    if len(references) < 5 or np.median(np.stack(references) @ view.feature) >= 0.70:
+        return False
+    support = observed_support_plane(projection.pixels, frame)
+    if support is None:
+        return False
+    level, on_plane = support
+    if np.count_nonzero(view.surface.measured & (view.surface.xyz[:, 2] > level + 0.035)) < 8:
+        return False
+    y, x = np.divmod(projection.pixels, frame.raw_depth.shape[1])
+    left, top, right, bottom = view.observation.mask_bbox
+    outside = (x < left - 2) | (x >= right + 2) | (y < top - 2) | (y >= bottom + 2)
+    far_from_view = view.surface.tree.query(track.xyz[projection.rows], distance_upper_bound=0.033)[0]
+    delta = frame.raw_depth.flat[projection.pixels] - projection.depth
+    cleared = on_plane & outside & ~np.isfinite(far_from_view) & (delta >= -0.02)
+    return (np.count_nonzero(cleared) >= max(16, 0.28 * len(projection.pixels))
+            and len(np.unique(projection.cells[cleared])) >= 4)
 
 
 def _extends_shape(track, view, margin):
@@ -986,6 +1027,45 @@ class MapTracker:
             track.state = state
             result.changed_tracks.add(track.local_track_id)
 
+    def review_published_boxes(self, frame, result):
+        if not self.config.review_large_boxes:
+            return
+        for track in self.tracks.values():
+            if track.global_id is None or track.state == "absent":
+                continue
+            reason = track.box_review_reason
+            if not large_box(track.box):
+                track.box_review_votes = 0
+                new_reason = None
+            else:
+                suspect = weak_box_support(track.box, track.xyz)
+                if suspect is None and reason is None:
+                    track.box_review_votes = 0
+                    continue
+                if suspect is not None and reason is not None:
+                    track.box_review_votes = 0
+                    continue
+                clear = large_clear_volume(track.box, frame)
+                if clear is None:
+                    continue
+                new_reason = reason
+                if reason is None:
+                    track.box_review_votes = track.box_review_votes + 1 if clear else 0
+                    if track.box_review_votes >= 3:
+                        new_reason = suspect
+                elif suspect is None and not clear and track.last_seen_ns == frame.stamp_ns:
+                    track.box_review_votes -= 1
+                    if track.box_review_votes <= -3:
+                        new_reason = None
+                else:
+                    track.box_review_votes = 0
+            if reason != new_reason:
+                track.box_review_reason = new_reason
+                track.box_review_votes = 0
+                result.changed_tracks.add(track.local_track_id)
+                result.events.append(dict(type="box_review", track=track.key,
+                                          evidence=new_reason or "geometry_reconfirmed"))
+
     def _needs_revisit(self, track, stamp):
         return (self.config.check_replacement and bool(track.features) and track.global_id is not None
                 and (track.resume_pending or (track.left_view and stamp - track.last_seen_ns >= 750_000_000)))
@@ -1016,9 +1096,10 @@ class MapTracker:
 
     def _check_revisit(self, track, view, projection, frame, result):
         stamp = frame.stamp_ns
-        if not self._needs_revisit(track, stamp):
+        support_conflict = _support_reveals_replacement(track, view, projection, frame)
+        if not support_conflict and not self._needs_revisit(track, stamp):
             return False
-        evidence = _replacement_evidence(track, view, projection)
+        evidence = "conflict" if support_conflict else _replacement_evidence(track, view, projection)
         candidate = track.replacement
         if evidence == "agree":
             return False
@@ -1051,7 +1132,7 @@ class MapTracker:
             elif (evidence == "missing"
                   and (stamp - track.revisit_wait_ns) * 1e-9 > self.config.absence_reset_s):
                 return False
-        presence = dict(evidence="revisit_pending", reason=evidence)
+        presence = dict(evidence="revisit_pending", reason="exposed_support" if support_conflict else evidence)
         if track.presence != presence:
             track.presence = presence
             result.changed_tracks.add(track.local_track_id)
@@ -1498,8 +1579,7 @@ class MapTracker:
         track.resume_pending = False
         track.revisit_wait_ns = None
         track.replacement = None
-        track.negative_hits = 0
-        track.last_negative_ns = None
+        self._reset_negative_presence(track)
         track.pending_move = None
         track.presence = {"evidence": "matched"}
         _remember_feature(track, view, stamp)
@@ -1510,12 +1590,26 @@ class MapTracker:
         if track.global_id is not None:
             result.changed_tracks.add(track.local_track_id)
 
+    @staticmethod
+    def _reset_negative_presence(track):
+        track.negative_hits = 0
+        track.first_negative_ns = track.last_negative_ns = None
+
+    def _expire_negative_presence(self, track, stamp):
+        window = self.config.removal_evidence_window_s
+        if window is None:
+            reference, window = track.last_negative_ns, self.config.absence_reset_s
+        else:
+            reference = track.first_negative_ns
+        if reference is not None and (stamp - reference) * 1e-9 > window:
+            self._reset_negative_presence(track)
+
     def _negative_presence(self, track, stamp):
         config = self.config
-        if track.last_negative_ns is not None and (stamp - track.last_negative_ns) * 1e-9 > config.absence_reset_s:
-            track.negative_hits = 0
-            track.last_negative_ns = None
+        self._expire_negative_presence(track, stamp)
         if track.last_negative_ns is None or (stamp - track.last_negative_ns) * 1e-9 >= config.absence_interval_s:
+            if track.negative_hits == 0:
+                track.first_negative_ns = stamp
             track.negative_hits += 1
             track.last_negative_ns = stamp
         return "absent" if track.negative_hits >= config.absence_checks else "unknown"
@@ -1534,8 +1628,7 @@ class MapTracker:
         if not len(projected.pixels):
             track.left_view = True
             track.presence = {"evidence": "out_of_view"}
-            track.negative_hits = 0
-            track.last_negative_ns = None
+            self._reset_negative_presence(track)
             self._state(track, "out_of_view", result)
             return
         observed = frame.raw_depth.flat[projected.pixels]
@@ -1561,29 +1654,48 @@ class MapTracker:
             else:
                 verified = body_cleared(track.xyz, track.surface.measured, projected.rows[far], track.box)
                 partial_clearance = not verified
+        support_evidence = None
+        if (not verified and track.support is None and not track.box.partial
+                and count >= 14 and n_far >= 0.25 * count and occlusion < 0.15):
+            support_evidence = exposed_support_clearance(projected.pixels, projected.depth, projected.cells,
+                                                         backed, track.xyz[projected.rows, 2], frame)
+        if support_evidence is not None:
+            state = self._negative_presence(track, frame.stamp_ns)
+            track.presence = dict(support_evidence, absence_checks=track.negative_hits)
+            if state == "absent":
+                result.events.append(dict(type="removed", track=track.key, **support_evidence))
+            self._state(track, state, result)
+            return
+        repaired_clear = 0
+        if (not verified and track.support is None and not track.box.partial
+                and np.count_nonzero(projected.measured) < config.min_depth_samples):
+            rows = repaired_surface_clearance(projected.pixels, projected.depth, frame)
+            if (len(rows) >= max(config.min_depth_samples, 0.72 * len(observed))
+                    and len(np.unique(projected.cells[rows])) >= 3
+                    and body_cleared(track.xyz, np.ones(len(track.xyz), dtype=bool), projected.rows[rows], track.box)):
+                repaired_clear = len(rows)
         stamp = frame.stamp_ns
-        if track.last_negative_ns is not None and (stamp - track.last_negative_ns) * 1e-9 > config.absence_reset_s:
-            track.negative_hits = 0
-            track.last_negative_ns = None
-        if verified:
+        if verified or repaired_clear:
             state = self._negative_presence(track, stamp)
-            evidence = "visible_behind"
+            evidence = "repaired_surface_cleared" if repaired_clear else "visible_behind"
         elif partial_clearance:
-            track.negative_hits = 0
-            track.last_negative_ns = None
+            self._reset_negative_presence(track)
             state, evidence = "unknown", "partial_clearance"
         elif occlusion >= 0.38 or np.mean(person) >= 0.45:
-            track.negative_hits = 0
-            track.last_negative_ns = None
+            self._reset_negative_presence(track)
             state, evidence = "occluded", "nearer_surface"
         elif n_same >= config.min_depth_samples and n_same / max(count, 1) >= 0.60:
-            track.negative_hits = 0
-            track.last_negative_ns = None
+            self._reset_negative_presence(track)
             state, evidence = "unknown", "surface_depth_agrees"
         else:
+            self._expire_negative_presence(track, stamp)
             state, evidence = "unknown", "insufficient_depth"
         track.presence = dict(evidence=evidence, projected=len(observed), valid=count, farther=int(n_far),
                               nearer=int(n_near), same=int(n_same), absence_checks=track.negative_hits)
+        if repaired_clear:
+            track.presence["repaired_clearance"] = repaired_clear
+            if state == "absent":
+                result.events.append(dict(type="removed", track=track.key, **track.presence))
         self._state(track, state, result)
 
     def _recent_motion(self, track, stamp):
@@ -1761,7 +1873,8 @@ class MapTracker:
             if track.pending_move and (stamp - track.pending_move[1]) * 1e-9 > self.config.move_max_gap_s:
                 track.pending_move = None
             if (track.replacement is not None
-                    and (stamp - track.replacement.last_seen_ns) * 1e-9 > self.config.absence_reset_s):
+                    and (stamp - track.replacement.last_seen_ns) * 1e-9 >
+                    (self.config.replacement_max_gap_s or self.config.absence_reset_s)):
                 track.replacement = None
         views = _views(frame, self.config)
         # Confirmed departures are history. Only active tracks can keep an ID.
@@ -1771,7 +1884,11 @@ class MapTracker:
         if self.config.check_thin_removal:
             thin_evidence = {track.local_track_id: evidence for track in tracks if track.global_id is not None
                              and (evidence := thin_removal_evidence(track.thin_reference, frame)) is not None}
-        assignable = [track for track in tracks if track.local_track_id not in thin_evidence]
+        # A weaker color change may accompany illumination or depth drift on
+        # a matched instance. Only the stronger test preempts association.
+        confirmed_thin_evidence = {local_id for local_id, item in thin_evidence.items()
+                                   if item["evidence"] == "thin_surface_replaced"}
+        assignable = [track for track in tracks if track.local_track_id not in confirmed_thin_evidence]
         matches, deferred = self._associate(views, assignable, projections, result)
         if self.config.check_replacement:
             held = {row for row, track in matches.items()

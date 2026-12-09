@@ -102,6 +102,8 @@ class RerunVisualizer:
     def _log_map(self, tracker):
         current = {}
         for track in tracker.tracks.values():
+            if getattr(track, "box_review_reason", None) and tracker.config.review_large_boxes:
+                continue
             if track.state == "absent" and not self.options.diagnostics:
                 continue
             if track.global_id is None:
@@ -144,6 +146,7 @@ class RerunVisualizer:
         counts = Counter(track.state for track in tracker.tracks.values())
         states = " · ".join(f"{state.replace('_', ' ')} **{count}**" for state, count in sorted(counts.items()))
         timing_groups = (
+            ("Latency", (("capture_to_mapping", "Capture to mapping"), ("capture_to_rerun", "Capture to Rerun"))),
             ("Totals", (("frame_before_rerun", "Frame before Rerun"), ("frontend_wall", "Front end"),
                         ("rerun_enqueue", "Rerun enqueue"), ("model_init", "Model init"))),
             ("Models", (("yolo", "YOLOE"), ("sam2_encoder", "SAM2 encoder"), ("sam2_decoder", "SAM2 decoder"),
@@ -153,12 +156,14 @@ class RerunVisualizer:
                           ("instance_geometry", "3D geometry"), ("bbox_quality", "Box quality"))),
             ("Mapping", (("input", "Input prep"), ("observations", "Observations"), ("textregion", "TextRegion"),
                          ("textregion_detail", "TextRegion detail"), ("tracking", "Tracking"))),
-            ("Output", (("box_output", "Box packaging"), ("checkpoint_submit", "Checkpoint submit"),
+            ("Output", (("box_review", "Box review"), ("box_output", "Box packaging"), ("checkpoint_submit", "Checkpoint submit"),
                         ("search_publish", "Search index"))),
         )
         lines = [f"Frame **{frame.index}** · source ID **{frame.frame_id}** · **{len(frame.observations)}** 3D observations"]
         if states:
             lines.append(states)
+        if "input_overwrites" in timings:
+            lines.append(f"Input frames replaced before mapping **{timings['input_overwrites']}**")
         for group, stages in timing_groups:
             values = [f"{label} {timings[key]:.1f} ms" for key, label in stages if timings.get(key) is not None]
             if values:

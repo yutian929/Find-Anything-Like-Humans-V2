@@ -12,6 +12,12 @@ _NEIGHBORS = np.array([(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
 _MIN_SAMPLES = 14
 
 
+def _ray_scale(x, y, intrinsics):
+    """Convert optical-axis depth to distance along the camera ray."""
+    pixels = np.column_stack((x, y, np.ones(len(x))))
+    return np.linalg.norm(pixels @ np.linalg.inv(intrinsics).T, axis=1)
+
+
 def body_cleared(xyz, measured, rows, box):
     """Check that cleared rays reach across the body, including at image edges."""
     substantial = box.size >= 0.20
@@ -22,6 +28,87 @@ def body_cleared(xyz, measured, rows, box):
     coordinates = (xyz[rows] - box.center) @ axes(box.yaw)[:, substantial]
     low, high = np.quantile(coordinates, (0.05, 0.95), axis=0)
     return bool(np.all(high - low >= 0.45 * box.size[substantial]))
+
+
+def repaired_surface_clearance(pixels, depth, frame):
+    """Verify free space around a projection whose old depth was mostly repaired."""
+    y, x = np.divmod(pixels, frame.raw_depth.shape[1])
+    height, width = frame.raw_depth.shape
+    inside = np.flatnonzero((x > 0) & (x < width - 1) & (y > 0) & (y < height - 1))
+    if len(inside) < _MIN_SAMPLES:
+        return np.empty(0, dtype=np.intp)
+    dx, dy = _NEIGHBORS.T
+    nx, ny = x[inside, None] + dx, y[inside, None] + dy
+    raw = frame.raw_depth[ny, nx]
+    prior = depth[inside, None]
+    scale = _ray_scale(x[inside], y[inside], frame.K)[:, None]
+    clearance = (raw - prior) * scale
+    farther = np.isfinite(raw) & (clearance > np.maximum(0.14, 0.09 + 0.016 * prior * scale))
+    nearer = np.isfinite(raw) & (raw > 0.1) & (raw < prior - 0.10)
+    if frame.person_mask is not None:
+        nearer |= frame.person_mask[ny, nx]
+    if np.count_nonzero(nearer.any(axis=1)) > 0.10 * len(pixels):
+        return np.empty(0, dtype=np.intp)
+    return inside[farther[:, 4] & (farther.sum(axis=1) >= 7) & ~nearer.any(axis=1)]
+
+
+def observed_support_plane(pixels, frame):
+    """Find a measured horizontal surface continuing around a projected footprint."""
+    height, width = frame.raw_depth.shape
+    y, x = np.divmod(pixels, width)
+    left, right, top, bottom = x.min(), x.max(), y.min(), y.max()
+    span = max(right - left, bottom - top)
+    rim = int(np.clip(span * 0.3, 8, 16))
+    if min(left, top, width - 1 - right, height - 1 - bottom) < rim:
+        return None
+    step = max(3, int(span // 36))
+    u, v = np.meshgrid(np.arange(left - rim, right + rim + 1, step),
+                       np.arange(top - rim, bottom + rim + 1, step))
+    sides = ((u < left) & (v >= top) & (v <= bottom),
+             (u > right) & (v >= top) & (v <= bottom),
+             (v < top) & (u >= left) & (u <= right),
+             (v > bottom) & (u >= left) & (u <= right))
+    border = np.flatnonzero(np.logical_or.reduce(sides))
+    if len(border) < 24:
+        return None
+    u, v = np.r_[u.flat[border], x], np.r_[v.flat[border], y]
+    depth = frame.raw_depth[v, u]
+    valid = np.isfinite(depth) & (depth > 0.1)
+    if frame.person_mask is not None:
+        valid &= ~frame.person_mask[v, u]
+    n = len(border)
+    if np.count_nonzero(valid[:n]) < 0.70 * n:
+        return None
+    rays = np.column_stack((u, v, np.ones(len(u)))) @ np.linalg.inv(frame.K).T
+    pose = frame.T_map_camera
+    heights = (rays @ pose[2, :3]) * depth + pose[2, 3]
+    level = float(np.median(heights[:n][valid[:n]]))
+    on_plane = valid & (np.abs(heights - level) < 0.022)
+    if (np.count_nonzero(on_plane[:n]) < 0.65 * n
+            or sum(np.count_nonzero(on_plane[:n] & side.flat[border]) >= max(4, 0.55 * side.sum())
+                   for side in sides) < 3):
+        return None
+    return level, on_plane[n:]
+
+
+def exposed_support_clearance(pixels, depth, cells, measured, old_height, frame):
+    """Test whether clear rays reach the empty support underneath a modeled body."""
+    support = observed_support_plane(pixels, frame)
+    if support is None:
+        return None
+    level, on_plane = support
+    body = measured & (old_height > level + 0.035)
+    count = np.count_nonzero(body)
+    if count < max(_MIN_SAMPLES, 0.42 * np.count_nonzero(measured)):
+        return None
+    delta = frame.raw_depth.flat[pixels] - depth
+    clear = body & on_plane & (delta > 0.05)
+    confirmed = np.count_nonzero(clear)
+    if (confirmed < 0.76 * count or np.count_nonzero(body & (delta < -0.045)) > 0.10 * count
+            or len(np.unique(cells[clear])) < max(3, 0.65 * len(np.unique(cells[body])))):
+        return None
+    return dict(evidence="exposed_support", projected=len(pixels), body_samples=count, cleared_body=confirmed,
+                support_height_m=round(level, 4))
 
 
 @dataclass(frozen=True)
@@ -120,13 +207,8 @@ def remember_thin_observation(previous: ThinReference | None, observation: Obser
     return ThinReference(old, previous.stable, pending=patch)
 
 
-def _sample(reference: ThinReference | None, frame: Frame):
-    if reference is None or not reference.stable or frame.rgb is None:
-        return None
-    patch = reference.patch
+def _sample(patch: _Patch, frame: Frame):
     pose = frame.T_map_camera
-    if not _similar_view(patch, pose[:3, 3], pose[:3, 2]):
-        return None
     xyz = (patch.xyz - pose[:3, 3]) @ pose[:3, :3]
     if np.any(xyz[:, 2] <= 0.08):
         return None
@@ -143,7 +225,7 @@ def _sample(reference: ThinReference | None, frame: Frame):
     valid = np.isfinite(sensor) & (sensor > 0.1)
     valid_neighborhood = valid.sum(axis=1) >= 6
     minimum = np.min(np.where(valid, sensor, np.inf), axis=1)
-    delta = minimum - xyz[inside, 2]
+    delta = (minimum - xyz[inside, 2]) * _ray_scale(pixels[:, 0], pixels[:, 1], frame.K)
     colors = frame.rgb[ny, nx].astype(np.float32)
     dcolor = colors - patch.rgb[inside, None]
     change = np.sqrt(np.min(np.sum(dcolor * dcolor, axis=2), axis=1))
@@ -154,7 +236,17 @@ def _sample(reference: ThinReference | None, frame: Frame):
 
 def thin_removal_evidence(reference: ThinReference | None, frame: Frame) -> dict | None:
     """Identify a changed surface behind a thin object in a comparable view."""
-    sample = _sample(reference, frame)
+    if reference is None or not reference.stable or frame.rgb is None:
+        return None
+    patch = reference.patch
+    pose = frame.T_map_camera
+    same_heading = _similar_view(patch, pose[:3, 3], pose[:3, 2])
+    # Turning in place moves the projection across the sensor without
+    # appreciably changing the line of sight to a complete world-space patch.
+    same_position = np.linalg.norm(patch.camera_origin - pose[:3, 3]) <= 0.025
+    if not same_heading and (patch.partial or not same_position):
+        return None
+    sample = _sample(patch, frame)
     if sample is None:
         return None
     pixels, delta, change, depth_valid, person = sample
@@ -165,13 +257,26 @@ def thin_removal_evidence(reference: ThinReference | None, frame: Frame) -> dict
         return None
     changed = eligible & (change >= 50.0)
     behind = changed & (delta > 0.008)
-    if (np.count_nonzero(changed) < 0.69 * len(eligible) or
-            np.count_nonzero(behind) < max(8, 0.43 * len(eligible))):
-        return None
+    evidence = "thin_surface_replaced"
+    count = len(eligible)
+    if (not same_heading or np.count_nonzero(changed) < 0.69 * count
+            or np.count_nonzero(behind) < max(8, 0.43 * count)):
+        # Similar-colored support needs broader depth clearance from almost
+        # the same viewpoint and visible change across the old footprint.
+        if patch.partial or not same_position:
+            return None
+        clearance = eligible & (delta > 0.035)
+        changed = eligible & (change >= 24.0)
+        behind = clearance & changed
+        if (np.count_nonzero(clearance) < 0.80 * count
+                or np.count_nonzero(behind) < max(_MIN_SAMPLES, 0.45 * count)
+                or np.any(np.ptp(pixels[behind], axis=0) < 0.55 * np.ptp(pixels[eligible], axis=0))):
+            return None
+        evidence = "thin_surface_low_contrast"
     if len(np.unique(pixels[behind] // 6, axis=0)) < 3:
         return None
     return {
-        "evidence": "thin_surface_replaced",
+        "evidence": evidence,
         "reference_pixels": len(pixels),
         "color_changed": int(np.count_nonzero(changed)),
         "replaced_pixels": int(np.count_nonzero(behind)),

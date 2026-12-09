@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from dataclasses import asdict
@@ -79,6 +80,33 @@ class ParallelL3Tests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 2)
         with sqlite3.connect(self.object_path) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM object_boxes").fetchone()[0], 1)
+
+    def test_slow_object_mapping_consumes_the_latest_frame(self):
+        class SlowAlgorithm(ExampleAlgorithm):
+            def __init__(self):
+                self.timestamps = []
+                self.overwritten = []
+
+            def report_input_overwrites(self, count):
+                self.overwritten.append(count)
+
+            def process_frame(self, frame, grid, previous_objects):
+                self.timestamps.append(frame.timestamp_ns)
+                if len(self.timestamps) == 1:
+                    time.sleep(1.8)
+                return super().process_frame(frame, grid, previous_objects)
+
+        algorithm = SlowAlgorithm()
+        self.cfg["map_maintainer"]["max_frames"] = 2
+        adapter = MockRobotAdapter({"stream_endpoint": self.endpoint})
+        adapter.start()
+        try:
+            self.assertEqual(run_parallel_map_daemon(self.cfg, algorithm), 0)
+        finally:
+            adapter.stop()
+        self.assertEqual(algorithm.overwritten[0], 0)
+        self.assertGreaterEqual(algorithm.overwritten[1], 1)
+        self.assertGreaterEqual(algorithm.timestamps[1] - algorithm.timestamps[0], 1_000_000_000)
 
     def test_runtime_reset_recreates_both_maps_and_snapshot_files(self):
         self.object_path.write_bytes(b"old object db")

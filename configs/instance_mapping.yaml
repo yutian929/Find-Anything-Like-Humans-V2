@@ -89,12 +89,14 @@ tracking:
   absence_checks: 3
   absence_interval_s: 0.18
   absence_reset_s: 1.8
+  removal_evidence_window_s: 6.0  # Time allowed for three distinct clearance checks at the live mapping rate.
   min_depth_samples: 10
   absence_fraction: 0.72
   move_max_m: 0.60
   move_max_gap_s: 0.90
   semantic_weight: 0.0
-  check_replacement: true  # Verify object identity when revisiting an occupied location.
+  check_replacement: true  # Verify changed geometry and appearance before reusing an identity.
+  replacement_max_gap_s: 4.0
   protect_distinct_views: true
   fusion_margin_m: 0.024
   fusion_margin_fraction: 0.075
@@ -103,6 +105,7 @@ tracking:
   guard_part_identity: true
   consolidate_instances: true
   check_thin_removal: true
+  review_large_boxes: true
 
 live:
   output_root: outputs/instance_mapping

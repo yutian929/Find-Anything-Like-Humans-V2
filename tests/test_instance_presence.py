@@ -31,6 +31,71 @@ def sample_scene():
 
 
 class PresenceTests(unittest.TestCase):
+    def test_thin_clearance_uses_world_projection_after_turning_in_place(self):
+        frame, observation = sample_scene()
+        first = remember_thin_observation(None, observation, frame)
+        ref = remember_thin_observation(first, observation, replace(frame, stamp_ns=350_000_000))
+        angle = np.deg2rad(15)
+        c, s = np.cos(angle), np.sin(angle)
+        pose = np.eye(4)
+        pose[:3, :3] = ((c, 0, s), (0, 1, 0), (-s, 0, c))
+        y, x = np.indices(frame.raw_depth.shape)
+        rays = np.stack((x, y, np.ones_like(x)), axis=-1) @ np.linalg.inv(frame.K).T
+        world_z = rays @ pose[2, :3]
+        turned = replace(frame, rgb=np.full_like(frame.rgb, 51), raw_depth=2.08 / world_z,
+                         T_map_camera=pose, observations=[])
+        self.assertEqual(thin_removal_evidence(ref, turned)["evidence"], "thin_surface_low_contrast")
+        self.assertIsNone(thin_removal_evidence(ref, replace(turned, raw_depth=2.0 / world_z)))
+        displaced = pose.copy()
+        displaced[0, 3] = 0.15
+        self.assertIsNone(thin_removal_evidence(ref, replace(turned, T_map_camera=displaced)))
+        cropped = replace(ref, patch=replace(ref.patch, partial=True))
+        self.assertIsNone(thin_removal_evidence(cropped, turned))
+
+    def test_low_contrast_surface_clears_only_without_a_new_match(self):
+        frame, observation = sample_scene()
+        farther = np.full_like(frame.raw_depth, 2.08)
+        changed = np.full_like(frame.rgb, 51)
+        empty = replace(frame, rgb=changed, raw_depth=farther, observations=[])
+        for match in (False, True):
+            with self.subTest(match=match):
+                tracker = MapTracker()
+                for i in range(3):
+                    tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+                # Depth change alone is insufficient.
+                tracker.update(replace(empty, raw_depth=farther, rgb=frame.rgb, index=3, stamp_ns=1_000_000_000))
+                self.assertEqual(tracker.tracks[1].negative_hits, 0)
+                for i in range(4, 7):
+                    update = tracker.update(replace(empty, index=i, stamp_ns=(i + 1) * 250_000_000,
+                                                    observations=[observation] if match else []))
+                track = tracker.tracks[1]
+                if match:
+                    self.assertEqual(update.assignments.get(1), "G1")
+                    self.assertEqual(track.state, "present")
+                else:
+                    self.assertEqual(track.state, "absent")
+                    self.assertEqual(track.presence["evidence"], "thin_surface_low_contrast")
+
+    def test_repaired_surface_needs_broad_current_sensor_clearance(self):
+        frame, _ = sample_scene()
+        repaired = replace(frame, raw_depth=np.zeros_like(frame.raw_depth))
+        depth = np.full_like(frame.raw_depth, 2.30)
+        blocked = depth.copy()
+        blocked[:, :70] = 1.85
+        for sensor, expected in ((repaired.raw_depth, "unknown"), (blocked, "occluded"), (depth, "absent")):
+            with self.subTest(expected=expected):
+                tracker = MapTracker()
+                for i in range(3):
+                    tracker.update(replace(repaired, index=i, stamp_ns=(i + 1) * 250_000_000))
+                self.assertEqual(tracker.tracks[1].surface.measured.sum(), 0)
+                for i in range(3, 6):
+                    tracker.update(replace(repaired, raw_depth=sensor, observations=[], index=i,
+                                           stamp_ns=(i + 1) * 250_000_000))
+                track = tracker.tracks[1]
+                self.assertEqual(track.state, expected)
+                if expected == "absent":
+                    self.assertEqual(track.presence["evidence"], "repaired_surface_cleared")
+
     def test_shallow_removal_needs_a_stable_reference_and_combined_change(self):
         frame, observation = sample_scene()
         first = remember_thin_observation(None, observation, frame)

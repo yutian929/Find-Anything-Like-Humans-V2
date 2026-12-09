@@ -64,6 +64,7 @@ def track_record(track):
         "last_fusion_ns": track.last_fusion_ns, "last_box_refit_ns": track.last_box_refit_ns,
         "box_fitted_revision": track.box_fitted_revision, "combined_span": track.combined_span,
         "settling_geometry": track.settling_geometry,
+        "box_review_reason": track.box_review_reason,
     }
 
 

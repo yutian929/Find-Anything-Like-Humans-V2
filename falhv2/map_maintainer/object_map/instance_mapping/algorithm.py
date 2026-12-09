@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime
 import logging
-from time import monotonic, perf_counter
+from time import monotonic, perf_counter, time_ns
 from typing import Sequence
 
 import cv2
@@ -52,6 +52,10 @@ class InstanceMapAlgorithm:
         self.next_publish = 0.0
         self.completed = 0
         self.events = Counter()
+        self.input_overwrites = 0
+
+    def report_input_overwrites(self, count: int) -> None:
+        self.input_overwrites = count
 
     def __enter__(self):
         config = self.config
@@ -166,7 +170,8 @@ class InstanceMapAlgorithm:
         index = 0 if progress is None else progress.index + 1
 
         frame_started = perf_counter()
-        timings = {}
+        timings = {"capture_to_mapping": (time_ns() - frame.timestamp_ns) / 1e6,
+                   "input_overwrites": self.input_overwrites}
         if self.frontend is None:
             from .frontend.pipeline import InstancePipeline
 
@@ -185,6 +190,9 @@ class InstanceMapAlgorithm:
         started = perf_counter()
         update = self.tracker.update(observations)
         timings["tracking"] = (perf_counter() - started) * 1000
+        started = perf_counter()
+        self.tracker.review_published_boxes(observations, update)
+        timings["box_review"] = (perf_counter() - started) * 1000
         self.progress = MapProgress(index, frame.frame_id, frame.timestamp_ns, map_id)
         self.completed += 1
         if self.store is not None:
@@ -204,7 +212,8 @@ class InstanceMapAlgorithm:
         started = perf_counter()
         boxes: list[ObjectBox] = []
         for track in self.tracker.tracks.values():
-            if track.global_id is None or track.state == "absent":
+            if (track.global_id is None or track.state == "absent"
+                    or (self.tracker.config.review_large_boxes and track.box_review_reason)):
                 continue
             corners = box_corners(track.box)
             if corners.shape != (8, 3) or not np.isfinite(corners).all():
