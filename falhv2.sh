@@ -114,6 +114,7 @@ case "$action" in
         stop dashboard
         exit 1
       fi
+      echo 'Dashboard: http://127.0.0.1:18766/'
     else
       stop dashboard
       echo 'dashboard disabled'

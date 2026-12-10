@@ -1,15 +1,19 @@
 """The dashboard serves a read-only API and never accepts control commands."""
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import ThreadingHTTPServer
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from falhv2.interfaces.web.app import make_handler
+from falhv2.cli import main as cli_main
 
 
 class _Snapshots:
@@ -38,6 +42,20 @@ class _World:
 
 
 class DashboardWebTests(unittest.TestCase):
+    def test_dashboard_command_prints_url_for_running_service(self):
+        health = BytesIO(b'{"status":"ok"}')
+        health.status = 200
+        output = StringIO()
+        with patch("falhv2.cli.urlopen", return_value=health), redirect_stdout(output):
+            self.assertEqual(cli_main(["dashboard"]), 0)
+        self.assertIn("http://127.0.0.1:18766/", output.getvalue())
+
+    def test_dashboard_command_reports_stopped_service(self):
+        error = StringIO()
+        with patch("falhv2.cli.urlopen", side_effect=OSError("offline")), redirect_stderr(error):
+            self.assertEqual(cli_main(["dashboard"]), 1)
+        self.assertIn("bash falhv2.sh up", error.getvalue())
+
     def test_read_routes_and_reject_control_requests(self):
         with TemporaryDirectory() as tmp:
             image = Path(tmp) / "rgb.png"

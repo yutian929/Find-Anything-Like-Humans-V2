@@ -6,8 +6,11 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from urllib.request import urlopen
 
 from falhv2.config import default_config_path
+
+DASHBOARD_URL = "http://127.0.0.1:18766/"
 
 HELP_TEXT = """usage: falhv2 [--config PATH] <command> [args...]
 
@@ -18,6 +21,7 @@ Core services & maps:
   map-daemon                Maintain the object and snapshot maps
   map-reset                 Reset object map and checkpoint (--all also clears snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
+  dashboard                 Show the running dashboard URL
   dashboard-serve            Start read-only dual-map web console
 
 L4 capabilities:
@@ -95,6 +99,21 @@ def _run_map_reset(cfg_path: Path, argv: list[str]) -> int:
     return 0
 
 
+def _show_dashboard(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="falhv2 dashboard", description="Show the running dashboard URL")
+    parser.parse_args(argv)
+    try:
+        with urlopen(DASHBOARD_URL + "api/health", timeout=3.0) as response:
+            online = response.status == 200 and json.load(response).get("status") == "ok"
+    except (OSError, ValueError, TypeError):
+        online = False
+    if not online:
+        print("Dashboard is not running. Start it with: bash falhv2.sh up", file=sys.stderr)
+        return 1
+    print(f"Dashboard: {DASHBOARD_URL}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     cfg_path, args = _extract_global_config(raw_argv)
@@ -112,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "dashboard-serve":
         from falhv2.interfaces.web.app import main as dashboard_main
         return dashboard_main(["--config", str(cfg_path), *remainder])
+
+    if cmd == "dashboard":
+        return _show_dashboard(remainder)
 
     if cmd == "map-reset":
         return _run_map_reset(cfg_path, remainder)

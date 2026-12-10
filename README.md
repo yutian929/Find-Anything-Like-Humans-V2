@@ -170,8 +170,8 @@ bash falhv2.sh up
 # 查看双地图统计与各服务健康状态
 falhv2 status
 
-# 单独启动只读双地图界面（未通过 falhv2.sh up 启动时）
-falhv2 dashboard-serve
+# 显示已运行的地图界面链接
+falhv2 dashboard
 
 # 基于当前 2D 栅格与 3D 物体规划观察锚点
 falhv2 plan-anchors
@@ -199,7 +199,7 @@ falhv2 map-reset
 falhv2 cmd "帮我找蓝色马克杯"
 ```
 
-界面默认随 `bash falhv2.sh up` 启动，开关为 `configs/falhv2.yaml` 的 `dashboard.enabled`；`up --dashboard=true|false`（或 `--no-dashboard`）可覆盖此次启动。刷新间隔由同一段的 `map_refresh_s`（栅格、物体框与锚点）、`cloud_refresh_s`（物体点云）、`pose_refresh_s`（机器人位姿）控制，单位均为秒。修改配置后重启地图界面并刷新浏览器；页面不可见时会暂停请求。
+界面默认随 `bash falhv2.sh up` 启动，启动完成后会打印可点击的 `http://127.0.0.1:18766/`；已启动时运行 `falhv2 dashboard` 也会打印该链接，不会再启动一个服务。开关为 `configs/falhv2.yaml` 的 `dashboard.enabled`；`up --dashboard=true|false`（或 `--no-dashboard`）可覆盖此次启动。刷新间隔由同一段的 `map_refresh_s`（栅格、物体框与锚点）、`cloud_refresh_s`（物体点云）、`pose_refresh_s`（机器人位姿）控制，单位均为秒。修改配置后重启地图界面并刷新浏览器；页面不可见时会暂停请求。
 
 地图界面默认只监听机器人本机 `127.0.0.1:18766`，不发送导航或规划指令。从开发电脑访问时先运行 `ssh -L 18766:127.0.0.1:18766 realman`，再打开 `http://127.0.0.1:18766/`。页面仅保留“FALHv2 地图总览”标题和一张 3D 地图：L2 占据栅格作地面，叠加实例地图 `data/maps/object_map/checkpoint.sqlite3` 的抽样点云、`object.db` 的 3D 框、`snapshot.db` 的锚点以及机器人实时位姿；两个数据库仍独立维护。页面没有点击选中或导航操作。
 
