@@ -179,7 +179,7 @@ falhv2 plan-anchors
 # 查看所有锚点视角及快照新鲜度（fresh / stale / unvisited）
 falhv2 list-anchors
 
-# 向量服务随旧算法移除，待新算法提供向量端口后使用
+# 查询当前物体地图的语义向量（由 map-daemon 提供）
 falhv2 vector-search "蓝色马克杯"
 
 # Valen VLM 视觉后检索（查询 snapshot.db 锚点快照，输出 3D 坐标）

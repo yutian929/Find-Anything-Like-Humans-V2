@@ -42,8 +42,26 @@ def search_response(search, payload, settings=None):
     }
 
 
+def vector_query_response(search, payload, settings=None):
+    if not isinstance(payload, dict) or "query" not in payload:
+        raise ValueError("Provide a text query in the query field")
+    include_candidates = payload.get("include_candidates", False)
+    if type(include_candidates) is not bool:
+        raise ValueError("include_candidates must be a boolean")
+    if include_candidates:
+        raise ValueError("include_candidates is not supported by the instance map")
+
+    query = {"text": payload["query"], "top": payload.get("top_k", 5)}
+    query.update({key: payload[key] for key in ("threshold", "use_templates", "include_absent")
+                  if key in payload})
+    return search_response(search, query, settings)
+
+
 @contextmanager
-def serve_api(search, host, port, *, settings=None):
+def serve_api(search, host, port, *, settings=None, vector_query=False):
+    route = "/v1/vector_query" if vector_query else "/api/query"
+    respond = vector_query_response if vector_query else search_response
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(10)
@@ -57,8 +75,14 @@ def serve_api(search, host, port, *, settings=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self):
+            if vector_query and self.path == "/health":
+                self._json(200, {"status": "ok"})
+            else:
+                self.send_error(501, "Unsupported method ('GET')")
+
         def do_POST(self):
-            if self.path != "/api/query":
+            if self.path != route:
                 self._json(404, {"error": "Unknown endpoint"})
                 return
             try:
@@ -66,7 +90,7 @@ def serve_api(search, host, port, *, settings=None):
                 if not 0 < length <= 16384:
                     raise ValueError("Provide a JSON body of up to 16 KiB")
                 payload = json.loads(self.rfile.read(length))
-                response = search_response(search, payload, settings)
+                response = respond(search, payload, settings)
             except (ValueError, RecursionError) as exc:
                 self._json(400, {"error": str(exc)})
             except Exception:
@@ -79,6 +103,8 @@ def serve_api(search, host, port, *, settings=None):
         server = ThreadingHTTPServer((host, port), Handler)
     except OSError as exc:
         if exc.errno == EADDRINUSE:
+            if vector_query:
+                raise SystemExit(f"Vector query API port {host}:{port} is already in use.") from None
             raise SystemExit(
                 f"Semantic query API port {host}:{port} is already in use. "
                 "Choose a different --api-port or omit --api-port to start only the web viewer."
@@ -88,7 +114,7 @@ def serve_api(search, host, port, *, settings=None):
     with server:
         worker = Thread(target=server.serve_forever, name="semantic-search-api", daemon=True)
         worker.start()
-        print(f"Semantic query API: http://{host}:{server.server_port}/api/query", flush=True)
+        print(f"Semantic query API: http://{host}:{server.server_port}{route}", flush=True)
         try:
             yield
         finally:

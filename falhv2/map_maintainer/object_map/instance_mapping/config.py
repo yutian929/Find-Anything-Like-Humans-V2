@@ -59,6 +59,7 @@ class SearchOptions:
     host: str = "127.0.0.1"
     port: int = 8080
     api_port: int | None = None
+    vector_api_port: int | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,9 @@ class AppConfig:
             raise ValueError("Live text search requires textregion.enabled")
         if self.search.http_enabled and self.search.api_port is None:
             raise ValueError("semantic_search.http_enabled requires api_port")
+        port = self.search.vector_api_port
+        if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError("semantic_search.vector_api_port must be a TCP port or null")
         if not isfinite(self.search.refresh_hz) or self.search.refresh_hz <= 0:
             raise ValueError("semantic_search.refresh_hz must be positive")
 

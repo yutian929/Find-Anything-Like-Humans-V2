@@ -157,6 +157,7 @@ object_map:
     host: 127.0.0.1
     port: 8080
     api_port: 8081
+    vector_api_port: 18761  # Loopback endpoint for falhv2 vector-search. Set null to disable.
     device: cuda  # For serving saved maps. Live search reuses textregion.device.
     refresh_hz: 2.0
     point_size: 0.008

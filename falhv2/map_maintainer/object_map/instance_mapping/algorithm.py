@@ -83,17 +83,23 @@ class InstanceMapAlgorithm:
                 _LOG.info("Instance map database %s", path)
 
             search = config.search
-            if search.viser_enabled or search.http_enabled:
+            vector_api_enabled = self.encoder is not None and search.vector_api_port is not None
+            if search.viser_enabled or search.http_enabled or vector_api_enabled:
                 self.search = LiveSearch(self.encoder)
                 self.search.publish(self.tracker, load_geometry=search.viser_enabled)
+            if search.http_enabled or vector_api_enabled:
+                from .debug.http import serve_api
+
                 if search.http_enabled:
-                    from .debug.http import serve_api
-
                     stack.enter_context(serve_api(self.search, search.host, search.api_port, settings=search))
-                if search.viser_enabled:
-                    from .debug.search_viewer import open_search
+                if vector_api_enabled:
+                    stack.enter_context(serve_api(
+                        self.search, "127.0.0.1", search.vector_api_port, settings=search, vector_query=True,
+                    ))
+            if search.viser_enabled:
+                from .debug.search_viewer import open_search
 
-                    stack.enter_context(open_search(self.search, search, live=True))
+                stack.enter_context(open_search(self.search, search, live=True))
 
             if config.rerun.mode != "off":
                 from .debug.live_rerun import LiveRerun
