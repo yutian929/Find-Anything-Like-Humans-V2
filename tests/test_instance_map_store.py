@@ -1,5 +1,7 @@
 from contextlib import closing
+from functools import partial
 from dataclasses import replace
+import json
 import multiprocessing
 from pathlib import Path
 import sqlite3
@@ -11,6 +13,9 @@ import numpy as np
 from falhv2.map_maintainer.object_map.instance_mapping.storage.map_store import MapProgress, MapStore
 from falhv2.map_maintainer.object_map.instance_mapping.storage.checkpoint import decode_arrays
 from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import MapTracker, Update
+from falhv2.map_maintainer.object_map.instance_mapping.debug.http import vector_query_response
+from falhv2.map_maintainer.object_map.instance_mapping.semantics.search import LiveSearch
+from falhv2.search_artifacts import export_vector_result
 from test_instance_tracking import capture, observation
 
 
@@ -61,6 +66,45 @@ class MapStoreTests(unittest.TestCase):
                 store.save(tracker, progress, changed_tracks=update.changed_tracks)
             store.save(tracker, progress, changed_tracks=(), final=True)
         return tracker.tracks[1], view
+
+    def test_evidence_is_shared_persisted_and_exported_on_demand(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "checkpoint.sqlite3"
+            observations = [observation(1, -0.6, feature=(1, 0)), observation(2, 0.6, feature=(1, 0))]
+            tracker = MapTracker()
+            with MapStore(path, 0.5, None) as store:
+                for index in range(4):
+                    frame = capture(index, observations, 2)
+                    update = tracker.update(frame)
+                    progress = MapProgress(index, frame.frame_id, frame.stamp_ns)
+                    store.save(tracker, progress, final=True, frame=frame, assignments=update.assignments)
+                self.assertEqual(len(list((root / "evidence").rglob("*.jpg"))), 1)
+
+            restored = MapTracker()
+            with MapStore(path, 0.5, None, resume=True) as store:
+                store.restore(restored)
+                evidence = store.read_evidence([1, 2])
+                self.assertEqual(evidence[1][0], evidence[2][0])
+                self.assertEqual(tuple(evidence[1][1]["bbox_xyxy_px"]), observations[0].mask_bbox)
+                self.assertEqual(tuple(evidence[2][1]["bbox_xyxy_px"]), observations[1].mask_bbox)
+                class Encoder:
+                    def encode_text(self, text):
+                        return np.array([[1.0, 0.0]])
+                search = LiveSearch(Encoder())
+                search.publish(restored, load_geometry=False)
+                exporter = partial(export_vector_result, root / "outputs", store.read_evidence)
+                payload = {"query": "object", "use_templates": False}
+                skipped = vector_query_response(search, {**payload, "export": False}, exporter=exporter)
+                self.assertFalse((root / "outputs").exists())
+                result = vector_query_response(search, payload, exporter=exporter)
+                self.assertEqual(result["matched_ids"], skipped["matched_ids"])
+                self.assertEqual(set(result["matched_ids"]), {1, 2})
+                report = Path(result["result_json_path"])
+                self.assertEqual(report.parent.parent.name, "vector")
+                self.assertEqual(json.loads(report.read_text())["matched_ids"], result["matched_ids"])
+                for row in result["results"]:
+                    self.assertTrue(Path(row["evidence"]["bbox_path"]).is_file())
 
     def test_resume_preserves_features_and_verifies_first_observation(self):
         with TemporaryDirectory() as directory:

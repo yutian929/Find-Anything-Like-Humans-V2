@@ -7,9 +7,11 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 import json
 from pathlib import Path
 import sqlite3
-from time import monotonic, time_ns
+from threading import Lock
+from time import monotonic, perf_counter, time_ns
 
 from .checkpoint import decode_arrays, encode_arrays, restore_track, track_arrays, track_record
+from .evidence import EvidenceStore
 from .snapshot import _numpy_json
 
 
@@ -80,6 +82,9 @@ class MapStore:
         self._future = None
         self._failure = None
         self._next_capture = 0.0
+        self._evidence_lock = Lock()
+        self._closed = False
+        self.evidence_capture_ms = 0.0
 
     def __enter__(self):
         with ExitStack() as stack:
@@ -113,6 +118,7 @@ class MapStore:
                     self._connection.execute("INSERT INTO map_meta (singleton, encoder_json) VALUES (1, ?)",
                                              (self.encoder,))
                     self._connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self.evidence = EvidenceStore(self.path, self._connection)
             self._executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="map-sqlite"))
             self._resources = stack.pop_all()
         return self
@@ -121,7 +127,9 @@ class MapStore:
         try:
             self._collect(wait=True)
         finally:
-            self._resources.close()
+            with self._evidence_lock:
+                self._closed = True
+                self._resources.close()
 
     def restore(self, tracker):
         meta = self._connection.execute(
@@ -157,8 +165,9 @@ class MapStore:
                 self._failure = OSError(f"Could not commit instance map to {self.path}: {exc}")
                 raise self._failure from exc
 
-    def save(self, tracker, progress, *, changed_tracks=None, final=False):
+    def save(self, tracker, progress, *, changed_tracks=None, final=False, frame=None, assignments=None):
         """Accumulate local IDs until submission. None scans a caller-built tracker."""
+        self.evidence_capture_ms = 0.0
         self._collect(wait=final)
         if self._failure is not None:
             raise self._failure
@@ -193,13 +202,22 @@ class MapStore:
             changes.append((gid, local_id, current, box, arrays))
             self._records[local_id] = (gid, current)
         counters = tracker._next_track_id, tracker._next_global_id
-        self._future = self._executor.submit(self._commit, changes, removed, counters, dict(tracker.aliases), progress)
+        started = perf_counter()
+        evidence_frame = self.evidence.capture(tracker, frame, assignments or {})
+        self.evidence_capture_ms = (perf_counter() - started) * 1000
+        self._future = self._executor.submit(
+            self._commit, changes, removed, counters, dict(tracker.aliases), progress, evidence_frame,
+        )
         self._pending.clear()
         self._next_capture = now + self.interval_s
         if final:
             self._collect(wait=True)
 
-    def _commit(self, changes, removed, counters, aliases, progress):
+    def read_evidence(self, ids):
+        with self._evidence_lock:
+            return {} if self._closed else self.evidence.read(self._connection, ids)
+
+    def _commit(self, changes, removed, counters, aliases, progress, evidence_frame):
         boxes, records, payloads = [], [], []
         for gid, local_id, record, box, arrays in changes:
             records.append((gid, local_id, _json(record)))
@@ -207,7 +225,8 @@ class MapStore:
                 boxes.append(box)
             if arrays is not None:
                 payloads.append((gid, encode_arrays(arrays)))
-        with self._connection as db:
+        jpg = self.evidence.encode(evidence_frame)
+        with self._evidence_lock, self._connection as db:
             db.executemany("DELETE FROM instance_boxes WHERE id=?", ((gid,) for gid in removed))
             db.executemany(
                 """INSERT INTO instance_boxes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -230,4 +249,6 @@ class MapStore:
                 (progress.index, progress.frame_id, progress.stamp_ns, progress.pose_map_id,
                  time_ns(), *counters, _json(aliases)),
             )
+            updated = self.evidence.write(evidence_frame, jpg, db)
+        self.evidence.committed(updated, removed)
         return progress

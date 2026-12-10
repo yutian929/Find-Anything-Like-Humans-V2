@@ -1,0 +1,88 @@
+"""Write search reports under the shared search output directory."""
+
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
+import re
+from time import perf_counter
+from uuid import uuid4
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def create_result_dir(output_root, kind, query):
+    slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", query)[:24].strip("_") or "query"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    directory = Path(output_root).expanduser().resolve() / "searches" / kind / f"{stamp}_{slug}_{uuid4().hex[:6]}"
+    directory.mkdir(parents=True)
+    return directory
+
+
+def write_result(directory, result):
+    path = directory / "result.json"
+    result["result_json_path"] = str(path)
+    path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _annotate(rgb, bbox_path, query, row, metadata):
+    from io import BytesIO
+
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    with Image.open(BytesIO(rgb)) as original:
+        image = Image.new("RGB", (original.width, original.height + 36), "#162437")
+        image.paste(original.convert("RGB"))
+    draw = ImageDraw.Draw(image)
+    x0, y0, x1, y1 = metadata["bbox_xyxy_px"]
+    draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline="#ffd34a", width=3)
+    timestamp = datetime.fromtimestamp(metadata["timestamp_ns"] / 1e9, timezone.utc)
+    caption = f"G{row['id']}  {row['score']:.4f}  |  {timestamp:%Y-%m-%d %H:%M:%S} UTC"
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 15, index=2)
+        caption = f"历史观测  |  {query[:15]}  |  {caption}"
+    except OSError:
+        font = ImageFont.load_default(size=15)
+    draw.text((8, image.height - 30), caption, font=font, fill="white")
+    bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+    if not cv2.imwrite(str(bbox_path), bgr):
+        raise OSError(f"Could not write {bbox_path}")
+
+
+def export_vector_result(output_root, read_evidence, query, result):
+    started = perf_counter()
+    try:
+        directory = create_result_dir(output_root, "vector", query)
+        images = read_evidence(result["matched_ids"]) if result["matched_ids"] else {}
+        matched = set(result["matched_ids"])
+        image_bytes = 0
+        for row in result["results"]:
+            gid = row["id"]
+            if gid not in matched:
+                continue
+            if gid not in images:
+                row["evidence"] = {"status": "unavailable"}
+                continue
+            rgb, metadata = images[gid]
+            instance_dir = directory / f"G{gid}"
+            instance_dir.mkdir()
+            rgb_path, bbox_path = instance_dir / "rgb.jpg", instance_dir / "bbox.png"
+            _annotate(rgb, bbox_path, query, row, metadata)
+            rgb_path.write_bytes(rgb)
+            image_bytes += len(rgb) + bbox_path.stat().st_size
+            row["evidence"] = {
+                **metadata, "status": "available", "source": "saved_observation",
+                "rgb_path": str(rgb_path), "bbox_path": str(bbox_path),
+            }
+        result["export"] = {
+            "image_bytes": image_bytes,
+            "elapsed_ms": round((perf_counter() - started) * 1000, 2),
+        }
+        write_result(directory, result)
+    except OSError:
+        _LOG.warning("Vector search results could not be exported", exc_info=True)
+        result.pop("result_json_path", None)
+        result["export_error"] = "Could not write vector search artifacts; see server log"

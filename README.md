@@ -166,6 +166,8 @@ bash falhv2.sh up
 
 ### 4. 常用命令
 
+向量和视觉检索默认分别导出到 `outputs/searches/vector/` 和 `outputs/searches/visual/`。两条命令都可加 `--no-export`。向量检索只为过阈值且有代表图的实例导出标注，照片上标有拍摄时间。批量请求向量接口时可传 `"export": false` 跳过导出。
+
 ```bash
 # 查看双地图统计与各服务健康状态
 falhv2 status
@@ -181,6 +183,7 @@ falhv2 list-anchors
 
 # 查询当前物体地图的语义向量（由 map-daemon 提供）
 falhv2 vector-search "蓝色马克杯"
+# 只输出 JSON 时加 --no-export
 
 # Valen VLM 视觉后检索（查询 snapshot.db 锚点快照，输出 3D 坐标）
 falhv2 visual-search "蓝色马克杯"

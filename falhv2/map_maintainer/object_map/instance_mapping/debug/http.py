@@ -42,7 +42,7 @@ def search_response(search, payload, settings=None):
     }
 
 
-def vector_query_response(search, payload, settings=None):
+def vector_query_response(search, payload, settings=None, *, exporter=None):
     if not isinstance(payload, dict) or "query" not in payload:
         raise ValueError("Provide a text query in the query field")
     include_candidates = payload.get("include_candidates", False)
@@ -51,16 +51,21 @@ def vector_query_response(search, payload, settings=None):
     if include_candidates:
         raise ValueError("include_candidates is not supported by the instance map")
 
+    export = payload.get("export", True)
+    if type(export) is not bool:
+        raise ValueError("export must be a boolean")
     query = {"text": payload["query"], "top": payload.get("top_k", 5)}
     query.update({key: payload[key] for key in ("threshold", "use_templates", "include_absent")
                   if key in payload})
-    return search_response(search, query, settings)
+    result = search_response(search, query, settings)
+    if export and exporter is not None:
+        exporter(query["text"], result)
+    return result
 
 
 @contextmanager
-def serve_api(search, host, port, *, settings=None, vector_query=False):
+def serve_api(search, host, port, *, settings=None, vector_query=False, exporter=None):
     route = "/v1/vector_query" if vector_query else "/api/query"
-    respond = vector_query_response if vector_query else search_response
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -90,7 +95,10 @@ def serve_api(search, host, port, *, settings=None, vector_query=False):
                 if not 0 < length <= 16384:
                     raise ValueError("Provide a JSON body of up to 16 KiB")
                 payload = json.loads(self.rfile.read(length))
-                response = respond(search, payload, settings)
+                if vector_query:
+                    response = vector_query_response(search, payload, settings, exporter=exporter)
+                else:
+                    response = search_response(search, payload, settings)
             except (ValueError, RecursionError) as exc:
                 self._json(400, {"error": str(exc)})
             except Exception:

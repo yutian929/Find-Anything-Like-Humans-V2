@@ -1,19 +1,16 @@
 """Two-stage Valen post-retrieval over snapshot.db images."""
 from __future__ import annotations
 
-from datetime import datetime
-import json
 import math
 from pathlib import Path
-import re
 from typing import Any, Sequence
-import uuid
 
 import cv2
 import numpy as np
 
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+from falhv2.search_artifacts import create_result_dir, write_result
 
 
 def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: dict[str, Any]) -> list[float] | None:
@@ -141,12 +138,7 @@ def search_snapshots_in_db(
     db = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
     audit: list[dict[str, Any]] = []
 
-    slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", query)[:24].strip("_") or "query"
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    result_dir: Path | None = None
-    if output_root is not None:
-        result_dir = Path(output_root).expanduser().resolve() / "searches" / f"{stamp}_{slug}_{uuid.uuid4().hex[:6]}"
-        result_dir.mkdir(parents=True, exist_ok=True)
+    result_dir = create_result_dir(output_root, "visual", query) if output_root is not None else None
 
     with db.pin_snapshots_for_search(only_views=only_views) as (plan_info, views, latest_group, history_group):
         unvisited = [[v["station_index"], v["yaw_index"]] for v in views if v["status"] == "unvisited"]
@@ -210,8 +202,6 @@ def search_snapshots_in_db(
                 break
 
     if result_dir is not None:
-        result_json_path = result_dir / "result.json"
-        result_json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        result["result_json_path"] = str(result_json_path)
+        write_result(result_dir, result)
 
     return result

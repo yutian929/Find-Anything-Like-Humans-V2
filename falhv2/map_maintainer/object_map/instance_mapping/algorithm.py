@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime
+from functools import partial
 import logging
 from time import monotonic, perf_counter, time_ns
 from typing import Sequence
@@ -13,7 +14,9 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from falhv2.map_maintainer.object_map.contracts import ObjectBox, ObjectMapUpdate
+from falhv2.paths import resolve_path
 from falhv2.robot_adapter.models import GridData, RGBDFrame
+from falhv2.search_artifacts import export_vector_result
 
 from .config import AppConfig, load_config
 from .frontend.observations import collect_observations, mask_cells
@@ -31,8 +34,9 @@ _LOG = logging.getLogger(__name__)
 
 
 class InstanceMapAlgorithm:
-    def __init__(self, config: AppConfig):
+    def __init__(self, config: AppConfig, *, output_root="outputs"):
         self.config = config
+        self.output_root = resolve_path(output_root)
         tracking = TrackerConfig(**config.tracking)
         if tracking.semantic_weight and not config.textregion.enabled:
             raise ValueError("tracking.semantic_weight requires textregion.enabled")
@@ -93,8 +97,10 @@ class InstanceMapAlgorithm:
                 if search.http_enabled:
                     stack.enter_context(serve_api(self.search, search.host, search.api_port, settings=search))
                 if vector_api_enabled:
+                    read_evidence = self.store.read_evidence if self.store is not None else _no_evidence
+                    exporter = partial(export_vector_result, self.output_root, read_evidence)
                     stack.enter_context(serve_api(
-                        self.search, "127.0.0.1", search.vector_api_port, settings=search, vector_query=True,
+                        self.search, "127.0.0.1", search.vector_api_port, settings=search, vector_query=True, exporter=exporter,
                     ))
             if search.viser_enabled:
                 from .debug.search_viewer import open_search
@@ -205,7 +211,9 @@ class InstanceMapAlgorithm:
         self.completed += 1
         if self.store is not None:
             started = perf_counter()
-            self.store.save(self.tracker, self.progress, changed_tracks=update.changed_tracks)
+            self.store.save(self.tracker, self.progress, changed_tracks=update.changed_tracks,
+                            frame=observations, assignments=update.assignments)
+            timings["evidence_capture"] = self.store.evidence_capture_ms
             timings["checkpoint_submit"] = (perf_counter() - started) * 1000
         if self.config.live.save_snapshot:
             self.events.update(event.get("type", event.get("event", "other")) for event in update.events)
@@ -235,5 +243,12 @@ class InstanceMapAlgorithm:
         return {"frame_id": frame.frame_id, "timestamp_ns": frame.timestamp_ns, "boxes": boxes}
 
 
+def _no_evidence(_ids):
+    return {}
+
+
 def create_algorithm(config):
-    return InstanceMapAlgorithm(load_config(config["object_map"], models_dir=config.get("models_dir")))
+    return InstanceMapAlgorithm(
+        load_config(config["object_map"], models_dir=config.get("models_dir")),
+        output_root=config.get("outputs_dir", "outputs"),
+    )

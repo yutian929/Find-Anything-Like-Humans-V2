@@ -8,6 +8,7 @@ import shutil
 
 from falhv2.config import load_config
 from falhv2.map_maintainer.object_map.instance_mapping.config import load_config as load_object_config
+from falhv2.map_maintainer.object_map.instance_mapping.storage.evidence import evidence_dir
 from falhv2.paths import resolve_path, runtime_root
 
 
@@ -37,6 +38,7 @@ def targets(config_path: Path, include_backups: bool = False) -> tuple[Path, Pat
     live_output = _within(root, resolve_path(config.l3["object_map"]["live"]["output_root"]))
 
     paths = [*_db_files(object_db), *_db_files(snapshot_db), *_db_files(checkpoint),
+             _within(root, evidence_dir(checkpoint)),
              snapshot_db.with_name(snapshot_db.name + ".plan-changed"), snapshot_dir,
              output_dir, live_output]
     legacy_root = root / "data" / "instance_mapping"

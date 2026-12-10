@@ -66,7 +66,8 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "threshold": {"type": "number", "description": "Raw cosine similarity threshold (default 0.10)."},
                     "use_templates": {"type": "boolean", "description": "Whether to ensemble prompt templates (default false)."},
                     "include_absent": {"type": "boolean", "description": "Include instances currently marked absent (default false)."},
-                    "include_candidates": {"type": "boolean", "description": "Also return unpromoted candidate instances (default false)."},
+                    "include_candidates": {"type": "boolean", "description": "Reserved candidate flag. Must be false."},
+                    "export": {"type": "boolean", "description": "Write a report and annotated evidence when available (default true)."},
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -207,6 +208,8 @@ class CapabilityRegistry:
     def reset_maps(self, *, reset_snapshots: bool = False) -> dict[str, Any]:
         from fcntl import LOCK_EX, LOCK_NB, flock
         from falhv2.map_maintainer.object_map.instance_mapping.config import load_config as load_object_map_config
+        from falhv2.map_maintainer.storage.fast_writer import remove_instance_checkpoint
+
         checkpoint = load_object_map_config(
             self.system_config.l3["object_map"], models_dir=self.system_config.runtime["models_dir"]
         ).map_database.path
@@ -217,8 +220,7 @@ class CapabilityRegistry:
                 flock(lock, LOCK_EX | LOCK_NB)
             except BlockingIOError as exc:
                 raise RuntimeError("Stop the L3 map daemon before resetting the object map") from exc
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                checkpoint.with_name(checkpoint.name + suffix).unlink(missing_ok=True)
+            remove_instance_checkpoint(checkpoint)
             result: dict[str, Any] = {"object_map": self.objects.reset_boxes()}
             self.snapshots.mark_all_stale("object_map_reset")
             if reset_snapshots:
@@ -271,6 +273,7 @@ class CapabilityRegistry:
         bbox_min: float | None = None,
         only_views: list[list[int]] | list[tuple[int, int]] | None = None,
         valen_client_override: Any = None,
+        export: bool = True,
     ) -> dict[str, Any]:
         v_cfg = self.cfg.get("visual-search", {})
         p_min = float(v_cfg.get("predicate_min", 0.65)) if predicate_min is None else float(predicate_min)
@@ -291,7 +294,7 @@ class CapabilityRegistry:
             bbox_min=b_min,
             only_views=view_tuples,
             batch_size=int(v_cfg.get("batch_size", 4)),
-            output_root=self.outputs_dir,
+            output_root=self.outputs_dir if export else None,
         )
 
     def vector_query(
@@ -303,11 +306,12 @@ class CapabilityRegistry:
         use_templates: bool = False,
         include_absent: bool = False,
         include_candidates: bool = False,
+        export: bool = True,
     ) -> dict[str, Any]:
         from .vector_search import query_vectors
         return query_vectors(self.cfg.get("vector-search", {}), query, top_k=top_k,
             threshold=threshold, use_templates=use_templates,
-            include_absent=include_absent, include_candidates=include_candidates)
+            include_absent=include_absent, include_candidates=include_candidates, export=export)
 
     def get_robot_pose(self) -> dict[str, Any]:
         from .navigation import get_robot_pose

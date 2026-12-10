@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_valen.add_argument("--query", "-q", required=True, help="Target object description")
     p_valen.add_argument("--predicate-min", type=float, default=None)
     p_valen.add_argument("--bbox-min", type=float, default=None)
+    p_valen.add_argument("--no-export", action="store_true")
 
     p_vec = sub.add_parser("vector-query", help="Independent Fast-System search: query live SigLIP2 object embeddings")
     p_vec.add_argument("--query", "-q", required=True, help="Target object description")
@@ -56,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vec.add_argument("--use-templates", action="store_true")
     p_vec.add_argument("--include-absent", action="store_true")
     p_vec.add_argument("--include-candidates", action="store_true")
+    p_vec.add_argument("--no-export", action="store_true")
 
     sub.add_parser("pose", help="Read live L2 robot base pose (map <- base_footprint) and speed via ROS2")
 
@@ -139,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.query,
                 predicate_min=args.predicate_min,
                 bbox_min=args.bbox_min,
+                export=not args.no_export,
             )
         )
     elif cmd == "vector-query":
@@ -150,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                 use_templates=args.use_templates,
                 include_absent=args.include_absent,
                 include_candidates=args.include_candidates,
+                export=not args.no_export,
             )
         )
     elif cmd == "pose":
