@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .shape import panel_normal
+
 
 @dataclass
 class Consolidation:
@@ -29,7 +31,6 @@ class _Reference:
     depth: np.ndarray | None = None
     motion_ns: int | None = None
     stamp_ns: int | None = None
-    dilated_mask: np.ndarray | None = None
     mask_bounds: tuple[int, int, int, int] | None = None
 
 
@@ -46,10 +47,6 @@ class _IndependentViews:
     motion: tuple[int | None, int | None]
     last: int
     frames: int = 1
-
-
-def _scale(box):
-    return float(np.linalg.norm(box.size))
 
 
 def _clip_gap(first, second):
@@ -119,50 +116,64 @@ def _same_pixel_footprint(reference, view, frame):
     return overlap >= 0.86 * (dims_a.prod() + dims_b.prod() - overlap)
 
 
-def _flush_patch(parent, parent_box, child, child_box, mask_overlap):
-    """A small surface marking can duplicate a larger upright detection."""
-    if (parent_box.size[2] < 0.14 or _scale(child_box) >= min(0.135, 0.38 * _scale(parent_box))
-            or mask_overlap < 0.70 or _contained_fraction(parent, child, 0.022) < 0.82):
+def _surface_patch(parent, parent_box, child, child_box, mask_overlap):
+    """A fragment must be both inside the silhouette and on the measured surface."""
+    if (mask_overlap < 0.78 or child_box.diagonal > 0.42 * parent_box.diagonal
+            or len(child.measured_xyz) < max(5, 0.5 * len(child.xyz)) or not len(parent.measured_xyz)):
         return False
-    return _overlap(parent.tree, child.xyz, 0.019) >= 0.70
+    rows = _sample(np.flatnonzero(child.measured))
+    points = child.xyz[rows]
+    distances, neighbors = parent.measured_tree.query(points, distance_upper_bound=0.025)
+    supported = np.isfinite(distances)
+    if supported.mean() < 0.76:
+        return False
+    # The same physical patch has consistent range and local appearance.
+    # A nearby object can lie parallel to a table, shelf, or wall.
+    nearest = neighbors[supported]
+    offsets = points[supported] - parent.measured_xyz[nearest]
+    if np.linalg.norm(np.median(offsets, axis=0)) > 0.013:
+        return False
+    color = parent.colors[parent.measured][nearest].astype(np.int16)
+    difference = np.max(np.abs(color - child.colors[rows[supported]]), axis=1)
+    return np.median(difference) < 36
 
 
-def _simultaneous_patch(parent, child, child_box, overlap):
-    """Check a small attachment against a whole observation from the same camera."""
-    parent_box = parent.observation.box
-    size = _scale(parent_box)
-    if (overlap < 0.90 or parent_box.partial or parent_box.size[2] < 0.15
-            or _scale(child.observation.box) > min(0.094, 0.31 * size)
-            or _scale(child_box) > min(0.11, 0.36 * size)):
-        return False
-    return (_contained_fraction(parent.surface, child.surface, 0.026) >= 0.80
-            and _overlap(parent.surface.tree, child.surface.xyz, 0.022) >= 0.78)
+def _plane_normal(box):
+    return panel_normal(box, min_width=0.14, min_length=0.14,
+                        max_thickness_fraction=0.45, max_thickness=0.125)
 
 
 def _flat_duplicate(parent, parent_box, child, child_box, view, approximate):
-    """A planar object split into two observations at the image boundary."""
+    """Check coplanar overlap in the plane's own coordinates."""
     if approximate < 0.56:
         return False
-    for box in (parent_box, child_box, view.observation.box):
-        if not _flat_profile(box):
-            return False
-    if abs(np.median(parent.xyz[:, 2]) - np.median(child.xyz[:, 2])) > 0.024:
+    normal = _plane_normal(parent_box)
+    if normal is None:
         return False
-    if np.max(np.abs(np.median(parent.colors, axis=0) - np.median(child.colors, axis=0))) > 32:
+    for box in (child_box, view.observation.box):
+        other = _plane_normal(box)
+        if other is None or abs(normal @ other) < 0.96:
+            return False
+    # Surface point counts concentrate near the sensor. A smaller flat object
+    # can explain many of its support's points while covering little of its area.
+    area = np.prod(np.sort(parent_box.size)[1:])
+    other_area = np.prod(np.sort(child_box.size)[1:])
+    if min(area, other_area) < 0.50 * max(area, other_area):
+        return False
+    if abs(np.median(parent.xyz @ normal) - np.median(child.xyz @ normal)) > 0.024:
+        return False
+    if np.max(np.abs(parent.median_color - child.median_color)) > 32:
         return False
     tight = _overlap(parent.tree, child.xyz, 0.042)
     reciprocal = _overlap(child.tree, parent.xyz, 0.042)
     return min(tight, reciprocal) >= 0.46 and max(tight, reciprocal) >= 0.64
 
 
-def _flat_profile(box):
-    return box.size[2] <= 0.125 and min(box.size[:2]) >= 0.14 and max(box.size[:2]) >= 0.24
-
-
 class Consolidator:
     """Find repeated whole-object evidence without blending old partial geometry."""
 
-    def __init__(self):
+    def __init__(self, voxel_m=0.025):
+        self.voxel_m = voxel_m
         self._votes: dict[tuple[int, int], _Vote] = {}
         self._separate: dict[tuple[int, int], int] = {}
         self._independent: dict[tuple[int, int], _IndependentViews] = {}
@@ -174,25 +185,33 @@ class Consolidator:
     def _pair_key(first, second):
         return tuple(sorted((first.local_track_id, second.local_track_id)))
 
-    def _birth(self, track, frame, view):
-        key = track.local_track_id
-        reference = self._origins.get(key)
-        if reference is not None and reference.motion_ns != track.last_motion_ns:
-            self._aliases.pop(key, None)
-            self._origins.pop(key)
-            self._recent.pop(key, None)
-            reference = None
-        if reference is not None or view is None:
+    def _remember_origins(self, frame, tracks, views, track_rows):
+        new = []
+        for track in tracks:
+            key = track.local_track_id
+            reference = self._origins.get(key)
+            if reference is not None and reference.motion_ns != track.last_motion_ns:
+                self._aliases.pop(key, None)
+                self._origins.pop(key)
+                self._recent.pop(key, None)
+                reference = None
+            if reference is None and key in track_rows:
+                new.append((track, views[track_rows[key]]))
+        if not new:
             return
+        # Instances first seen together have the same viewpoint and sensor
+        # depth. Keep one independent snapshot of that frame for all of them.
         shape = frame.raw_depth.shape
         h, w = shape
         ys = np.minimum(np.arange((h + 7) // 8) * 8 + 4, h - 1)
         xs = np.minimum(np.arange((w + 7) // 8) * 8 + 4, w - 1)
         depth = frame.raw_depth[np.ix_(ys, xs)].ravel()
-        self._origins[key] = _Reference(
-            view.surface, view.observation.box, frame.T_map_camera[:3, 3].copy(),
-            frame.T_map_camera.copy(), frame.K.copy(), shape, _view_cells(view).copy(), depth, track.last_motion_ns,
-        )
+        pose, intrinsics = frame.T_map_camera.copy(), frame.K.copy()
+        for track, view in new:
+            self._origins[track.local_track_id] = _Reference(
+                view.surface, view.observation.box, pose[:3, 3], pose, intrinsics,
+                shape, _view_cells(view).copy(), depth, track.last_motion_ns,
+            )
 
     @staticmethod
     def _recently_relocated(track, stamp):
@@ -206,7 +225,7 @@ class Consolidator:
         if first.global_id is None or second.global_id is None or mask_overlap > 0.55:
             return
         a, b = view.surface, child.surface
-        if min(len(a.measured_xyz), len(b.measured_xyz)) < 12 or min(a.measured.mean(), b.measured.mean()) < 0.55:
+        if min(len(a.measured_xyz), len(b.measured_xyz)) < 12 or min(a.measured_fraction, b.measured_fraction) < 0.55:
             return
         if max(_overlap(a.measured_tree, b.measured_xyz, 0.022),
                _overlap(b.measured_tree, a.measured_xyz, 0.022)) > 0.64:
@@ -226,7 +245,7 @@ class Consolidator:
         key = self._pair_key(first, second)
         if stamp - self._separate.get(key, -10**18) < 4_000_000_000:
             return False
-        if kind in ("surface", "opposite", "compact_fragment", "measured_handoff") and (record := self._independent.get(key)) is not None:
+        if kind in ("surface", "opposite", "measured_handoff") and (record := self._independent.get(key)) is not None:
             ordered = sorted((first, second), key=lambda track: track.local_track_id)
             if record.frames >= 3 and record.motion == tuple(track.last_motion_ns for track in ordered):
                 return False
@@ -240,7 +259,7 @@ class Consolidator:
             vote.last = stamp
         return vote.frames >= 3 and stamp - vote.first >= 240_000_000
 
-    def _retire(self, keeper, retired, camera, *, remember_faces=True, min_reference_points=28):
+    def _retire(self, keeper, retired, camera, *, remember_faces=True):
         key, old = keeper.local_track_id, retired.local_track_id
         old_aliases = self._aliases.pop(old, [])
         if remember_faces:
@@ -250,7 +269,7 @@ class Consolidator:
             new_evidence = [*old_aliases[-2:], _Reference(keeper.surface, keeper.box, camera.copy()),
                             _Reference(retired.surface, retired.box, camera.copy())]
             for reference in new_evidence:
-                if len(reference.surface.xyz) >= min_reference_points and all(
+                if len(reference.surface.xyz) >= 28 and all(
                     _overlap(reference.surface.tree, saved.surface.xyz, 0.041) < 0.78 for saved in aliases
                 ):
                     aliases.append(reference)
@@ -260,156 +279,85 @@ class Consolidator:
         self._recent.pop(old, None)
         self._independent = {pair: evidence for pair, evidence in self._independent.items() if old not in pair}
 
-    def _compact_handoff(self, view, other, frame, mask):
-        """Compare detections directly when the older displayed cloud is stale."""
-        reference = self._recent.get(other.local_track_id)
-        if reference is None or frame.stamp_ns - reference.stamp_ns > 6_000_000_000:
-            return False
-        box = view.observation.box
-        if reference.box.partial or not 0.045 <= _scale(reference.box) <= 0.20:
-            return False
-        a, b = reference.surface, view.surface
-        delta = box.center - reference.box.center
-        displacement = np.linalg.norm(delta)
-        if displacement > 0.092 or abs(delta[2]) > 0.025 or min(len(a.xyz), len(b.xyz)) < 10:
-            return False
-        old_size, new_size = np.sort(reference.box.size), np.sort(box.size)
-        if np.min((np.minimum(old_size, new_size) + 0.012) / (np.maximum(old_size, new_size) + 0.012)) < 0.64:
-            return False
-        if np.max(np.abs(np.median(a.colors, axis=0) - np.median(b.colors, axis=0))) > 39:
-            return False
-
-        _, a_cells, _ = _project_reference(a, frame)
-        _, b_cells, _ = _project_to_camera(b.xyz, reference.pose, reference.intrinsics, reference.shape)
-        if min(len(a_cells), len(b_cells)) < 10:
-            return False
-        exact = _mask_overlap(_view_cells(view), a_cells), _mask_overlap(reference.mask, b_cells)
-        if exact[0] < 0.78 or exact[1] < 0.74:
-            if (displacement > 0.026 or min(exact) < 0.40 or max(exact) < 0.59
-                    or _mask_overlap(mask, a_cells) < 0.85 or _mask_overlap(reference.dilated_mask, b_cells) < 0.85
-                    or min(_overlap(a.tree, b.xyz, 0.028), _overlap(b.tree, a.xyz, 0.028)) < 0.72):
-                return False
-        # A range error can move a small object in the map while both
-        # cameras still see the same silhouette at the same pixels.
-        if displacement > 0.025:
-            pose = frame.T_map_camera
-            ray = reference.box.center - reference.camera
-            ray /= max(float(np.linalg.norm(ray)), 1e-6)
-            side = np.linalg.norm(delta - ray * float(delta @ ray))
-            if (side > 0.018 or np.linalg.norm(pose[:3, 3] - reference.camera) > 0.035
-                    or np.linalg.norm(pose[:3, :3] - reference.pose[:3, :3]) > 0.062):
-                return False
-        radius = 0.024
-        return min(_overlap(a.tree, b.xyz - delta, radius), _overlap(b.tree, a.xyz + delta, radius)) >= 0.84
-
-    def _overextended_compact_handoff(self, view, keeper, other, frame):
-        """Recognize a long shallow estimate of a repeatedly seen compact object."""
-        long_side = max(keeper.box.size[:2])
-        other_length = max(other.box.size[:2])
-        offset = keeper.box.center - other.box.center
-        if (keeper.hits < 3 or long_side > 0.18 or other.box.size[2] > 0.045
-                or other_length < 1.38 * long_side or np.linalg.norm(offset) > 0.055 or abs(offset[2]) > 0.032):
-            return False
-        a, b = keeper.surface, other.surface
-        if min(len(a.measured_xyz), len(b.measured_xyz)) < 9 or min(a.measured.mean(), b.measured.mean()) < 0.55:
-            return False
-        if min(_overlap(a.measured_tree, b.measured_xyz, 0.048),
-               _overlap(b.measured_tree, a.measured_xyz, 0.048)) < 0.67:
-            return False
-        colors = np.stack([np.median(s.colors[s.measured], axis=0) for s in (a, b)])
-        chroma = colors / np.maximum(colors.sum(axis=1, keepdims=True), 60.)
-        if np.max(np.abs(chroma[0] - chroma[1])) > 0.060:
-            return False
-
-        measured = view.surface.measured_xyz
-        reference = self._recent.get(other.local_track_id)
-        if (reference is None or np.linalg.norm(reference.box.center - other.box.center) > 0.060
-                or len(measured) < 8 or view.surface.measured.mean() < 0.55):
-            return False
-        _, cells, _ = _project_to_camera(measured, reference.pose, reference.intrinsics, reference.shape)
-        if len(cells) < 0.75 * len(measured) or _mask_overlap(reference.mask, cells) < 0.72:
-            return False
-        pixels, cells, depth = _project_to_camera(b.measured_xyz, frame.T_map_camera, frame.K, frame.raw_depth.shape)
-        selected = _view_cells(view)[cells]
-        agrees = selected & (np.abs(frame.raw_depth.flat[pixels] - depth) <= 0.055)
-        # Multiple stored points can project to one sensor pixel.
-        required = max(3, 0.15 * len(b.measured_xyz), 0.65 * np.count_nonzero(selected))
-        return len(np.unique(pixels[agrees])) >= required
-
     def _same_compact_observation(self, view, other, frame):
-        """Verify a small object's last measured view when its fused extent is unreliable."""
+        """Verify an alternative identity using both cameras and measured surfaces.
+
+        The reference is a complete observation, so it can identify a track
+        even when the track's fused box has grown or shrunk. Require independent
+        evidence at the original and current viewpoints before retiring a copy.
+        """
         ref = self._recent.get(other.local_track_id)
-        if (ref is None or ref.motion_ns != other.last_motion_ns
-                or frame.stamp_ns - ref.stamp_ns > 90_000_000_000):
-            return False
-        # A recent view can precede a partial detection. Require both its
-        # measured surface and the track's last appearance to corroborate it.
-        # A clipped track may contain just one end of its last full view.
-        # Only use a larger footprint if both images and measured clouds
-        # subsequently support that earlier extent.
-        clipped = _scale(other.box) < 0.70 * _scale(ref.box)
-        wide = _scale(view.observation.box) > 0.20
-        if wide and not clipped:
-            return False
-        distance = np.linalg.norm(ref.box.center - view.observation.box.center)
-        if distance > (0.055 if wide else 0.035):
-            return False
-        feature = other.last_view.feature
-        if (feature is None or view.feature is None or feature.shape != view.feature.shape
-                or float(feature @ view.feature) < (0.75 if wide else 0.80)):
+        if (ref is None or ref.motion_ns != other.last_motion_ns or ref.box.partial
+                or view.observation.box.partial or frame.stamp_ns - ref.stamp_ns > 90_000_000_000):
             return False
         a, b = ref.surface, view.surface
-        if min(len(a.measured_xyz), len(b.measured_xyz)) < (35 if wide else 8):
+        if min(len(a.measured_xyz), len(b.measured_xyz)) < 8:
             return False
-        overlap = (_overlap(a.measured_tree, b.measured_xyz, 0.035),
-                   _overlap(b.measured_tree, a.measured_xyz, 0.035))
-        if min(overlap) < 0.65 or max(overlap) < 0.85:
+        extent = min(ref.box.diagonal, view.observation.box.diagonal)
+        # Independent samples of a plane can be a diagonal voxel apart
+        # even with perfect pose. Below that scale coverage is sampling noise.
+        radius = min(0.048, max(np.sqrt(2.) * self.voxel_m, 0.12 * extent))
+        delta = view.observation.box.center - ref.box.center
+        if np.linalg.norm(delta) > 1.8 * radius:
+            return False
+
+        feature = other.last_view.feature
+        similarity = None
+        if feature is not None and view.feature is not None:
+            if feature.shape != view.feature.shape:
+                return False
+            similarity = float(feature @ view.feature)
+            if similarity < 0.75:
+                return False
+        if (similarity is None or similarity < 0.85) and np.max(np.abs(a.measured_chroma - b.measured_chroma)) > 0.060:
+            return False
+
+        # Both models must explain most of the other's raw points. Asymmetric
+        # coverage allows a fused copy with spuriously extended edges.
+        forward = _overlap(a.measured_tree, b.measured_xyz, radius)
+        if forward < 0.50:
+            return False
+        backward = _overlap(b.measured_tree, a.measured_xyz, radius)
+        if 2 * forward * backward < 0.76 * (forward + backward):
             return False
         _, back, _ = _project_to_camera(b.measured_xyz, ref.pose, ref.intrinsics, ref.shape)
         pixels, cells, depth = _project_to_camera(a.measured_xyz, frame.T_map_camera, frame.K, frame.raw_depth.shape)
         if len(back) < 0.8 * len(b.measured_xyz) or len(cells) < 0.8 * len(a.measured_xyz):
             return False
         inside = _view_cells(view)[cells]
-        supported = inside & (np.abs(frame.raw_depth.flat[pixels] - depth) <= 0.045)
-        return (_mask_overlap(ref.mask, back) >= (0.90 if wide else 0.50) and inside.mean() >= (0.70 if wide else 0.40)
+        supported = inside & (np.abs(frame.raw_depth.flat[pixels] - depth) <= radius + 0.015)
+        before, now = _mask_overlap(ref.mask, back), inside.mean()
+        # A few occupied mask cells may shift by a whole cell between
+        # observations. Independent appearance permits partial silhouette overlap.
+        min_cover = 0.40 if similarity is not None else 0.70
+        return (min(before, now) >= min_cover and max(before, now) >= 0.55
                 and len(np.unique(pixels[supported])) >= max(4, 0.35 * len(cells)))
 
-    def _compact_cleanup(self, frame, views, static, matches, track_rows, output, whole_masks):
-        pairs = set()
-        retired_ids = set()
+    def _reconcile_measured_copies(self, frame, views, static, matches, track_rows, output):
+        stale = [track for track in static if track.global_id is not None
+                 and track.local_track_id not in track_rows and track.local_track_id in self._recent]
+        if not stale:
+            return set(), set()
+        centers = np.stack([self._recent[track.local_track_id].box.center for track in stale])
+        pairs, retired_ids = set(), set()
         stamp = frame.stamp_ns
-        camera = frame.T_map_camera[:3, 3]
         static_ids = {track.local_track_id for track in static}
-        stale = [track for track in static if track.global_id is not None and track.local_track_id not in track_rows
-                 and 0.035 <= _scale(track.box) <= 0.25 and track.state in ("unknown", "occluded", "present")]
         for row, keeper in matches.items():
-            if keeper.global_id is None or keeper.local_track_id not in static_ids or keeper.local_track_id in retired_ids:
-                continue
             view = views[row]
-            box = view.observation.box
-            if box.partial or not 0.045 <= _scale(box) <= 0.40 or _scale(keeper.box) > 0.45:
+            if keeper.global_id is None or keeper.local_track_id not in static_ids or view.observation.box.partial:
                 continue
-            nearby = [other for other in stale if other.local_track_id not in retired_ids
-                      and np.all(_clip_gap(other.surface, view.surface) <= 0.10)]
-            compact = nearby if _scale(box) <= 0.20 and _scale(keeper.box) <= 0.25 else []
-            evidence = [other for other in compact if self._compact_handoff(view, other, frame, whole_masks[row])]
-            kind = "detection_handoff"
-            if not evidence:
-                kind = "compact_fragment"
-                evidence = [other for other in compact if self._overextended_compact_handoff(view, keeper, other, frame)]
-            if not evidence:
-                kind = "measured_handoff"
-                evidence = [other for other in nearby if self._same_compact_observation(view, other, frame)]
+            # Upper bound on the center tolerance from the surface comparison.
+            close = np.flatnonzero(np.linalg.norm(centers - view.observation.box.center, axis=1) <= 1.8 * 0.048)
+            evidence = [stale[i] for i in close if stale[i].local_track_id not in retired_ids
+                        and self._same_compact_observation(view, stale[i], frame)]
             if len(evidence) != 1:
                 continue
             retired = evidence[0]
             pairs.add(self._pair_key(keeper, retired))
-            if self._vote(keeper, retired, kind, stamp):
+            if self._vote(keeper, retired, "measured_handoff", stamp):
                 output.merges.append((keeper, retired))
                 retired_ids.add(retired.local_track_id)
-                # Keep trusted fragment geometry only as association evidence.
-                self._retire(keeper, retired, camera, remember_faces=kind == "compact_fragment",
-                             min_reference_points=12)
+                self._retire(keeper, retired, frame.T_map_camera[:3, 3], remember_faces=False)
         return pairs, retired_ids
 
     @staticmethod
@@ -417,9 +365,9 @@ class Consolidator:
         """Compare reliable detections across their original camera views."""
         a, b = reference.surface, view.surface
         box = view.observation.box
-        if box.partial or b.measured.mean() < 0.48 or min(len(a.measured_xyz), len(b.measured_xyz)) < 6:
+        if box.partial or b.measured_fraction < 0.48 or min(len(a.measured_xyz), len(b.measured_xyz)) < 6:
             return None
-        scale = min(_scale(reference.box), _scale(box))
+        scale = min(reference.box.diagonal, box.diagonal)
         lengths = np.sort(reference.box.size), np.sort(box.size)
         ratios = (np.minimum(*lengths) + 0.020) / (np.maximum(*lengths) + 0.020)
         if ratios[1] < 0.65 or ratios[2] < 0.67:
@@ -437,8 +385,8 @@ class Consolidator:
         silhouette = min(_mask_overlap(_view_cells(view), cells_a), _mask_overlap(reference.mask, cells_b))
         if min(len(cells_a), len(cells_b)) < 6 or silhouette < 0.57:
             return None
-        ca = np.median(a.colors[a.measured], axis=0)
-        cb = np.median(b.colors[b.measured], axis=0)
+        ca = a.measured_color
+        cb = b.measured_color
         color_gap = np.max(np.abs(ca - cb))
         color_match = np.max(np.abs(ca / max(60, ca.sum()) - cb / max(60, cb.sum()))) <= 0.046
         same_pixels = same_pixels and silhouette >= 0.90 and color_match and color_gap < 60
@@ -558,19 +506,19 @@ class Consolidator:
         """Reuse a compact instance when a small mask observes its measured surface."""
         compact = [track for track in static if track.global_id is not None
                    and track.local_track_id not in retired_ids and track.hits >= 6
-                   and track.support is None and track.box.size[2] >= 0.065 and _scale(track.box) <= 0.32]
+                   and track.support is None and track.box.size[2] >= 0.065 and track.box.diagonal <= 0.32]
         by_track = {}
         for row, view in enumerate(views):
             owner = matches.get(row)
             if row in output.suppressed or row in output.redirected or (owner is not None and owner.global_id is not None):
                 continue
             surface = view.surface
-            scale = _scale(view.observation.box)
+            scale = view.observation.box.diagonal
             if scale > 0.20 or len(surface.measured_xyz) < max(5, 0.55 * len(surface.xyz)):
                 continue
             nearby = []
             for track in compact:
-                if scale > 0.66 * _scale(track.box) or _contained_fraction(track.surface, surface, 0.022) < 0.88:
+                if scale > 0.66 * track.box.diagonal or _contained_fraction(track.surface, surface, 0.022) < 0.88:
                     continue
                 if _overlap(track.surface.measured_tree, surface.measured_xyz, 0.022) < 0.86:
                     continue
@@ -595,7 +543,7 @@ class Consolidator:
         origin = self._origins.get(child.local_track_id)
         box = view.observation.box
         if (owner.global_id is None or child.global_id is None or box.partial or box.size[2] < 0.38
-                or child.box.size[2] < 0.19 or _scale(child.box) > 0.75 * _scale(box)
+                or child.box.size[2] < 0.19 or child.box.diagonal > 0.75 * box.diagonal
                 or origin is None or not origin.box.partial or exact < 0.55
                 or len(projected.cells) < 35 or _contained_fraction(view.surface, child.surface, 0.042) < 0.84):
             return False
@@ -660,8 +608,8 @@ class Consolidator:
             return False
         # A uniform appearance alone is insufficient, but disagreement helps
         # separate a wooden item leaning against a painted metal face.
-        color_a = np.median(a.colors, axis=0)
-        color_b = np.median(b.colors, axis=0)
+        color_a = a.median_color
+        color_b = b.median_color
         if np.max(np.abs(color_a - color_b)) > 33:
             return False
         old_view = old.camera - old.box.center
@@ -705,9 +653,7 @@ class Consolidator:
             return output
         static_ids = {track.local_track_id for track in static}
         camera = frame.T_map_camera[:3, 3]
-        for track in static:
-            row = track_rows.get(track.local_track_id)
-            self._birth(track, frame, views[row] if row is not None else None)
+        self._remember_origins(frame, static, views, track_rows)
         if len(self._origins) > len(tracks) + 16:
             live_ids = {track.local_track_id for track in tracks}
             self._origins = {key: value for key, value in self._origins.items() if key in live_ids}
@@ -726,15 +672,15 @@ class Consolidator:
         lower = np.stack([track.surface.lower for track in static])
         upper = np.stack([track.surface.upper for track in static])
         ids = np.array([track.local_track_id for track in static])
-        size = np.array([_scale(track.box) for track in static])
+        size = np.array([track.box.diagonal for track in static])
         matched_wholes = [(row, track) for row, track in matches.items()
                           if track.local_track_id in static_ids]
         # When a broad planar observation is deferred as a suspected mask
         # joining several items, let the actual shared plane decide whether
         # both models represent a single previously segmented surface.
-        flat_tracks = [track for track in static if track.global_id is not None and _flat_profile(track.box)]
+        flat_tracks = [track for track in static if track.global_id is not None and _plane_normal(track.box) is not None]
         for row, view in enumerate(views):
-            if row in matches or not _flat_profile(view.observation.box):
+            if row in matches or _plane_normal(view.observation.box) is None:
                 continue
             mask = whole_masks[row]
             support = []
@@ -752,8 +698,8 @@ class Consolidator:
                 (a, _), (b, weight) = support
                 if _flat_duplicate(a.surface, a.box, b.surface, b.box, view, weight):
                     matched_wholes.append((row, a))
-        handoff_pairs, retired_ids = self._compact_cleanup(
-            frame, views, static, matches, track_rows, output, whole_masks,
+        handoff_pairs, retired_ids = self._reconcile_measured_copies(
+            frame, views, static, matches, track_rows, output,
         )
         handoff_pairs.update(self._reconcile_reobservations(frame, views, stationary, tentative, matches,
                                                             track_rows, output, retired_ids, move_score))
@@ -764,7 +710,7 @@ class Consolidator:
             view, mask = views[row], whole_masks[row]
             if len(view.surface.xyz) < 28:
                 continue
-            view_size = _scale(view.observation.box)
+            view_size = view.observation.box.diagonal
             if view_size < 0.11:
                 continue
             gap = np.maximum(view.surface.lower[None] - upper, lower - view.surface.upper[None])
@@ -786,7 +732,9 @@ class Consolidator:
                 child = views[other_row] if other_row is not None else None
                 exact_containment = _mask_containment(masks[row], masks[other_row]) if child is not None else 0.0
                 current_flush = (child is not None and owner.global_id is not None
-                                 and _simultaneous_patch(view, child, other.box, exact_containment))
+                                 and not view.observation.box.partial
+                                 and _surface_patch(view.surface, view.observation.box, child.surface,
+                                                    child.observation.box, exact_containment))
                 p = projections[other_id]
                 approx = _mask_overlap(mask, p.cells)
                 near = 0.0
@@ -814,7 +762,7 @@ class Consolidator:
                     owner_ref = owner.surface
                     exact_overlap = (exact_containment if child is not None
                                      else _mask_overlap(masks[row], p.cells))
-                    flush = current_flush or _flush_patch(owner_ref, owner.box, other.surface, other.box, exact_overlap)
+                    flush = current_flush or _surface_patch(owner_ref, owner.box, other.surface, other.box, exact_overlap)
                     same_scale = min(size[i], view_size) >= 0.53 * max(size[i], view_size)
                     # Truly separate full detections veto the part relation,
                     # even if they overlap after projection is expanded.
@@ -824,7 +772,7 @@ class Consolidator:
                         # evidence that its persistent body and a later broad
                         # observation explain the same large surface.
                         replace_fragment = (near >= 0.79 and size[i] >= 0.66 * view_size and exact_overlap >= 0.76
-                                            and _scale(child.observation.box) <= 0.45 * size[i]
+                                            and child.observation.box.diagonal <= 0.45 * size[i]
                                             and _overlap(view.surface.tree, child.surface.xyz, 0.036) >= 0.72)
                         if min(exact_overlap, exact_between) < 0.73 and not replace_fragment:
                             self._register_separate(self._pair_key(owner, other), stamp)
@@ -861,7 +809,7 @@ class Consolidator:
                 elif owner.global_id is None or alias_near >= 0.55 and size[i] >= 0.92 * view_size:
                     keeper, retired = other, owner
                 elif (not flush and not contained_truncation and other.global_id is not None
-                      and size[i] >= 0.78 * _scale(owner.box)):
+                      and size[i] >= 0.78 * owner.box.diagonal):
                     keeper, retired = sorted((owner, other), key=lambda track: track.first_seen_ns)
                 else:
                     keeper, retired = owner, other
@@ -936,7 +884,7 @@ class Consolidator:
                     continue
                 parent = views[parent_row]
                 covered = _mask_containment(masks[parent_row], child_mask)
-                if _flush_patch(owner.surface, owner.box, view.surface, view.observation.box, covered):
+                if _surface_patch(owner.surface, owner.box, view.surface, view.observation.box, covered):
                     output.suppressed.add(row)
                     break
         self._redirect_compact_fragments(frame, views, static, projections, matches, output, retired_ids, credited)
@@ -952,10 +900,10 @@ class Consolidator:
                 if (track.local_track_id not in tentative or prior is None or prior.motion_ns != track.last_motion_ns
                         or not _same_pixel_footprint(prior, view, frame)):
                     continue
-            if not box.partial and np.count_nonzero(view.surface.measured) >= 6 and view.surface.measured.mean() >= 0.48:
+            if not box.partial and view.surface.measured_count >= 6 and view.surface.measured_fraction >= 0.48:
                 self._recent[track.local_track_id] = _Reference(
                     view.surface, box, camera, frame.T_map_camera, frame.K, frame.raw_depth.shape,
-                    _view_cells(view), motion_ns=track.last_motion_ns, stamp_ns=stamp, dilated_mask=whole_masks[row],
+                    _view_cells(view), motion_ns=track.last_motion_ns, stamp_ns=stamp,
                     mask_bounds=view.observation.mask_bbox,
                 )
         return output

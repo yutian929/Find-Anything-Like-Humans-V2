@@ -8,7 +8,7 @@ from falhv2.map_maintainer.object_map.instance_mapping.mapping.presence import (
     remember_thin_observation,
     thin_removal_evidence,
 )
-from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import MapTracker
+from falhv2.map_maintainer.object_map.instance_mapping.mapping.tracker import MapTracker, TrackerConfig
 
 
 def sample_scene():
@@ -75,6 +75,33 @@ class PresenceTests(unittest.TestCase):
                 else:
                     self.assertEqual(track.state, "absent")
                     self.assertEqual(track.presence["evidence"], "thin_surface_low_contrast")
+
+    def test_depth_clearance_requires_confirmation_of_the_same_surface_rows(self):
+        for alternating, expected in ((False, "absent"), (True, "unknown")):
+            with self.subTest(alternating=alternating):
+                tracker = MapTracker(TrackerConfig(check_thin_removal=False))
+                frame, observation = sample_scene()
+                y, x = np.indices(frame.raw_depth.shape)
+                old_depth = 2 + 0.017 * (y - 50)
+                observed_depth = old_depth.ravel()[observation.pixels]
+                xyz = observation.xyz * (observed_depth[:, None] / 2)
+                observation = replace(observation, xyz=xyz)
+                frame = replace(frame, raw_depth=old_depth.astype(np.float32), observations=[observation])
+                for i in range(3):
+                    tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000))
+                cells = (x // 2 + 2 * (y // 2)) % 10
+                for i in range(3, 6):
+                    start = (i - 3) * 3 if alternating else 0
+                    free = (cells - start) % 10 < 5
+                    depth = (old_depth + np.where(free, 0.36, 0.04)).astype(np.float32)
+                    rgb = np.full_like(frame.rgb, (124, 32, 190))
+                    update = tracker.update(replace(frame, index=i, stamp_ns=(i + 1) * 250_000_000,
+                                                    rgb=rgb, raw_depth=depth, observations=[]))
+                track = tracker.tracks[1]
+                self.assertEqual(track.state, expected)
+                if expected == "absent":
+                    self.assertEqual(track.presence["evidence"], "repeated_surface_clearance")
+                    self.assertTrue(any(event["type"] == "removed" for event in update.events))
 
     def test_repaired_surface_needs_broad_current_sensor_clearance(self):
         frame, _ = sample_scene()

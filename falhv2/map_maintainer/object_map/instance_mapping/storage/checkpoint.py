@@ -7,6 +7,7 @@ from math import prod
 import numpy as np
 
 from ..models import Box, Observation
+from ..mapping.planar_motion import DepthReference, FaceMotion
 from ..mapping.presence import ThinReference, _Patch
 from ..mapping.support import SupportFootprint
 from ..mapping.tracker import Track, _Surface, _View, _normalized
@@ -58,6 +59,7 @@ def track_record(track):
     """Small mutable state, safe to hand to a background writer."""
     return {
         "box": box_record(track.box), "anchor": box_record(track.anchor),
+        "face_motion": track.articulation.checkpoint() if track.articulation is not None else None,
         "state": track.state, "presence": dict(track.presence), "labels": list(track.labels.items()),
         "hits": track.hits, "first_seen_ns": track.first_seen_ns, "last_seen_ns": track.last_seen_ns,
         "geometry_revision": track.geometry_revision, "reference_revision": track.reference_revision,
@@ -78,6 +80,14 @@ def track_arrays(track):
         "last_yaw": view.observation.box.yaw, "last_partial": view.observation.box.partial,
         "observer": view.observer,
     }
+    motion = track.articulation
+    if motion is not None and motion.side:
+        if motion.point_surface is track.surface and motion.moving_points is not None:
+            arrays["face_points"] = motion.moving_points
+        ref = motion.reference
+        if ref is not None:
+            arrays.update(face_depth=ref.raw_depth, face_K=ref.K, face_pose=ref.T_map_camera,
+                          face_stamp_ns=ref.stamp_ns)
     if view.feature is not None:
         arrays["last_feature"] = view.feature
     if track.support is not None:
@@ -115,8 +125,19 @@ def restore_track(local_id, global_id, record, arrays):
     del fields["box"]
     del fields["anchor"]
     fields["labels"] = Counter(dict(fields["labels"]))
-    track = Track(local_track_id=local_id, global_id=global_id, box=box, anchor=anchor, surface=surface,
+    face = fields.pop("face_motion", None)
+    # A historical experimental writer persisted a classified part without
+    # its reference depth. Retain its instance cloud and relearn the pivot.
+    fields.pop("articulation", None)
+    track = Track(articulation=FaceMotion.restore(face) if face else None, local_track_id=local_id, global_id=global_id, box=box, anchor=anchor, surface=surface,
                   last_view=view, resume_pending=record["state"] != "absent", **fields)
+    if track.articulation is not None:
+        if "face_depth" in arrays:
+            track.articulation.reference = DepthReference(arrays["face_depth"], arrays["face_K"],
+                                                         arrays["face_pose"], int(arrays["face_stamp_ns"]))
+        if "face_points" in arrays:
+            track.articulation.point_surface = track.surface
+            track.articulation.moving_points = arrays["face_points"]
     if "support_height" in arrays:
         track.support = SupportFootprint(float(arrays["support_height"]), arrays["support_bounds"],
                                         arrays["support_color"])

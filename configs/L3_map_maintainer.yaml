@@ -98,6 +98,7 @@ object_map:
     ambiguity_margin: 0.055
     confirm_hits: 3
     confirm_span_s: 0.15
+    confirm_deadline_s: 0.75  # Two complete, independently measured views may confirm after this latency.
     candidate_timeout_s: 4.0
     absence_checks: 3
     absence_interval_s: 0.18
@@ -106,7 +107,7 @@ object_map:
     min_depth_samples: 10
     absence_fraction: 0.72
     move_max_m: 0.60
-    move_max_gap_s: 0.90
+    move_max_gap_s: null  # Estimate from recent capture intervals, bounded by the evidence horizon.
     semantic_weight: 0.0
     check_replacement: true  # Verify changed geometry and appearance before reusing an identity.
     replacement_max_gap_s: 4.0
@@ -119,6 +120,8 @@ object_map:
     consolidate_instances: true
     check_thin_removal: true
     review_large_boxes: true
+    track_planar_motion: true
+    measured_surface_mode: auto  # Retain world surfaces when the camera leaves its initial view.
 
   live:
     output_root: outputs/object_map

@@ -21,7 +21,7 @@ from falhv2.search_artifacts import export_vector_result
 from .config import AppConfig, load_config
 from .frontend.observations import collect_observations, mask_cells
 from .frontend.rgbd import Camera, Capture
-from .mapping.shape import box_corners
+from .mapping.shape import axes, box_corners
 from .mapping.tracker import MapTracker, TrackerConfig
 from .models import Frame
 from .semantics.search import LiveSearch
@@ -236,7 +236,7 @@ class InstanceMapAlgorithm:
             if (track.global_id is None or track.state == "absent"
                     or (self.tracker.config.review_large_boxes and track.box_review_reason)):
                 continue
-            corners = box_corners(track.box)
+            corners = published_corners(track)
             if corners.shape != (8, 3) or not np.isfinite(corners).all():
                 raise ValueError(f"Invalid map corners for instance {track.global_id}")
             boxes.append({"id": int(track.global_id), "corners_map": corners.tolist()})
@@ -246,6 +246,20 @@ class InstanceMapAlgorithm:
             timings.update(result.summary["timing_ms"])
             self.rerun.log_live(observations, result, update, self.tracker, timings)
         return {"frame_id": frame.frame_id, "timestamp_ns": frame.timestamp_ns, "boxes": boxes}
+
+
+def published_corners(track):
+    """The L3 box covers both the anchored body and any confirmed moving part."""
+    box = track.box
+    motion = getattr(track, "articulation", None)
+    part = motion.part_box() if motion is not None else None
+    if part is None:
+        return box_corners(box)
+    rotation = axes(box.yaw)
+    local = (box_corners(part) - box.center) @ rotation
+    low = np.minimum(-.5 * box.size, local.min(axis=0))
+    high = np.maximum(.5 * box.size, local.max(axis=0))
+    return box_corners(replace(box, center=box.center + (.5 * (low + high)) @ rotation.T, size=high - low))
 
 
 def _no_evidence(_ids):

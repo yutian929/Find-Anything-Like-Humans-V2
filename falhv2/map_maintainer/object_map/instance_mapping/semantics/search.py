@@ -176,6 +176,8 @@ class RankedSearch:
                 score = float(np.clip(value, -1.0, 1.0))
             if score is not None or include_unscored:
                 row = {key: instance[key] for key in _RESULT_FIELDS}
+                if "articulation" in instance:
+                    row["articulation"] = instance["articulation"]
                 if adjusted:
                     row["raw_score"] = raw_score
                 if detail_query is not None:
@@ -294,6 +296,8 @@ class LiveSearch(RankedSearch):
                         "yaw": float(box.yaw), "partial": bool(box.partial)},
                 "presence": track.presence.copy(),
             }
+            if getattr(track, "articulation", None) is not None and track.articulation.verified:
+                record["articulation"] = track.articulation.as_dict()
             instances.append(record)
             if load_geometry:
                 geometry[gid] = (track.xyz.copy(), track.colors.copy())

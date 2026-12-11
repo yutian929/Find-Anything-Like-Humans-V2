@@ -30,12 +30,46 @@ class DepthCloud:
     pixel_indices: np.ndarray
 
 
-@lru_cache(maxsize=4)
-def _pixel_rays(shape, intrinsics, dtype):
-    y, x = np.indices(shape, dtype=np.float64)
-    homogeneous = np.column_stack((x.ravel(), y.ravel(), np.ones(x.size)))
-    inverse = np.linalg.inv(np.asarray(intrinsics, dtype=dtype).reshape(3, 3))
-    return homogeneous @ inverse.T
+@lru_cache(maxsize=8)
+def _inverse_intrinsics(values, dtype):
+    return np.linalg.inv(np.asarray(values, dtype=dtype).reshape(3, 3))
+
+
+def inverse_intrinsics(K):
+    """Cache by matrix values so calibration updates take effect immediately."""
+    return _inverse_intrinsics(tuple(K.flat), K.dtype)
+
+
+def camera_rays(x, y, K):
+    pixels = np.column_stack((x, y, np.ones(len(x))))
+    return pixels @ inverse_intrinsics(K).T
+
+
+def _world_points(depth, valid_pixels, camera):
+    # Backprojection is affine in pixel coordinates at unit optical depth.
+    # Project each axis separately to avoid building two H x W x 3 temporaries.
+    width = depth.shape[1]
+    rotation = camera.target_from_camera[:3, :3] @ inverse_intrinsics(camera.K)
+    origin = camera.target_from_camera[:3, 3]
+    xyz = np.empty((len(valid_pixels), 3), dtype=np.float32)
+    if len(valid_pixels) < depth.size // 4:
+        y, x = np.divmod(valid_pixels, width)
+        z = depth.ravel()[valid_pixels]
+        for axis, (a, b, c) in enumerate(rotation):
+            xyz[:, axis] = (a * x + b * y + c) * z + origin[axis]
+        return xyz
+
+    # Dense frames benefit from separable rows and columns. Only one full
+    # precision image is needed at a time, including for a depth image with holes.
+    x = np.arange(width)
+    y = np.arange(depth.shape[0])[:, None]
+    complete = len(valid_pixels) == depth.size
+    for axis, (a, b, c) in enumerate(rotation):
+        component = (a * x + c) + b * y
+        component *= depth
+        component += origin[axis]
+        xyz[:, axis] = component.ravel() if complete else component.ravel()[valid_pixels]
+    return xyz
 
 
 def project_depth(depth_m, rgb, ids, camera: Camera, limits_m) -> DepthCloud:
@@ -45,19 +79,11 @@ def project_depth(depth_m, rgb, ids, camera: Camera, limits_m) -> DepthCloud:
     lo, hi = limits_m
     depth = depth_m.ravel()
     valid = np.isfinite(depth) & (depth >= lo) & (depth <= hi)
-    pixel_indices = np.flatnonzero(valid)
-    rays = _pixel_rays(depth_m.shape, tuple(camera.K.flat), camera.K.dtype)
-    colors, instance_ids = rgb.reshape(-1, 3), ids.ravel()
-    if len(pixel_indices) != depth.size:
-        rays, depth = rays[pixel_indices], depth[pixel_indices]
-        colors, instance_ids = colors[pixel_indices], instance_ids[pixel_indices]
+    pixels = np.flatnonzero(valid)
+    xyz = _world_points(depth_m, pixels, camera)
+    colors, labels = rgb.reshape(-1, 3), ids.ravel()
+    if len(pixels) == depth.size:
+        colors, labels = colors.copy(), labels.copy()
     else:
-        colors, instance_ids = colors.copy(), instance_ids.copy()
-    camera_xyz = rays * depth[:, None]
-    pose = camera.target_from_camera
-    # Each point is a three-term dot product. Keep the work linear in the
-    # point count without dispatching a tall, narrow matrix to threaded BLAS.
-    xyz = np.einsum("ij,kj->ik", camera_xyz, pose[:3, :3])
-    xyz += pose[:3, 3]
-    xyz = np.ascontiguousarray(xyz, dtype=np.float32)
-    return DepthCloud(depth_m, xyz, colors, instance_ids, pixel_indices)
+        colors, labels = colors[pixels], labels[pixels]
+    return DepthCloud(depth_m, xyz, colors, labels, pixels)

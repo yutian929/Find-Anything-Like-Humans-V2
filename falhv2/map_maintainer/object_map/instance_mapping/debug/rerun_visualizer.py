@@ -97,9 +97,21 @@ class RerunVisualizer:
                 colors=color, radii=radius, fill_mode=rr.components.FillMode.MajorWireframe,
                 labels=[label], show_labels=True,
             ))
-        return xyz, signature, box.partial
+        motion = getattr(track, "articulation", None)
+        part = motion.as_dict()["geometry"] if motion is not None and motion.side else None
+        if part:
+            self.stream.log(f"{path}/part", rr.Boxes3D(centers=part["center_m"], sizes=part["size_m"],
+                            rotation_axis_angles=rr.RotationAxisAngle([0, 0, 1], radians=part["yaw_rad"]),
+                            colors=color, radii=radius, labels=["moving surface"]))
+        elif previous is not None and previous[3]:
+            self.stream.log(f"{path}/part", rr.Clear(recursive=True))
+        return xyz, signature, box.partial, bool(part)
 
     def _log_map(self, tracker):
+        measured = getattr(tracker, "measured_surface", None)
+        if measured is not None:
+            self.stream.log("/map/measured_surfaces", self.rr.Points3D(
+                measured.xyz, colors=measured.rgb, radii=self.point_radius_m))
         current = {}
         for track in tracker.tracks.values():
             if getattr(track, "box_review_reason", None) and tracker.config.review_large_boxes:

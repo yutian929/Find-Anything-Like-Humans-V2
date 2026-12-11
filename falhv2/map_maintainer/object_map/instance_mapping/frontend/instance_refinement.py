@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from .instance_geometry import _box_coordinates
+from .rgbd import inverse_intrinsics
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,6 @@ class RefinementSettings:
 _FIXED = frozenset({"wall", "floor", "flooring", "ceiling", "window", "bay window", "floor window",
                     "window frame", "windowpane", "railing", "balustrade"})
 _SCENES = frozenset({"office", "workshop", "dormitory", "laboratory", "room", "facility"})
-_PLANAR_OBJECTS = frozenset({"door", "locker", "armoire", "wardrobe", "cabinet", "cupboard", "bookshelf", "divider"})
 
 
 def _structural_label(label, box_fraction, mask_fraction):
@@ -49,13 +49,13 @@ def _sample_world(depth, camera, limits):
     pixels = np.stack((x * 4, y * 4, np.ones_like(x)), axis=-1)
     depth = depth[::4, ::4]
     valid = np.isfinite(depth) & (depth >= limits[0]) & (depth <= limits[1])
-    rays = pixels @ np.linalg.inv(camera.K).astype(np.float32).T
+    rays = pixels @ inverse_intrinsics(camera.K).astype(np.float32).T
     pose = camera.target_from_camera.astype(np.float32)
     xyz = (rays * np.where(valid, depth, 0)[..., None]) @ pose[:3, :3].T + pose[:3, 3]
     return xyz, valid
 
 
-def _structural_surface(sampled, xyz, valid, lab, mask_fraction, settings, *, allow_wall=True):
+def _structural_surface(sampled, xyz, valid, lab, mask_fraction, settings):
     sampled_valid = sampled & valid
     points = xyz[sampled_valid]
     if len(points) < 90:
@@ -66,7 +66,7 @@ def _structural_surface(sampled, xyz, valid, lab, mask_fraction, settings, *, al
         _, (width, length), _ = cv2.minAreaRect(np.ascontiguousarray(points[on_floor, :2]))
         if width * length >= 0.30:
             return "floor_plane"
-    if not allow_wall or mask_fraction < 0.045 or np.ptp(points[:, 2]) < 0.85:
+    if mask_fraction < 0.045 or np.ptp(points[:, 2]) < 0.85:
         return None
 
     center = np.mean(points, axis=0)
@@ -89,13 +89,26 @@ def _structural_surface(sampled, xyz, valid, lab, mask_fraction, settings, *, al
     wall_match = np.abs((exterior - center) @ normal) <= 0.055
     if wall_match.mean() < 0.58:
         return None
-    # Doors and cabinets can be flush with a wall but have a visible color boundary.
-    interior_band = sampled_valid & ~cv2.erode(sampled.astype(np.uint8), np.ones((5, 5), dtype=np.uint8)).astype(bool)
-    inside = lab[interior_band]
-    if len(inside) < 40:
-        return None
-    delta = np.median(inside, axis=0) - np.median(lab[ring][wall_match], axis=0)
-    return "wall_plane" if np.linalg.norm(delta) <= 16 else None
+    # A flush panel may have the same median color as the surrounding wall.
+    # Look *across* its boundary for a coherent seam or a break in the plane.
+    # A background segment needs positive continuation along most of its rim.
+    ring_on_plane = np.zeros(sampled.shape, dtype=bool)
+    ring_on_plane[ring] = wall_match
+    return "wall_plane" if _continuous_boundary(sampled_valid, ring, ring_on_plane, lab) else None
+
+
+def _continuous_boundary(inside, outside, on_plane, lab):
+    pairs = matching = 0
+    for inner, outer in ((np.s_[:-1], np.s_[1:]), (np.s_[:, :-1], np.s_[:, 1:])):
+        crossing = (inside[inner] & outside[outer]) | (outside[inner] & inside[outer])
+        n = np.count_nonzero(crossing)
+        if n:
+            diff = lab[inner][crossing].astype(np.int16) - lab[outer][crossing]
+            same_depth = on_plane[inner][crossing] | on_plane[outer][crossing]
+            same_color = np.einsum("ij,ij->i", diff, diff, dtype=np.int32) <= 16**2
+            matching += np.count_nonzero(same_depth & same_color)
+            pairs += n
+    return pairs >= 40 and matching >= 0.85 * pairs
 
 
 def _depth_layers(depth, raw, mask, minimum_separation):
@@ -188,10 +201,7 @@ def refine_masks(detections, masks, scores, *, rgb, depth, raw_depth, camera, li
         diag = {"proposal_id": box["proposal_id"], "detector_label": box["label"], "xyxy": box["xyxy"]}
         reason = _structural_label(box["label"], box_fraction, mask_fraction)
         if reason is None and xyz is not None and mask_fraction >= 0.010:
-            label_words = box["label"].casefold().split()
-            allow_wall = not label_words or label_words[-1] not in _PLANAR_OBJECTS
-            reason = _structural_surface(mask[::4, ::4], xyz, valid, lab, mask_fraction, settings,
-                                         allow_wall=allow_wall)
+            reason = _structural_surface(mask[::4, ::4], xyz, valid, lab, mask_fraction, settings)
         if reason is not None:
             audit["rejected_instances"].append({**diag, "reason": reason})
             continue

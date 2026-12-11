@@ -91,6 +91,19 @@ def front_view(index, width, height, *, distance=2.0, thickness=0.0, partial=Fal
 
 
 class TrackingTests(unittest.TestCase):
+    def test_two_independent_measured_views_can_confirm_after_deadline(self):
+        for partial, depth, interval, deadline, published in (
+                (False, 2., 1., .75, True), (False, 2., .25, .75, False),
+                (True, 2., 1., .75, False), (False, 0., 1., .75, False),
+                (False, 2., 1., None, False)):
+            with self.subTest(partial=partial, depth=depth, interval=interval, deadline=deadline):
+                tracker = MapTracker(TrackerConfig(confirm_deadline_s=deadline))
+                obs = observation(1, 0., partial=partial)
+                for i in range(2):
+                    frame = replace(capture(i, [obs], depth), stamp_ns=int((1+i*interval)*1e9))
+                    tracker.update(frame)
+                self.assertEqual(any(t.global_id is not None for t in tracker.tracks.values()), published)
+
     def test_large_box_review_needs_repeated_free_space_and_weak_shape(self):
         tracker = MapTracker()
         for index in range(3):
@@ -576,6 +589,23 @@ class TrackingTests(unittest.TestCase):
         assert len(tracker.tracks) == 1
         assert np.isclose(tracker.tracks[1].box.center[0], 0.13)
         assert tracker.tracks[1].xyz[:, 0].min() >= moved.xyz[:, 0].min()
+
+
+    def test_short_translation_is_confirmed_at_slower_mapping_cadence(self):
+        tracker = MapTracker()
+        initial = observation(1, 0.0, width=0.16)
+        destination = observation(1, 0.06, width=0.16)
+        for index, item in enumerate([initial] * 3 + [destination] * 2):
+            frame = capture(index, [item], 2.4)
+            x0, y0, x1, y1 = item.mask_bbox
+            frame.raw_depth[y0:y1, x0:x1] = 2.0
+            update = tracker.update(replace(frame, stamp_ns=(index + 1) * 1_200_000_000))
+            if index == 3:
+                self.assertAlmostEqual(tracker.tracks[1].box.center[0], 0.0)
+        self.assertEqual(update.assignments, {1: "G1"})
+        self.assertTrue(any(event["type"] == "moved" and event["track"] == "G1" for event in update.events))
+        self.assertAlmostEqual(tracker.tracks[1].box.center[0], 0.06, delta=0.010)
+        self.assertGreaterEqual(tracker.tracks[1].xyz[:, 0].min(), destination.xyz[:, 0].min() - 0.001)
 
 
     def test_mask_merge_does_not_create_or_modify_global_instances(self):

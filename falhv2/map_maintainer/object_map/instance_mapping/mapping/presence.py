@@ -1,9 +1,11 @@
 """Check whether depth evidence covers an instance's recorded position."""
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..frontend.rgbd import camera_rays
 from ..models import Frame, Observation
 from .shape import axes
 
@@ -14,8 +16,7 @@ _MIN_SAMPLES = 14
 
 def _ray_scale(x, y, intrinsics):
     """Convert optical-axis depth to distance along the camera ray."""
-    pixels = np.column_stack((x, y, np.ones(len(x))))
-    return np.linalg.norm(pixels @ np.linalg.inv(intrinsics).T, axis=1)
+    return np.linalg.norm(camera_rays(x, y, intrinsics), axis=1)
 
 
 def body_cleared(xyz, measured, rows, box):
@@ -28,6 +29,99 @@ def body_cleared(xyz, measured, rows, box):
     coordinates = (xyz[rows] - box.center) @ axes(box.yaw)[:, substantial]
     low, high = np.quantile(coordinates, (0.05, 0.95), axis=0)
     return bool(np.all(high - low >= 0.45 * box.size[substantial]))
+
+
+@dataclass
+class ClearanceHistory:
+    revision: int
+    samples: deque = field(default_factory=deque)
+
+
+def surface_clearance(track, projected, frame, delta, valid, person, config):
+    """Accumulate independent depth rays against the same measured surface rows."""
+    history = track.clearance_history
+    if history is not None and history.revision != track.geometry_revision:
+        history = track.clearance_history = None
+    stamp = frame.stamp_ns
+    window_ns = int((config.removal_evidence_window_s or config.absence_reset_s) * 1e9)
+    if history is not None:
+        while history.samples and stamp - history.samples[0][0] > window_ns:
+            history.samples.popleft()
+        if history.samples and stamp < history.samples[-1][0]:
+            history = track.clearance_history = None
+
+    z_squared = projected.depth ** 2
+    tolerance = 0.028 + 0.013 * z_squared
+    available = valid & projected.measured & ~person
+    count = int(np.count_nonzero(available))
+    minimum = max(config.min_depth_samples, _MIN_SAMPLES)
+    reference_count = np.count_nonzero(track.surface.measured)
+    foreground = valid & (delta < -tolerance)
+    if (count < max(minimum, 0.46 * reference_count)
+            or np.count_nonzero(foreground | person) > 0.15 * len(valid)):
+        track.clearance_history = None
+        return None
+    released = available & (delta > tolerance)
+    if np.count_nonzero(released) < max(minimum, 0.40 * count):
+        track.clearance_history = None
+        return None
+
+    # Distance-squared allowance limits spurious clearance from range noise.
+    # A small depth difference also needs a visible change from the stored
+    # surface. Very clear rays work with depth alone.
+    strong = released & (delta > 0.065 + 0.016 * z_squared)
+    deep = strong & (delta > 0.14 + 0.018 * z_squared)
+    n_strong = np.count_nonzero(strong)
+    if n_strong < 0.29 * count or (n_strong < 0.56 * count and np.count_nonzero(deep) < 0.13 * count):
+        return None
+    if frame.rgb is not None:
+        color = frame.rgb.reshape(-1, 3)[projected.pixels].astype(np.int16)
+        old_color = track.colors[projected.rows].astype(np.int16)
+        similar = (np.abs(color - old_color).max(axis=1) <= 35)
+        if np.count_nonzero(available & similar & (np.abs(delta) <= tolerance)) >= 0.26 * count:
+            track.clearance_history = None
+            return None
+        released &= strong | ~similar
+        # Use the configured ray quorum when almost all historical measured
+        # support is visible. The physical size of the object is immaterial.
+        if (not track.box.partial and count >= 0.80 * reference_count
+                and n_strong >= 0.40 * count and np.count_nonzero(deep) >= max(3, 0.16 * count)
+                and np.count_nonzero(released) >= 0.55 * count
+                and np.count_nonzero(foreground | person) < 0.10 * len(valid)):
+            minimum = config.min_depth_samples
+    else:
+        released = strong
+    if np.count_nonzero(released) < max(minimum, 0.41 * count):
+        return None
+    rows = projected.rows[released]
+    if history is None:
+        history = track.clearance_history = ClearanceHistory(track.geometry_revision)
+    needed = max(3, config.absence_checks)
+    if not history.samples or stamp - history.samples[-1][0] >= int(config.absence_interval_s * 1e9):
+        history.samples.append((stamp, rows))
+        if len(history.samples) > needed:
+            history.samples.popleft()
+    if len(history.samples) < needed:
+        return None
+
+    votes = np.bincount(np.concatenate([sample_rows for _, sample_rows in history.samples]),
+                        minlength=len(track.xyz))
+    repeated = released & (votes[projected.rows] >= 2)
+    verified_count = int(np.count_nonzero(repeated))
+    if verified_count < max(minimum, 0.38 * count) or len(np.unique(projected.cells[repeated])) < 2:
+        return None
+    # Reject isolated strips and clipped projections with a narrow view of
+    # the model. The world-space check additionally protects large objects.
+    y, x = np.divmod(projected.pixels, frame.raw_depth.shape[1])
+    samples = np.column_stack((x, y))
+    low, high = np.quantile(samples[available], (0.05, 0.95), axis=0)
+    cleared_low, cleared_high = np.quantile(samples[repeated], (0.05, 0.95), axis=0)
+    if (np.any(cleared_high - cleared_low < 0.48 * (high - low))
+            or not body_cleared(track.xyz, track.surface.measured, projected.rows[repeated], track.box)):
+        return None
+    return dict(evidence="repeated_surface_clearance", projected=len(valid), valid=count,
+                farther=int(np.count_nonzero(released)), repeated=verified_count,
+                absence_checks=len(history.samples))
 
 
 def repaired_surface_clearance(pixels, depth, frame):
@@ -79,7 +173,7 @@ def observed_support_plane(pixels, frame):
     n = len(border)
     if np.count_nonzero(valid[:n]) < 0.70 * n:
         return None
-    rays = np.column_stack((u, v, np.ones(len(u)))) @ np.linalg.inv(frame.K).T
+    rays = camera_rays(u, v, frame.K)
     pose = frame.T_map_camera
     heights = (rays @ pose[2, :3]) * depth + pose[2, 3]
     level = float(np.median(heights[:n][valid[:n]]))
@@ -136,9 +230,8 @@ def _capture_patch(observation: Observation, frame: Frame) -> _Patch | None:
     box = observation.box
     if frame.rgb is None or box is None:
         return None
-    width, length = np.sort(box.size[:2])
-    if not (0.065 <= length <= 0.70 and width >= 0.028 and
-            box.size[2] <= min(0.075, 0.40 * length)):
+    thickness, width, length = np.sort(box.size)
+    if not (width >= 0.028 and length >= 0.065 and thickness <= min(0.075, 0.40 * width)):
         return None
     if box.partial and length > 0.30:
         return None
@@ -164,8 +257,7 @@ def _capture_patch(observation: Observation, frame: Frame) -> _Patch | None:
     if len(rows) > 96:
         rows = rows[np.linspace(0, len(rows) - 1, 96, dtype=int)]
     x, y, depth = x[rows], y[rows], depth[rows]
-    pixels = np.column_stack((x, y, np.ones(len(x))))
-    camera_points = pixels @ np.linalg.inv(frame.K).T * depth[:, None]
+    camera_points = camera_rays(x, y, frame.K) * depth[:, None]
     xyz = camera_points @ pose[:3, :3].T + pose[:3, 3]
     return _Patch(xyz, frame.rgb[y, x], box.center, np.array((width, length)),
                   pose[:3, 3].copy(), pose[:3, 2].copy(), frame.stamp_ns, box.partial)

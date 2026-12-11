@@ -47,6 +47,8 @@ def write_snapshot(output, tracker):
             "point_count": len(track.xyz), "feature_count": len(track.features),
             "presence": track.presence,
         }
+        if getattr(track, "articulation", None) is not None and track.articulation.verified:
+            record["articulation"] = track.articulation.as_dict()
         if features_key is not None:
             arrays[features_key] = np.asarray(track.features, dtype=np.float32)
             details = getattr(track, "detail_features", {})

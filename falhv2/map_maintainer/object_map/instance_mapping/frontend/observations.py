@@ -7,18 +7,20 @@ from ..models import Box, Observation
 
 
 def _voxel_representatives(xyz):
-    cells = np.floor(xyz / 0.018).astype(np.int32)
+    cells = np.floor(xyz / 0.018).astype(np.int64)
     if len(cells) < 2:
         return np.arange(len(cells))
-    # Lexicographic order matches unique(axis=0). Stable sorting keeps the
-    # first input point in each voxel and the same order for later subsampling.
+    # Mixed radix keys preserve lexicographic order. A stable sort retains
+    # the first source point even when several pixels fall into one voxel.
+    cells -= cells.min(axis=0)
+    sx, sy, sz = map(int, cells.max(axis=0) + 1)
+    if sx * sy * sz > np.iinfo(np.int64).max:
+        return np.unique(cells, axis=0, return_index=True)[1]
     x, y, z = cells.T
-    order = np.lexsort((z, y, x))
-    cells = cells[order]
-    first = np.empty(len(order), dtype=bool)
-    first[0] = True
-    first[1:] = np.any(cells[1:] != cells[:-1], axis=1)
-    return order[first]
+    keys = (x * sy + y) * sz + z
+    order = np.argsort(keys, kind="stable")
+    sorted_keys = keys[order]
+    return order[np.r_[True, sorted_keys[1:] != sorted_keys[:-1]]]
 
 
 def collect_observations(capture, result):

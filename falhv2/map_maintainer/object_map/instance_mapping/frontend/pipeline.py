@@ -14,6 +14,7 @@ from .inference import YOLOEPFDetector
 from .instance_geometry import CleanInstance, GeometrySettings, clean_instances
 from .instance_refinement import RefinementSettings, check_large_boxes, refine_masks
 from .mask_overlap import audit_mask_overlaps
+from .metric_depth import verified_depth
 from .person_filter import PersonMask, person_overlap
 from .rgbd import Capture, DepthCloud, project_depth
 from .segmenter import Sam2BoxSegmenter, instance_id_image
@@ -108,11 +109,16 @@ class InstancePipeline:
         values = {}
         if self.depth_config["raw"]:
             values["raw"] = capture.raw_depth_m
+        sensor_fallback = False
         if self.geometry_settings is not None:
             refiner, job = depth_job or self._submit_refinement(capture, rgb)
             started = perf_counter()
             values["repaired"], timings["lingbot"] = refiner.finish(job)
             timings["lingbot_wait"] = (perf_counter() - started) * 1000
+            started = perf_counter()
+            values["repaired"], sensor_fallback = verified_depth(values["repaired"], capture.raw_depth_m,
+                                                                  self.depth_limits)
+            timings["depth_validation"] = (perf_counter() - started) * 1000
         started = perf_counter()
         detections, masks, scores, refinement = refine_masks(
             detections, masks, scores, rgb=rgb, depth=values.get("repaired", values.get("raw")),
@@ -177,6 +183,7 @@ class InstancePipeline:
                               "person_pixels": int(np.count_nonzero(person_mask)) if person_mask is not None else 0,
                               "rejected_instances": rejected},
             "instance_refinement": refinement,
+            "depth_sensor_fallback": sensor_fallback,
             "mask_overlaps": overlaps,
             "depth_enabled": {key: self.depth_config[key] for key in ("raw", "repaired")},
             "depth_range_m": self.depth_limits if clouds else None, "projection_frame": None,

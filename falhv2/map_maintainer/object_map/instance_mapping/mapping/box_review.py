@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from ..frontend.rgbd import camera_rays
 from .shape import axes, box_corners
 
 
@@ -58,16 +59,16 @@ def large_clear_volume(box, frame):
         return None
     x, y = (np.unique(np.rint(np.linspace(a, b, 22)).astype(int)) for a, b in zip(low, high))
     x, y = (values.ravel() for values in np.meshgrid(x, y))
-    camera_rays = np.column_stack((x, y, np.ones(len(x)))) @ np.linalg.inv(frame.K).T
+    directions = camera_rays(x, y, frame.K)
     rotation = axes(box.yaw)
-    rays = camera_rays @ pose[:3, :3].T @ rotation
+    rays = directions @ pose[:3, :3].T @ rotation
     rays = np.where(np.abs(rays) < 1e-10, 1e-10, rays)
     origin = (pose[:3, 3] - box.center) @ rotation
     half = box.size / 2
     a, b = (-half - origin) / rays, (half - origin) / rays
     enter = np.maximum(np.minimum(a, b).max(axis=1), 0)
     leave = np.maximum(a, b).min(axis=1)
-    scale = np.linalg.norm(camera_rays, axis=1)
+    scale = np.linalg.norm(directions, axis=1)
     length = (leave - enter) * scale
     crosses = length >= 0.50
     depth = frame.raw_depth[y, x]

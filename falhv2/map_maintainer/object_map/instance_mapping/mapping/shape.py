@@ -107,15 +107,18 @@ def union_extent(first, second, *, partial, cleared=None):
     return Box(first.center + ((low + high) / 2) @ rotation.T, high - low, first.yaw, partial)
 
 
-def panel_normal(box):
-    short, long = np.sort(box.size[:2])
-    if box.size[2] < 0.48 or long < 0.32 or short > min(0.13, 0.24 * long):
+def panel_normal(box, *, min_width=0.32, min_length=0.48, max_thickness_fraction=0.24, max_thickness=0.13):
+    # A normal is identifiable if two tangential extents are resolved and
+    # the third is thin. OBB axes may describe a shelf, lid or upright panel.
+    normal, middle, major = np.argsort(box.size)
+    thickness, width, length = box.size[[normal, middle, major]]
+    if width < min_width or length < min_length or thickness > min(max_thickness, max_thickness_fraction * width):
         return None
-    return axes(box.yaw)[:, np.argmin(box.size[:2])]
+    return axes(box.yaw)[:, normal]
 
 
 def panel_alignment(reference, panel, current, observed):
-    """Register upright coplanar views along their normal, leaving clipped edges fixed."""
+    """Register parallel sheets along the observable normal, leaving clipped edges fixed."""
     normal = panel_normal(panel)
     direction = panel_normal(observed)
     if normal is None or direction is None or abs(normal @ direction) < 0.95:
@@ -123,8 +126,7 @@ def panel_alignment(reference, panel, current, observed):
     if len(current.xyz) < 24 or current.measured.mean() < 0.46:
         return None
 
-    tangent = np.array((-normal[1], normal[0], 0))
-    basis = np.column_stack((normal, tangent, (0, 0, 1)))
+    basis = axes(panel.yaw)[:, np.argsort(panel.size)]
     old = (reference.xyz - panel.center) @ basis
     new = (current.xyz[current.measured] - panel.center) @ basis
     old_low, old_high = np.quantile(old, (0.02, 0.98), axis=0)

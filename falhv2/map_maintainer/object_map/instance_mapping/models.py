@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
@@ -9,6 +10,10 @@ class Box:
     size: np.ndarray
     yaw: float
     partial: bool = False
+
+    @cached_property
+    def diagonal(self):
+        return float(np.linalg.norm(self.size))
 
 
 @dataclass(frozen=True)

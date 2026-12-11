@@ -85,10 +85,15 @@ def support_cleared(xyz, measured, source_rows, farther, footprint):
     # Spatial coverage keeps one dense patch, such as an object resting on
     # the support, from dominating the absence vote for the whole instance.
     cells = np.floor(xyz[:, :2] / 0.055).astype(np.int32)
-    expected = np.unique(cells[covered], axis=0)
+    # Count occupied cells with a 1-D key. Bounds are identical whether the
+    # original rays or one representative of each occupied cell is used.
     rows = source_rows[farther]
-    clear = np.unique(cells[rows[covered[rows]]], axis=0)
-    if len(expected) < 9 or len(clear) < 0.64 * len(expected):
+    visible = cells[covered]
+    cleared = cells[rows[covered[rows]]]
+    if not len(cleared):
         return False
-    spans = np.ptp(expected, axis=0)
-    return bool(np.all(np.ptp(clear, axis=0) >= 0.67 * spans))
+    keys = (cells[:, 0].astype(np.int64) << 32) | cells[:, 1].astype(np.uint32)
+    expected = len(np.unique(keys[covered]))
+    count = len(np.unique(keys[rows[covered[rows]]]))
+    return (expected >= 9 and count >= 0.64 * expected
+            and bool(np.all(np.ptp(cleared, axis=0) >= 0.67 * np.ptp(visible, axis=0))))

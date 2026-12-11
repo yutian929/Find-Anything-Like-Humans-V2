@@ -4,6 +4,27 @@ import cv2
 import numpy as np
 
 
+def _intersection_area(a, b):
+    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    return width * height
+
+
+def contained_surface(box, names, boxes):
+    # Suppress explicit surface descriptions only when the detector also
+    # names their owner at this location. A separate item such as a table
+    # lamp can occupy the same pixels and must retain its own proposal.
+    words = box["label"].casefold().split()
+    if len(words) < 2 or words[-1] not in {"top", "surface"}:
+        return False
+    owner = " ".join(words[:-1])
+    xyxy = box["xyxy"]
+    area = (xyxy[2] - xyxy[0]) * (xyxy[3] - xyxy[1])
+    return any((name == owner or name.endswith(" " + owner))
+               and _intersection_area(xyxy, other["xyxy"]) >= 0.90 * area
+               for name, other in zip(names, boxes))
+
+
 def _mask_intersections(masks, bounds):
     intersections = np.zeros((len(masks), len(masks)), dtype=np.int32)
     if not len(bounds):

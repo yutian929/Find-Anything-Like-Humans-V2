@@ -11,6 +11,8 @@ from torchvision.ops import nms
 from ultralytics import YOLOE
 from ultralytics.models.yolo.detect import DetectionPredictor
 
+from .mask_overlap import contained_surface
+
 
 SCENE_NOUNS = frozenset({
     "room", "ballroom", "bathroom", "bedroom", "classroom", "playroom", "restroom", "showroom",
@@ -37,12 +39,6 @@ def excluded_yolo_labels(labels, scene_filter, patterns):
     return exclusions
 
 
-def _intersection_area(a, b):
-    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
-    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    return width * height
-
-
 def _filter_indoor_scenes(boxes, image_size):
     width, height = image_size
     scene_labels = Counter()
@@ -56,23 +52,6 @@ def _filter_indoor_scenes(boxes, image_size):
         else:
             objects.append(box)
     return objects, dict(scene_labels)
-
-
-def _filter_table_tops(boxes):
-    tables = [
-        box["xyxy"] for box in boxes
-        if box["label"].casefold() == "table" or box["label"].casefold().endswith(" table")
-    ]
-    kept = []
-    for box in boxes:
-        xyxy = box["xyxy"]
-        minimum_overlap = 0.90 * (xyxy[2] - xyxy[0]) * (xyxy[3] - xyxy[1])
-        if box["label"].casefold() == "table top" and any(
-            _intersection_area(xyxy, table) >= minimum_overlap for table in tables
-        ):
-            continue
-        kept.append(box)
-    return kept
 
 
 def filter_yolo_boxes(boxes, excluded_labels, nms_iou, max_det, *, indoor_image_size=None):
@@ -90,8 +69,12 @@ def filter_yolo_boxes(boxes, excluded_labels, nms_iou, max_det, *, indoor_image_
         kept = [kept[index] for index in indices]
     nms_suppressed = before_nms - len(kept)
     if indoor_image_size is not None:
-        objects = _filter_table_tops(kept)
-        indoor_stats["contained_table_tops"] = len(kept) - len(objects)
+        names = [box["label"].casefold() for box in kept]
+        objects = [box for box in kept if not contained_surface(box, names, kept)]
+        indoor_stats["contained_surfaces"] = len(kept) - len(objects)
+        indoor_stats["contained_table_tops"] = sum(name == "table top" for name in names) - sum(
+            box["label"].casefold() == "table top" for box in objects
+        )
         kept = objects
     result = kept[:max_det]
     return result, {
