@@ -164,6 +164,40 @@ bash falhv2.sh up
 
 `clear` 先列出将清理的路径，输入 `y` 确认（直接回车或输入 `N` 取消）后停止 FALHv2 服务并删除双地图数据库、实例续建检查点、锚点快照、`outputs/` 导出、旧 `data/instance_mapping/live_*` 记录及 FALHv2 服务日志。非交互调用可使用 `bash falhv2.sh clear --yes`。`.run/*backup*` 人工备份默认保留；需要同时清理时加 `--include-backups`。机器人适配器、SLAM 地图、模型权重、配置和 `.run/robot-adapter.log` 不在清理范围内。清理后服务保持停止。
 
+### 选择地图与归档
+
+直接运行 `bash falhv2.sh up` 仍接收真机实时数据并继续默认地图。地图选项只对本次服务有效。切换前先运行 `bash falhv2.sh down`。
+
+| 命令 | 行为 |
+| --- | --- |
+| `falhv2 map archive --name room-a` | 停止服务后，将默认地图移到 `data/maps/archives/room-a/`。默认地图腾空。 |
+| `bash falhv2.sh up --map empty` | 默认地图有数据时先自动归档，然后从空图启动。 |
+| `bash falhv2.sh up --new-map room-a` | 在存档目录新建空地图，现有默认地图保留。若名称已存在，报错。 |
+| `bash falhv2.sh up --map room-a` | 在同一个存档上继续读写。若名称不存在，报错并提示如何创建。 |
+
+归档包含实例检查点、双地图数据库和 SQLite 日志、锚点快照与检索证据。第一次归档时自动整理旧版 `data/maps/` 布局，之后默认地图位于 `data/maps/active/`。老目录迁移中断时，可以在停服务后运行 `falhv2 map recover` 完成归档。归档与自动归档都不覆盖同名目录。选中地图时，Dashboard、L3 和查询使用同一套路径。若要单独运行查询 CLI，可使用 `FALHV2_SESSION=.run/map-session.json falhv2 status`，其他查询命令也可用同样前缀。该文件由 `falhv2.sh up` 创建，由 `down` 清理。
+
+### 用录制数据启动
+
+在机器人正式仓库中启动回放接收端。第一次创建地图，之后换成 `--map replay-room` 续建。
+
+```bash
+bash falhv2.sh up --source replay --new-map replay-room
+```
+
+接收端就绪后，在另一个终端运行播放器。
+
+```bash
+cd /home/realman/ssd/l2_ros2_recording/replay_l2
+./replay.sh mcap ../bags/l2_20261210_202108_186886396
+```
+
+- `--source replay` 要求显式指定 `--map NAME`、`--new-map NAME` 或 `--map empty`。其中 `--map empty` 会先归档默认地图，再用空的默认地图。临时试播可用 `--new-map` 保留默认地图。
+- 默认使用 `ipc:///tmp/falhv2_recording_replay.ipc`，按录制速度接收。实例地图和快照地图各自保留一张最新待处理帧。回放结束后保存最后处理的状态，并保留查询与 Dashboard，直到执行 `bash falhv2.sh down`。
+- 若需逐帧对照，把项目端设为 `--replay-delivery ack`，播放器加 `--delivery ack`。接收端在实例和快照处理结束后确认该帧，在最后的实例检查点提交后确认结束。若更换地址，项目端用 `--replay-endpoint`，播放器用 `--endpoint`，两侧使用同一专用 IPC。
+- 帧时间沿用录制时钟。续建时，录制地图 ID 必须与检查点相同，首帧必须晚于检查点。`--map-id` 只应用于确知录制和存档使用同一坐标系的情况。完整重播可以另建一个空存档。
+- 回放会话只读取录制的位姿和栅格，导航及依赖真机配置的锚点规划不可用。录制未包含栅格或位姿的时段，界面会缺少相应内容。
+
 ### 4. 常用命令
 
 向量和视觉检索默认分别导出到 `outputs/searches/vector/` 和 `outputs/searches/visual/`。两条命令都可加 `--no-export`。向量检索只为过阈值且有代表图的实例导出标注，照片上标有拍摄时间。批量请求向量接口时可传 `"export": false` 跳过导出。

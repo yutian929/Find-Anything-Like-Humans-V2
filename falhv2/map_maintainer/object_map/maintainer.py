@@ -35,6 +35,9 @@ def run_daemon(cfg: dict[str, Any]) -> int:
     from falhv2.robot_adapter.client import RobotAdapterClient
     from falhv2.map_maintainer.online import run_parallel_map_daemon
 
+    if (cfg.get("map_session") or {}).get("source") == "replay":
+        return run_parallel_map_daemon(cfg, algorithm)
+
     rpc = cfg["robot_adapter"]["rpc_endpoint"]
     health = RobotAdapterClient(rpc, timeout_s=2.0).health()
     if int(health.get("protocol_version", -1)) != 2:

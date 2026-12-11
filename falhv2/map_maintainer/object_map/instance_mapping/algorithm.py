@@ -58,6 +58,7 @@ class InstanceMapAlgorithm:
         self.completed = 0
         self.events = Counter()
         self.input_overwrites = 0
+        self.replaying = False
 
     def report_input_overwrites(self, count: int) -> None:
         self.input_overwrites = count
@@ -122,8 +123,7 @@ class InstanceMapAlgorithm:
         with self.resources:
             if self.progress is None or self.tracker._last_stamp_ns != self.progress.stamp_ns:
                 return
-            if self.store is not None:
-                self.store.save(self.tracker, self.progress, changed_tracks=(), final=True)
+            self.flush_checkpoint()
             if self.config.live.save_snapshot and self.completed:
                 self.output.mkdir(parents=True, exist_ok=True)
                 write_snapshot(self.output, self.tracker)
@@ -132,6 +132,10 @@ class InstanceMapAlgorithm:
                     "events": dict(self.events), "tracking": asdict(self.tracker.config),
                     **self.feature_setup,
                 })
+
+    def flush_checkpoint(self):
+        if self.store is not None and self.progress is not None:
+            self.store.save(self.tracker, self.progress, changed_tracks=(), final=True)
 
     def on_idle(self):
         if self.store is not None:
@@ -184,8 +188,9 @@ class InstanceMapAlgorithm:
         index = 0 if progress is None else progress.index + 1
 
         frame_started = perf_counter()
-        timings = {"capture_to_mapping": (time_ns() - frame.timestamp_ns) / 1e6,
-                   "input_overwrites": self.input_overwrites}
+        timings = {"input_overwrites": self.input_overwrites}
+        if not self.replaying:
+            timings["capture_to_mapping"] = (time_ns() - frame.timestamp_ns) / 1e6
         if self.frontend is None:
             from .frontend.pipeline import InstancePipeline
 
@@ -248,7 +253,9 @@ def _no_evidence(_ids):
 
 
 def create_algorithm(config):
-    return InstanceMapAlgorithm(
+    algorithm = InstanceMapAlgorithm(
         load_config(config["object_map"], models_dir=config.get("models_dir")),
         output_root=config.get("outputs_dir", "outputs"),
     )
+    algorithm.replaying = (config.get("map_session") or {}).get("source") == "replay"
+    return algorithm

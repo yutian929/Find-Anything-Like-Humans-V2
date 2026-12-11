@@ -157,6 +157,15 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
             lifecycle.enter_context(algorithm)
         objects.start_session()
         snapshots.ensure_initialized()
+        session = cfg.get("map_session") or {}
+        if session.get("source") == "replay":
+            from falhv2.map_maintainer.replay import run_replay
+
+            try:
+                run_replay(session, algorithm, objects, snapshots, cfg["snapshot_maintainer"], stop)
+            except KeyboardInterrupt:
+                stop.set()
+            return 0
 
         failures: list[tuple[str, BaseException]] = []
 

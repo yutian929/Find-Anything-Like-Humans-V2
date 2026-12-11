@@ -25,7 +25,7 @@ def _within(root: Path, target: Path) -> Path:
 
 def targets(config_path: Path, include_backups: bool = False) -> tuple[Path, Path, list[Path]]:
     root = runtime_root().resolve()
-    config = load_config(config_path)
+    config = load_config(config_path, use_session=False)
     maps = config.l3["maps"]
     object_db = _within(root, resolve_path(maps["object_db"]))
     snapshot_db = _within(root, resolve_path(maps["snapshot_db"]))

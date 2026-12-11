@@ -19,6 +19,14 @@ find_falhv2() {
 FALHV2_CMD=$(find_falhv2)
 PYTHON_BIN="$(dirname "$FALHV2_CMD")/python"
 CONFIG_PATH=${FALHV2_CONFIG:-configs/falhv2.yaml}
+SESSION_FILE="$PWD/.run/map-session.json"
+
+case "$action" in
+  up|down|clear)
+    exec 9>".run/launcher.lock"
+    flock -n 9 || { echo 'Another FALHv2 startup or shutdown is active' >&2; exit 1; }
+    ;;
+esac
 
 read_ports() {
   "$PYTHON_BIN" -c '
@@ -30,7 +38,7 @@ vp = urlparse(cfg.l4["vector-search"]["endpoint"]).port
 lp = urlparse(cfg.l4["visual-search"]["endpoint"]).port
 if vp is None or lp is None:
     raise ValueError("L4 service endpoints must include ports")
-print(vp, lp, int(cfg.dashboard["enabled"]))
+print(vp, lp, int(cfg.dashboard["enabled"]), (cfg.session or {}).get("source", "live"))
 ' "$CONFIG_PATH"
 }
 
@@ -48,7 +56,7 @@ active() {
 start() {
   local service=$1; shift
   if active "$service"; then echo "$service already running"; return; fi
-  nohup "$@" > ".run/$service.log" 2>&1 < /dev/null &
+  nohup "$@" > ".run/$service.log" 2>&1 < /dev/null 9>&- &
   echo $! > ".run/$service.pid"
   sleep 2
   active "$service" || { cat ".run/$service.log"; exit 1; }
@@ -76,16 +84,49 @@ case "$action" in
   up)
     dashboard_override=
     map_args=()
-    for arg in "$@"; do
+    session_args=()
+    while (( $# )); do
+      arg=$1
+      shift
       case "$arg" in
+        --help|-h) exec "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon --help ;;
+        --source|--map|--new-map|--replay-endpoint|--replay-delivery)
+          if [[ $# -eq 0 || $1 == -* ]]; then echo "Missing value for $arg" >&2; exit 2; fi
+          session_args+=("$arg" "$1")
+          shift
+          ;;
+        --source=*|--map=*|--new-map=*|--replay-endpoint=*|--replay-delivery=*)
+          session_args+=("$arg")
+          ;;
         --dashboard|--dashboard=true) dashboard_override=1 ;;
         --no-dashboard|--dashboard=false) dashboard_override=0 ;;
         --dashboard=*) echo "invalid dashboard switch: $arg (use true or false)" >&2; exit 2 ;;
         *) map_args+=("$arg") ;;
       esac
     done
+    if (( ${#session_args[@]} )); then
+      if active map-daemon || active dashboard || active valen-serve; then
+        echo 'Run bash falhv2.sh down before changing the source or map' >&2
+        exit 1
+      fi
+      for arg in "${map_args[@]}"; do
+        case "$arg" in
+          --reset-dual-map|--reset-dual-map=true)
+            echo 'Use --map empty or --new-map instead of --reset-dual-map for a selected session' >&2
+            exit 2
+            ;;
+        esac
+      done
+      "$PYTHON_BIN" -m falhv2.map_maintainer.session --config "$CONFIG_PATH" prepare         --output "$SESSION_FILE" "${session_args[@]}"
+      export FALHV2_SESSION="$SESSION_FILE"
+    elif active map-daemon && [[ -f $SESSION_FILE ]]; then
+      export FALHV2_SESSION="$SESSION_FILE"
+    else
+      unset FALHV2_SESSION
+      rm -f -- "$SESSION_FILE"
+    fi
     PORTS=$(read_ports)
-    read -r VEC_PORT VALEN_PORT START_DASHBOARD <<< "$PORTS"
+    read -r VEC_PORT VALEN_PORT START_DASHBOARD MAP_SOURCE <<< "$PORTS"
     if [[ -n $dashboard_override ]]; then START_DASHBOARD=$dashboard_override; fi
     start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "${map_args[@]}"
     if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" --config "$CONFIG_PATH" valen-serve; fi
@@ -96,7 +137,8 @@ case "$action" in
         stop valen-serve; stop map-daemon
         exit 1
       fi
-      if { [[ ${FALHV2_REQUIRE_VECTOR:-0} != 1 ]] || healthy "$VEC_PORT"; } && \
+      if { [[ "$MAP_SOURCE" != replay ]] || grep -q '^Replay ready:' .run/map-daemon.log; } && \
+         { [[ ${FALHV2_REQUIRE_VECTOR:-0} != 1 ]] || healthy "$VEC_PORT"; } && \
          { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy "$VALEN_PORT"; }; then
         ready=1; break
       fi
@@ -121,7 +163,7 @@ case "$action" in
     fi
     echo "FALHv2 L3 workers ready (vector-search:$VEC_PORT optional, visual-search:$VALEN_PORT)"
     ;;
-  down) stop dashboard; stop valen-serve; stop map-daemon; echo 'FALHv2 services stopped' ;;
+  down) stop dashboard; stop valen-serve; stop map-daemon; rm -f -- "$SESSION_FILE"; echo 'FALHv2 services stopped' ;;
   clear)
     include_backups=0
     assume_yes=0
@@ -132,6 +174,7 @@ case "$action" in
         *) echo "unknown clear option: $arg" >&2; exit 2 ;;
       esac
     done
+    unset FALHV2_SESSION
     clear_args=(--config "$CONFIG_PATH")
     if [[ $include_backups == 1 ]]; then clear_args+=(--include-backups); fi
     "$PYTHON_BIN" -m falhv2.clear "${clear_args[@]}" --dry-run
@@ -152,6 +195,7 @@ case "$action" in
     for service in map-daemon valen-serve dashboard; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
     done
+    if active map-daemon && [[ -f $SESSION_FILE ]]; then export FALHV2_SESSION="$SESSION_FILE"; fi
     "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
   logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log .run/dashboard.log ;;

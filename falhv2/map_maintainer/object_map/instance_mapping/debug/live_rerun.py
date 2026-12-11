@@ -147,7 +147,8 @@ class LiveRerun(RerunVisualizer):
         if self.options.diagnostics:
             self._log_evidence(update, tracker)
         if self.views.status:
-            status_timings = dict(timings, rerun_enqueue=(perf_counter() - started) * 1000,
-                                  capture_to_rerun=(time_ns() - frame.stamp_ns) / 1e6)
+            status_timings = dict(timings, rerun_enqueue=(perf_counter() - started) * 1000)
+            if "capture_to_mapping" in timings:
+                status_timings["capture_to_rerun"] = (time_ns() - frame.stamp_ns) / 1e6
             self._log_status(frame, update, tracker, status_timings)
         self.frame_count += 1

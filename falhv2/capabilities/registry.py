@@ -156,7 +156,14 @@ class CapabilityRegistry:
             self.snapshots_dir,
         )
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
-        self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT))
+        session = self.system_config.session or {}
+        self.replaying = session.get("source") == "replay"
+        if self.replaying:
+            from falhv2.map_maintainer.replay import RecordedRobot
+
+            self.robot_client = RecordedRobot(session["state_path"])
+        else:
+            self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT))
         self._valen_client = None
 
     @property
@@ -195,10 +202,12 @@ class CapabilityRegistry:
             "valen_auto_cuda_fallback": bool(self.cfg.get("visual-search", {}).get("auto_cuda_fallback", True)),
             "dashboard_online": self._check_http_health("http://127.0.0.1:18766/api/health"),
         }
+        if self.replaying:
+            summary["replay"] = self.robot_client.status()
         return summary
 
     def _robot_adapter_online(self) -> bool:
-        if self.robot_client is None:
+        if self.replaying or self.robot_client is None:
             return False
         try:
             return self.robot_client.health(timeout_s=0.8).get("protocol_version") == PROTOCOL_VERSION

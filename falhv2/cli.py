@@ -19,6 +19,7 @@ Robot-independent dual-map object search CLI.
 Core services & maps:
   status                    Show object.db / snapshot.db summary and service health
   map-daemon                Maintain the object and snapshot maps
+  map archive               Archive the current default map
   map-reset                 Reset object map and checkpoint (--all also clears snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
   dashboard                 Show the running dashboard URL
@@ -134,6 +135,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "dashboard":
         return _show_dashboard(remainder)
+
+    if cmd == "map":
+        from falhv2.map_maintainer.session import main as maps_main
+        if remainder[:1] == ["prepare"]:
+            print("Use falhv2.sh up to prepare a service session", file=sys.stderr)
+            return 2
+        return maps_main(["--config", str(cfg_path), *remainder])
 
     if cmd == "map-reset":
         return _run_map_reset(cfg_path, remainder)

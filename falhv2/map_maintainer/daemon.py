@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import os
 
 from falhv2.config import default_config_path, load_config
+from falhv2.map_maintainer.session import add_options, has_options, prepare, request
+from falhv2.map_maintainer.workspace import workspace_lock
 
 
 def _parse_bool(value: str) -> bool:
@@ -32,8 +35,38 @@ def main(argv: list[str] | None = None) -> int:
         "--max-frames", type=int,
         help="Exit after the object-map and snapshot workers each process this many frames",
     )
+    add_options(parser)
     args = parser.parse_args(argv)
-    app = load_config(args.config).capability_config()
+    if has_options(args) and os.environ.get("FALHV2_SESSION"):
+        parser.error("Pass launch options directly or use FALHV2_SESSION")
+    try:
+        if args.max_frames is not None and args.max_frames <= 0:
+            parser.error("--max-frames must be positive")
+        with workspace_lock():
+            return _run(args, parser)
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+def _run(args, parser):
+    if has_options(args):
+        requested = request(args)
+        if args.reset_dual_map:
+            parser.error("Use --map empty or --new-map instead of --reset-dual-map in a selected session")
+        if requested["source"] == "replay" and args.max_frames is not None:
+            parser.error("Use the publisher to select the replay range")
+        base = load_config(args.config, use_session=False, select_maps=False)
+        session = prepare(base, args)
+        cfg = load_config(args.config, session=session)
+    else:
+        cfg = load_config(args.config)
+    app = cfg.capability_config()
+    if cfg.session and cfg.session.get("map"):
+        if args.reset_dual_map:
+            parser.error("Use --map empty or --new-map instead of --reset-dual-map in a selected session")
+        app["map_maintainer"]["reset_dual_map_on_start"] = False
+    if cfg.session and cfg.session.get("source") == "replay" and args.max_frames is not None:
+        parser.error("Use the publisher to select the replay range")
     if args.reset_dual_map is not None:
         app.setdefault("map_maintainer", {})["reset_dual_map_on_start"] = args.reset_dual_map
     if args.max_frames is not None:

@@ -127,6 +127,7 @@ class Falhv2Config:
     l5: dict[str, Any]
     platform: dict[str, Any]
     dashboard: dict[str, Any]
+    session: dict[str, Any] | None = None
 
     def capability_config(self) -> dict[str, Any]:
         """Compose the layer-owned configuration for L4 APIs."""
@@ -134,6 +135,7 @@ class Falhv2Config:
             **self.runtime,
             **self.l3,
             **self.l4,
+            "map_session": self.session,
             "robot_adapter": {
                 "rpc_endpoint": self.l2["rpc_endpoint"],
                 "stream_endpoint": self.l2["stream_endpoint"],
@@ -157,7 +159,9 @@ def default_config_path() -> Path:
     return Path(os.environ.get("FALHV2_CONFIG") or config_path("falhv2.yaml"))
 
 
-def load_config(path: str | Path | None = None, *, robot_override: str | None = None) -> Falhv2Config:
+def load_config(path: str | Path | None = None, *, robot_override: str | None = None,
+                session: dict | None = None, use_session: bool = True,
+                select_maps: bool = True) -> Falhv2Config:
     """Read one root config and its explicit layer files."""
     root_path = Path(path or default_config_path()).expanduser().resolve()
     root = _read_mapping(root_path)
@@ -239,4 +243,22 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
         overlap = set(ros2) & L2_KEYS
         if overlap:
             raise ValueError(f"Generic L2 timing keys belong in {refs['L2']}: {sorted(overlap)}")
-    return Falhv2Config(root_path, robot, runtime, l2, l3, l4, l5, platform, dashboard)
+    if select_maps:
+        from falhv2.map_maintainer.session import read_config_session
+        from falhv2.map_maintainer.workspace import map_paths, resolve_session
+
+        if session is None and use_session:
+            session = read_config_session(root_path)
+        directory = resolve_session(l2, session or {})
+        if directory is not None:
+            l3 = map_paths(l3, directory)
+            if session and session.get("source") == "replay":
+                session = {**session, "state_path": str(directory / "replay-state.json")}
+            if session and session.get("map") not in {None, "empty"}:
+                output = str(directory / "outputs")
+                runtime = {**runtime, "outputs_dir": output}
+                l3["object_map"] = {**l3["object_map"], "live": {
+                    **l3["object_map"]["live"], "output_root": str(directory / "outputs/object_map"),
+                }}
+
+    return Falhv2Config(root_path, robot, runtime, l2, l3, l4, l5, platform, dashboard, session)
