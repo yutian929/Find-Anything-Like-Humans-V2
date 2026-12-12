@@ -1,0 +1,15 @@
+# 设计约定
+
+<!-- ASK mode: never -->
+
+| ID | 需定事项 | 选择 | Class | Source |
+|---|---|---|---|---|
+| A01 | 开发隔离 | 独立 Git 副本、单独分支，不切换或修改 main，不向第三方推送 | interface | user |
+| A02 | 工作空间 | `python -m falhv2.valen_scene`，提供 bash 快捷入口，默认 outputs/valen-scene。NDJSON/JSON、图片及模型在 Git 外 | interface | default |
+| A03 | 采集和拆分 | 使用现有 record.sh 和 prepare_mcap.py 或图片、对齐 NPZ。显式指定录制名、房间/物品组和 train、val、test。相同组与相同像素不能跨集。帧内冗余过滤可关 | semantic | default |
+| A04 | 监督含义 | 整图单目标可见度 1/2 与框，缺席 0 无框。局部 match/other/uncertain 独立标注。跳过、未确认的投影不训练。原图半开 xyxy，归一化，Q90 原图与裁剪各编码一次 | semantic | default |
+| A05 | 辅助建议 | 同一录制内以中心深度和相机位姿做静态目标投影，仅提示人工确认。无有效深度直接跳过 | semantic | default |
+| A06 | 标注体验 | 127.0.0.1 绑定，浏览器指针拖框，单标注员，本地持久化，SSH 隧道访问，无公网服务 | interface | default |
+| A07 | 训练边界 | 官方 Valen 完整 1.5 0.8B，joint LoRA r8/alpha16，一轮，seed 42。独立环境显式启动，校验训练和验证数据，保留测试集。演示数据只供流程检查 | semantic | default |
+| A08 | 上线与评估 | 官方导出至新目录，在单独端口测试，主动选择后才接入。评估以整图帧为单位，存在和框阈值默认 0.65/0.50、复核 match、IoU≥0.5 为正确命中。分别报负帧误报和局部复核准确率，不代替巡检成功率 | semantic | default |
+| A09 | 训练机与设备 | 配置生成与实际执行分离。官方源码、本地模型目录及校验材料由运行参数指定，候选模型使用 18775，通过独立配置接入原 CLI | interface | default |
