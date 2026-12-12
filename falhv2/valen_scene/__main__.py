@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import workspace
+from . import annotations, ingest, workspace
 
 
 def main():
@@ -11,6 +11,8 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("outputs/valen-scene"), help="数据工作目录")
     commands = parser.add_subparsers(dest="command", required=True)
     workspace.register(commands)
+    ingest.register(commands)
+    annotations.register(commands)
     args = parser.parse_args()
     try:
         result = args.run(args)

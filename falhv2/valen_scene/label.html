@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Valen · 现场标注</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#eef2f4;color:#163341;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+header,main{width:min(1280px,96%);margin:auto}header{display:flex;align-items:center;gap:16px;padding:20px 0;flex-wrap:wrap}
+b.brand{font-size:20px;letter-spacing:.5px}header select{margin-left:auto}small,.sub{font-size:13px;color:#54707b}
+main{display:grid;grid-template-columns:minmax(0,1fr) 354px;gap:18px;align-items:start}
+section,aside{background:white;border:1px solid #d9e1e5;border-radius:14px;overflow:hidden}
+aside{padding:20px}section{padding:14px}.bar,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bar{justify-content:space-between}
+#image{width:100%;display:block;max-width:calc((100vh - 246px)*1.333);margin:0 auto;cursor:crosshair;touch-action:none}
+.stage{background:#112530;border-radius:8px;overflow:hidden;margin:12px 0} select,button{font:inherit;font-size:14px;border:1px solid #c8d6dc;padding:8px 12px;border-radius:7px;background:#fff;cursor:pointer;color:inherit;max-width:100%}
+button:hover,select:hover{background:#f1f8f8;border-color:#007e78}button.on{background:#e0f5f1;color:#005d57;border-color:#00847a}
+button.primary{width:100%;background:#006f69;color:white;padding:12px;font-weight:650;border:none;margin-top:18px}
+button.primary:hover{background:#005d57}button:disabled{opacity:.55;cursor:default}.row button{flex:1;white-space:nowrap}h1{font-size:24px;line-height:1.3;margin:5px 0 12px;overflow-wrap:anywhere}
+h2{font-size:14px;margin:15px 0 8px}#q{width:100%}hr{border:0;border-top:1px solid #e0e7ea;margin:18px 0}
+#preview{object-fit:contain;max-height:100px;max-width:100%;display:block;margin:8px auto}
+#status{min-height:25px;font-size:14px;text-align:center;padding-top:8px;color:#006f69}
+#info{overflow-wrap:anywhere}#status.bad{color:#a92828}.muted{padding:5px;color:#57707c;border:0;font-size:13px}
+progress{accent-color:#00847a;height:7px;width:100%;display:block;margin-top:10px}
+#crops button{margin-top:5px;font-size:12px}#hint{color:#775000}
+@media(max-width:860px){main{grid-template-columns:1fr}header select{margin-left:0}#image{max-width:100%}aside{margin-bottom:30px}}
+</style>
+<header><b class="brand">Valen　现场标注</b><span id="info" class="sub"></span><select id="session" aria-label="录制"></select></header>
+<main>
+<section>
+<div class="bar"><b id="count"></b><small id="progress"></small></div><progress id="meter" value="0" max="1"></progress>
+<div class="stage"><canvas id="image" width="640" height="480"></canvas></div>
+<div class="bar"><div class="row"><button id="prev">← 上一项</button><button id="next">跳过 →</button></div><button id="pending">下一条未标</button></div>
+<p class="sub">在图上拖框。蓝绿色框表示搜索目标，橙色框用于局部复核。<span id="hint"></span></p>
+</section>
+<aside>
+<div class="sub">当前查找目标</div><h1 id="name">选择录制</h1><select id="q" aria-label="查询"></select>
+<h2>1　整图判断</h2>
+<div class="row" id="vis"><button data-v="0">缺席</button><button data-v="1">部分可见</button><button data-v="2">清晰</button></div>
+<p class="sub" id="box">请框出目标，或选择缺席</p>
+<div class="row"><button id="whole" class="on">画目标框</button><button id="crop">画复核框</button></div>
+<hr>
+<div class="bar"><b>2　局部复核</b><small>可选</small></div>
+<p class="sub">可复用目标框或另画干扰框。只看下方裁剪判断，点击后加入样本。</p>
+<canvas id="preview" width="1" height="1"></canvas>
+<div class="row" id="choices"><button data-c="match">匹配</button><button data-c="other">其他</button><button data-c="uncertain">难确定</button></div>
+<div id="crops"></div>
+<button id="save" class="primary">保存并继续　↵</button>
+<div id="status" role="status"></div>
+<div class="bar"><button class="muted" id="undo">撤销未保存修改</button><button class="muted" id="remove">删除本条标注</button></div>
+<small>按 Enter 保存，← → 切换。未确认的点不会用于训练。</small>
+</aside></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), canvas=$("image"), ctx=canvas.getContext("2d");
+let session,labels=[],pos=0,row,picture,version=0,point,start,temp,cropBox,mode="whole",dirty=false,busy=false;
+const info=(t,bad=false)=>{ $("status").textContent=t;$("status").className=bad?"bad":"" };
+const error=e=>info(e.message,true);
+async function api(path,body){
+ const r=await fetch(path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});
+ const data=await r.json();if(!r.ok)throw Error(data.error||"请求失败");return data;
+}
+const key=()=>"?session="+encodeURIComponent(session.name);
+const nq=()=>session.queries.length, total=()=>nq()*session.frames.length;
+const existing=p=>labels.find(r=>r.index===Math.floor(p/nq())&&r.query===session.queries[p%nq()]);
+function confirmLeave(){return !dirty||confirm("放弃本条未保存的修改？")}
+function selectMode(m){mode=m;cropBox=null;render()}
+function render(){
+ if(!row)return;
+ $("whole").className=mode==="whole"?"on":"";$("crop").className=mode==="crop"?"on":"";
+ for(const b of $("vis").children)b.className=Number(b.dataset.v)===row.visibility?"on":"";
+ $("box").textContent=row.box?"目标框　"+row.box.join(" · "):row.visibility===0?"已标为缺席，仍可添加干扰物裁剪":"请框出目标，或选择缺席";
+ $("crops").replaceChildren();
+ row.crops.forEach((c,i)=>{let b=document.createElement("button");b.textContent=(i+1)+" · "+c.choice+"　×";b.title="点击删除此裁剪";b.onclick=()=>{row.crops.splice(i,1);dirty=true;render()};$("crops").append(b)});
+ $("save").disabled=busy||!picture;
+ if(!picture)return;
+ ctx.drawImage(picture,0,0);
+ function draw(b,color){if(!b)return;ctx.strokeStyle=color;ctx.lineWidth=Math.max(2,canvas.width/270);ctx.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1])}
+ draw(row.box,"#00f8c6");row.crops.forEach(c=>{if(String(c.box)!==String(row.box))draw(c.box,"#ff9335")});
+ draw(cropBox,"#ff9335");draw(temp,mode==="whole"?"#00f8c6":"#ff9335");
+ if(point){ctx.beginPath();ctx.arc(...point,7,0,Math.PI*2);ctx.strokeStyle="#ffdd08";ctx.lineWidth=3;ctx.stroke()}
+ const b=cropBox||(mode==="whole"?row.box:null), pv=$("preview");pv.hidden=!b;pv.style.display=b?"block":"none";
+ for(const btn of $("choices").children)btn.disabled=!b;
+ if(b){pv.width=b[2]-b[0];pv.height=b[3]-b[1];pv.getContext("2d").drawImage(picture,b[0],b[1],pv.width,pv.height,0,0,pv.width,pv.height)}
+}
+async function openRow(p,force=false){
+ if(busy||(!force&&!confirmLeave())){if(row)$("q").value=row.query;return}
+ const rev=++version;pos=(p+total())%total();
+ row=structuredClone(existing(pos)||{index:Math.floor(pos/nq()),query:session.queries[pos%nq()],visibility:null,box:null,crops:[]});
+ picture=point=temp=start=cropBox=null;dirty=false;mode="whole";ctx.clearRect(0,0,canvas.width,canvas.height);
+ $("name").textContent=row.query;$("q").value=row.query;
+ $("count").textContent="第 "+(row.index+1)+" / "+session.frames.length+" 帧";
+ $("progress").textContent="已标 "+labels.length+" / "+total();$("meter").value=labels.length/total();
+ $("hint").textContent="";info(existing(pos)?"已保存，可修改":"");render();
+ const params=key()+"&index="+row.index;
+ const img=new Image();img.src="/image"+params;await img.decode();if(rev!==version)return;
+ picture=img;canvas.width=img.width;canvas.height=img.height;render();
+ if(session.frames[row.index].geometry&&!row.box){
+  const h=await api("/api/hint"+params+"&q="+encodeURIComponent(row.query));
+  if(rev===version&&h.point){point=h.point;$("hint").textContent=" 黄圈来自第 "+(h.source+1)+" 帧投影，仅供参考。";render()}
+ }
+}
+async function load(){
+ if(busy||!confirmLeave()){$("session").value=session.name;return}
+ const data=await api("/api/session?session="+encodeURIComponent($("session").value));
+ session=data.session;labels=data.labels;
+ $("info").textContent=(session.demo?"演示 · ":"")+session.group+" / "+session.split;
+ $("q").replaceChildren(...session.queries.map(q=>new Option(q,q)));
+ let p=0;while(p<total()&&existing(p))p++;await openRow(p%total(),true)
+}
+function xy(e){const r=canvas.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*canvas.width),Math.round(Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))*canvas.height)]}
+canvas.onpointerdown=e=>{if(!picture||busy)return;canvas.setPointerCapture(e.pointerId);start=xy(e)};
+canvas.onpointermove=e=>{if(!start)return;let [x,y]=xy(e);temp=[Math.min(x,start[0]),Math.min(y,start[1]),Math.max(x,start[0]),Math.max(y,start[1])];render()};
+canvas.onpointerup=e=>{if(!start)return;canvas.onpointermove(e);if(temp[2]>temp[0]&&temp[3]>temp[1]){
+ if(mode==="whole"){row.box=temp;if(!row.visibility)row.visibility=2}else cropBox=temp;
+ dirty=true;info("请核对后保存")
+}temp=start=null;render()};
+canvas.onpointercancel=()=>{temp=start=null;render()};
+$("whole").onclick=()=>selectMode("whole");$("crop").onclick=()=>selectMode("crop");
+for(const b of $("vis").children)b.onclick=()=>{row.visibility=Number(b.dataset.v);if(!row.visibility)row.box=null;dirty=true;render()};
+for(const b of $("choices").children)b.onclick=()=>{const box=cropBox||row.box;if(!box)return;
+ row.crops=row.crops.filter(c=>String(c.box)!==String(box));row.crops.push({box,choice:b.dataset.c});cropBox=null;dirty=true;render()};
+async function save(remove=false){
+ if(!picture||busy)return;
+ if(remove&&!confirm("删除当前帧这个查询的整条标注？"))return;
+ if(!remove&&cropBox)return info("请为橙色框选择复核结果，或切回画目标框",true);
+ busy=true;render();
+ try{labels=await api("/api/label"+key(),{row,remove});dirty=false;busy=false;
+ await openRow(remove?pos:Math.min(total()-1,pos+1),true);info(remove?"已删除":labels.length===total()?"本次录制已全部标注":"已保存")}
+ catch(e){error(e)}finally{busy=false;render()}
+}
+$("save").onclick=()=>save();$("remove").onclick=()=>save(true);
+$("undo").onclick=()=>openRow(pos,true).catch(error);$("prev").onclick=()=>openRow(pos-1).catch(error);$("next").onclick=()=>openRow(pos+1).catch(error);
+$("pending").onclick=()=>{for(let j=1;j<=total();j++){let p=(pos+j)%total();if(!existing(p))return openRow(p).catch(error)}info("本次录制已全部标注")};
+$("q").onchange=()=>openRow(row.index*nq()+$("q").selectedIndex).catch(error);$("session").onchange=()=>load().catch(error);
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=""}};
+window.onkeydown=e=>{if(!picture||e.target.tagName==="SELECT"||e.repeat)return;
+ if(e.key==="Enter"){e.preventDefault();save()}else if(e.key==="ArrowLeft")$("prev").click();else if(e.key==="ArrowRight")$("next").click()};
+api("/api/sessions").then(names=>{$("session").replaceChildren(...names.map(n=>new Option(n,n)));return load()}).catch(error);
+</script>
+</html>

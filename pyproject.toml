@@ -28,6 +28,7 @@ include = ["falhv2*"]
 
 [tool.setuptools.package-data]
 falhv2 = [
+  "valen_scene/label.html",
   "map_maintainer/object_map/instance_mapping/semantics/LICENSE.TextRegion",
   "capabilities/anchor_planning/*.html",
   "interfaces/web/static/*",

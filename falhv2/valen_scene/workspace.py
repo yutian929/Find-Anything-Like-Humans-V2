@@ -32,9 +32,15 @@ def demo(args):
             image = Image.new("RGB", (640, 480), (236, 239, 241))
             x = 90 + n * 89
             draw = ImageDraw.Draw(image)
-            draw.rectangle((x, 160, x+89, 299), fill=(28, 94, 170))
-            draw.ellipse((400, 130, 520, 250), fill=(207, 90, 38))
+            draw.rectangle((x, 160, x+89, 299), fill=(28, 94, 170+12*n))
+            draw.ellipse((400, 130, 520, 250), fill=(207, 90+12*n, 38))
             image.save(directory / "000000.png")
+            rect = [x, 160, x+90, 300]
+            save_json(directory / "labels.json", [
+                dict(index=0, query="蓝色矩形", visibility=2, box=rect,
+                     crops=[dict(box=rect, choice="match"),
+                            dict(box=[400, 130, 521, 251], choice="other")]),
+                dict(index=0, query="绿色三角形", visibility=0, box=None, crops=[])])
             save_json(path, {"name": name, "group": name, "split": split, "demo": True,
                              "queries": ["蓝色矩形", "绿色三角形"],
                              "frames": [{"file": "000000.png", "width": 640, "height": 480}]})
