@@ -79,7 +79,7 @@ def train(a):
     validation_view(data, job / "val-decisions.jsonl")
     save_json(job / "config.json", cfg)
     save_json(job / "job.json", manifest)
-    if a.run:
+    if a.execute_training:
         execute(repo, ["-c", "from valen.data.schema import read_jsonl; import sys; "
                        "print([len(read_jsonl(p)) for p in sys.argv[1:]])",
                        data / "train.jsonl", data / "val.jsonl", job / "val-decisions.jsonl"])
@@ -88,7 +88,7 @@ def train(a):
         if not (job / "run/latest/checkpoint.pt").is_file():
             raise RuntimeError("训练没有生成完整检查点")
     return dict(job=str(job), data=checked, smoke=a.smoke,
-                status="训练与分类验证已完成" if a.run else "已写入配置，追加 --run 开始执行")
+                status="训练与分类验证已完成" if a.execute_training else "已写入配置，追加 --run 开始执行")
 
 
 def export_checks(data, folder):
@@ -165,7 +165,7 @@ def register(commands):
     p.add_argument("--tokens", type=int, default=8192)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--smoke", action="store_true", help="只做一个更新步骤")
-    p.add_argument("--run", action="store_true", help="实际执行，需独立训练环境")
+    p.add_argument("--run", dest="execute_training", action="store_true", help="实际执行，需独立训练环境")
     p.set_defaults(run=train)
     p = commands.add_parser("merge", help="合并完整轮次的检查点，校验重载一致性")
     p.add_argument("--job", type=Path, required=True)

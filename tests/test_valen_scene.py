@@ -138,11 +138,14 @@ class SceneTests(unittest.TestCase):
                                             valen_full_attention_mask="bbox_blocks"))
         for name in ("modeling_valen.py", "tokenizer.json", "processor_config.json", "model.safetensors"):
             (base/name).write_text("test fixture", encoding="utf8")
-        args = Namespace(repo=repo, base=base, data=data, out=out, smoke=False, run=False,
+        args = Namespace(repo=repo, base=base, data=data, out=out, smoke=False, execute_training=False,
                          rank=8, epochs=1, tokens=8192, seed=42)
         with self.assertRaisesRegex(ValueError, "演示集"):
             training.train(args)
         args.smoke = True
+        # Calling the real CLI without --run must not import any upstream library.
+        self.cli("train", "--repo", str(repo), "--base", str(base), "--data", str(data),
+                 "--out", str(out), "--smoke")
         with patch.object(training, "execute") as execute:
             training.train(args)
             execute.assert_not_called()
