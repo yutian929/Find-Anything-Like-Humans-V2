@@ -1,5 +1,7 @@
 # FALHv2 (Find Anything Like Humans V2)
 
+**现场采集与微调**　见 [Valen 上手指南](docs/falhv2/VALEN_SCENE.md)。用 `bash valen.sh --help` 查看独立工具，Windows 使用 `.\valen.ps1 --help`。
+
 机器人无关的**五层架构双地图目标搜索系统**。核心业务仅依赖 `RobotAdapterBase` 抽象契约，与具体机器人底盘、相机和 ROS2 话题完全解耦；通过常驻维护 `object.db`（3D 物体分布图）与 `snapshot.db`（锚点视觉快照图），实现语义向量初筛与 VLM 视觉后检索。
 
 ---

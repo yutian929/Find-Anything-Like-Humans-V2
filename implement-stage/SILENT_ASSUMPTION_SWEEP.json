@@ -1,0 +1,49 @@
+{
+  "route": {
+    "backend": "codex",
+    "host": "codex",
+    "source": "host-default",
+    "model": "gpt-6-astra",
+    "effort": "xhigh",
+    "transport": "native"
+  },
+  "executor": "GPT-6",
+  "reviewer": "gpt-6-astra",
+  "session_id": "/root/assumptions",
+  "project": "FALHv2/valen-scene-sft",
+  "review_independence": "same-family",
+  "acceptance_status": "provisional",
+  "rounds": [
+    {
+      "head": "5e6a076",
+      "response": {
+        "undeclared": [
+          {
+            "site": "falhv2/valen_scene/ingest.py:17；falhv2/valen_scene/geometry.py:13",
+            "decision": "外部 NPZ 必须包含 rgb、depth_mm、intrinsics、T_map_camera、timestamp_ns；RGB 为 H×W×3 uint8，内参为 3×3，位姿为 4×4 相机到地图变换，深度使用毫米、位姿平移使用米。A03/A05 仅声明已对齐 RGB-D 和相机位姿，未声明此输入契约。",
+            "why_it_matters": "用户自行采集或转换 NPZ 时，字段缺失会导致导入失败，单位或变换方向错误则可能产生错误的辅助投影。",
+            "class": "interface"
+          },
+          {
+            "site": "valen.sh:8-12",
+            "decision": "未设置 VALEN_PYTHON 时，只要 ~/miniconda3/envs/falhv2/bin/python 存在，快捷入口就优先使用它，覆盖当前激活环境的 python；此规则同样适用于 train --run。",
+            "why_it_matters": "用户按 A07/A14 激活独立训练环境后使用快捷入口，仍可能在机器人运行环境启动训练，导致依赖缺失或使用错误版本；环境选择规则未在约定中声明。",
+            "class": "interface"
+          }
+        ],
+        "stale_rows": [],
+        "semantic_undeclared": 0,
+        "verdict": "gaps"
+      }
+    },
+    {
+      "head": "12686e7",
+      "response": {
+        "undeclared": [],
+        "stale_rows": [],
+        "semantic_undeclared": 0,
+        "verdict": "clean"
+      }
+    }
+  ]
+}
