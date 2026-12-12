@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import annotations, application, dataset, ingest, training, workspace
+from . import annotations, application, dataset, ingest, pack, training, workspace
 
 
 def main():
@@ -12,6 +12,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     workspace.register(commands)
     ingest.register(commands)
+    pack.register(commands)
     annotations.register(commands)
     dataset.register(commands)
     training.register(commands)

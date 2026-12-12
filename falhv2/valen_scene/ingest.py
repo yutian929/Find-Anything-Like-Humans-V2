@@ -1,10 +1,11 @@
 """Convert RealMan captures to immutable frames and metadata. No live services."""
-import math
+from io import BytesIO
 from pathlib import Path
 import re
-import subprocess
 import tempfile
+import zipfile
 
+from . import pack
 from .workspace import read_json, save_json
 
 
@@ -14,14 +15,14 @@ def session_dir(work, name):
     return work / "sessions" / name
 
 
-def load_image(path):
+def load_image(path, blob=None):
     import numpy as np
     from PIL import Image, ImageOps
 
     if path.suffix.lower() != ".npz":
         with Image.open(path) as image:
             return ImageOps.exif_transpose(image).convert("RGB"), None
-    with np.load(path, allow_pickle=False) as data:
+    with np.load(path if blob is None else BytesIO(blob), allow_pickle=False) as data:
         rgb = data["rgb"]
         if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
             raise ValueError(f"{path} RGB 应为 H×W×3 uint8")
@@ -34,6 +35,20 @@ def load_image(path):
             raise ValueError(f"{path} 无法对齐 RGB-D、相机内参和位姿")
         return Image.fromarray(rgb), dict(depth_mm=depth, intrinsics=K, T_map_camera=pose,
                                           timestamp_ns=int(data["timestamp_ns"]))
+
+
+def inputs(source):
+    if source.is_file() and source.suffix.lower() == ".zip":
+        if not zipfile.is_zipfile(source):
+            raise ValueError("无效或未传输完整的 ZIP")
+        with zipfile.ZipFile(source) as z:
+            for name in sorted(z.namelist()):
+                if name.lower().endswith(".npz"):
+                    yield Path(name), z.read(name)
+    else:
+        for path in sorted(source.iterdir()):
+            if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".npz"}:
+                yield path, None
 
 
 def ingest(source, work, name, group, split, queries, dedup, limit=None):
@@ -52,8 +67,6 @@ def ingest(source, work, name, group, split, queries, dedup, limit=None):
         other = read_json(path)
         if other["group"] == group and other["split"] != split:
             raise ValueError(f"场景组 {group} 已属于 {other['split']}，禁止跨集")
-    paths = sorted(p for p in source.iterdir()
-                   if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".npz"})
     directory.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
         staging = Path(tmp) / name
@@ -61,8 +74,8 @@ def ingest(source, work, name, group, split, queries, dedup, limit=None):
         previous = None
         frames = []
         skipped = 0
-        for path in paths:
-            image, geometry = load_image(path)
+        for path, blob in inputs(source):
+            image, geometry = load_image(path, blob)
             thumb = np.asarray(image.resize((40, 30), Image.Resampling.BILINEAR), dtype=float)
             if previous is not None and np.abs(thumb - previous).mean() < dedup:
                 skipped += 1
@@ -90,32 +103,21 @@ def run(args):
     params = (args.work, args.session, args.group, args.split, queries, args.dedup, args.limit)
     if args.source:
         return ingest(args.source, *params)
-    if not all(math.isfinite(x) for x in (args.period, args.begin)) or args.period <= 0 or args.begin < 0:
-        raise ValueError("采样间隔必须为正，开始时间不能为负")
     if session_dir(args.work, args.session).exists():
         raise ValueError("录制名已存在")
     args.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
-        aligned = Path(tmp) / "aligned"
-        command = ["bash", "-c", 'source /opt/ros/humble/setup.bash && exec /usr/bin/python3 -B "$@"',
-                   "extract", str(args.prepare.resolve()), "--bag", str(args.bag.resolve()),
-                   "--output", str(aligned), "--period-s", str(args.period), "--begin-s", str(args.begin)]
-        if args.duration is not None:
-            command.extend(["--duration-s", str(args.duration)])
-        if subprocess.run(command).returncode:
-            raise RuntimeError("MCAP 抽帧失败，请检查 Humble、prepare_mcap.py 和录制元数据")
+        aligned = Path(tmp) / "aligned.zip"
+        pack.pack(args, aligned)
         return ingest(aligned, *params)
 
 
 def register(commands):
     p = commands.add_parser("ingest", help="导入图片目录、已对齐 NPZ 或 RealMan MCAP 录制目录")
     group = p.add_mutually_exclusive_group(required=True)
-    group.add_argument("--source", type=Path, help="图片或 NPZ 目录")
+    group.add_argument("--source", type=Path, help="图片、NPZ 目录或 pack 导出的 ZIP")
     group.add_argument("--bag", type=Path, help="含 metadata.yaml 的 ROS2 包目录")
-    p.add_argument("--prepare", type=Path, default=Path.home() / "ssd/l2_ros2_recording/replay_l2/prepare_mcap.py")
-    p.add_argument("--period", type=float, default=0.5)
-    p.add_argument("--begin", type=float, default=0)
-    p.add_argument("--duration", type=float)
+    pack.options(p)
     p.add_argument("--session", required=True, help="每次录制的唯一名称")
     p.add_argument("--group", required=True, help="同房间、同实物的相邻录制使用同组")
     p.add_argument("--split", required=True, choices=["train", "val", "test"])

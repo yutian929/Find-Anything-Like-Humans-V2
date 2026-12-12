@@ -206,3 +206,19 @@ class SceneTests(unittest.TestCase):
         row = predict(Client(), rec, frame, .65, .5, True)
         self.assertEqual(row["choice"], "other")
         self.assertFalse(row["verified_in_pipeline"])
+
+    def test_zip_import(self):
+        import zipfile
+        frame = self.raw / "f.npz"
+        np.savez_compressed(frame, timestamp_ns=123, rgb=np.zeros((16,32,3), np.uint8),
+                            depth_mm=np.full((16,32),1000,np.uint16),
+                            intrinsics=np.eye(3), T_map_camera=np.eye(4))
+        archive = self.work/"bag.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.write(frame, "000000005.npz")
+        self.cli("ingest", "--source", str(archive), "--session", "run", "--group", "one",
+                 "--split", "train", "--queries", "水杯")
+        frame = read_json(self.directory/"session.json")["frames"][0]
+        self.assertEqual(frame["timestamp_ns"], "123")
+        self.assertEqual(frame["width"], 32)
+        self.assertTrue((self.directory/frame["geometry"]).exists())

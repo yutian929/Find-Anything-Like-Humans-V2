@@ -21,3 +21,7 @@
 | A15 | 合并自检 | merge 默认用验证图片构造静态短片和三类问题以执行官方数值一致性检查，可指定外部校验集。该检查不衡量视频任务精度或检索精度 | semantic | default |
 | A16 | 上游指标 | 官方 evaluate 当前按概率向量计分。验证副本去除定位标签，保留整图三问题面；定位与端到端成绩使用合并模型的 score 单算。训练和正式验证源文件保留定位真值 | semantic | default |
 | A17 | 实验指标与端口 | score 连本机健康检查中声明的模型，用单帧两阶段真调用和单独固定裁剪评测。报告以有标注的帧×查询为单位，过滤或拒绝均计漏检。计时包含客户端推理与复核，不含读取磁盘。仅在 val 上可额外补跑被拦框以比较门槛，门槛选择由使用方决定。候选目录单独生成，不自动替换默认配置 | semantic | default |
+| A18 | 自采 NPZ | rgb 为 H×W×3 uint8，depth_mm 为对齐毫米深度，intrinsics 为 3×3，T_map_camera 为相机到地图的 4×4 变换，平移单位米，timestamp_ns 为纳秒 | interface | sweep |
+| A19 | 执行环境 | 快捷脚本优先 VALEN_PYTHON。采集、标注和推理默认用机上的 falhv2 环境。train 和 merge 始终遵循当前 Python 或显式覆盖，避免误用运行环境 | interface | sweep |
+| A20 | 文件数限制 | 机器人 SSD 的 inode 紧张，开发副本移到主目录并保留旧路径软链接。新增 pack 把每段录制的对齐帧写到单个 ZIP，可直接作为 ingest --source。大规模处理、标注、训练放在空间足够的机器上 | interface | default |
+| A21 | Windows 入口 | 本地 valen.ps1 数据处理优先显式 VALEN_PYTHON、工作区 .venv 或已有 Codex Python，训练与合并遵循单独指定的解释器或当前 Python，不安装依赖 | interface | default |
