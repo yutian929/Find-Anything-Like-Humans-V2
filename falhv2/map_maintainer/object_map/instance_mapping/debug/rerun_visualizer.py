@@ -31,6 +31,11 @@ def _event_line(event):
     return " · ".join(fields)
 
 
+def part_geometry(track):
+    motion = getattr(track, "articulation", None)
+    return motion.as_dict()["geometry"] if motion is not None and motion.side else None
+
+
 class RerunVisualizer:
     def __init__(self, path, *, options=None, point_radius_m=0.008):
         self.path = Path(path)
@@ -59,8 +64,13 @@ class RerunVisualizer:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.stream.flush()
-        self.stream.disconnect()
+        try:
+            if self.options.mode == "connect":
+                self.stream.flush(timeout_sec=2)
+            else:
+                self.stream.flush()
+        finally:
+            self.stream.disconnect()
 
     def _log_track(self, path, track, label, previous):
         rr = self.rr
@@ -97,8 +107,7 @@ class RerunVisualizer:
                 colors=color, radii=radius, fill_mode=rr.components.FillMode.MajorWireframe,
                 labels=[label], show_labels=True,
             ))
-        motion = getattr(track, "articulation", None)
-        part = motion.as_dict()["geometry"] if motion is not None and motion.side else None
+        part = track.part if hasattr(track, "part") else part_geometry(track)
         if part:
             self.stream.log(f"{path}/part", rr.Boxes3D(centers=part["center_m"], sizes=part["size_m"],
                             rotation_axis_angles=rr.RotationAxisAngle([0, 0, 1], radians=part["yaw_rad"]),
@@ -161,6 +170,7 @@ class RerunVisualizer:
             ("Latency", (("capture_to_mapping", "Capture to mapping"), ("capture_to_rerun", "Capture to Rerun"))),
             ("Totals", (("frame_before_rerun", "Frame before Rerun"), ("frontend_wall", "Front end"),
                         ("rerun_enqueue", "Rerun enqueue"), ("model_init", "Model init"))),
+            ("Display", (("rerun_snapshot", "Snapshot"), ("rerun_wait", "Queue wait"))),
             ("Models", (("yolo", "YOLOE"), ("sam2_encoder", "SAM2 encoder"), ("sam2_decoder", "SAM2 decoder"),
                         ("person_yolo", "Person YOLO"), ("person_filter", "Person mask filter"))),
             ("Depth", (("lingbot", "LingBot GPU (overlapped)"), ("lingbot_wait", "LingBot wait"))),
@@ -176,6 +186,8 @@ class RerunVisualizer:
             lines.append(states)
         if "input_overwrites" in timings:
             lines.append(f"Input frames replaced before mapping **{timings['input_overwrites']}**")
+        if "rerun_replaced" in timings:
+            lines.append(f"Pending Rerun frames replaced **{timings['rerun_replaced']}**")
         for group, stages in timing_groups:
             values = [f"{label} {timings[key]:.1f} ms" for key, label in stages if timings.get(key) is not None]
             if values:

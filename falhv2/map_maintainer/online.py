@@ -185,6 +185,7 @@ def run_parallel_map_daemon(cfg: dict[str, Any], algorithm: ObjectMapAlgorithm) 
         ]
         for thread in threads:
             thread.start()
+        print("Live mapping ready", flush=True)
         try:
             while any(thread.is_alive() for thread in threads):
                 if stop.wait(0.1):

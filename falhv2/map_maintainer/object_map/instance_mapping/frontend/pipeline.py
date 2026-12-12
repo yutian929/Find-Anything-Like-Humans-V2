@@ -1,5 +1,6 @@
 """Reuse the inference models while processing either a capture or a recording."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -35,6 +36,29 @@ class FrameResult:
 
 
 class InstancePipeline:
+    @classmethod
+    def prepare(cls, config, encoder):
+        """Warm the RGB models without touching depth engines or the tracker."""
+        # Both OpenCLIP and SAM2 use lazy transformers imports. Resolve these
+        # symbols on the main thread before loading either model concurrently.
+        from transformers import Sam2Model, Sam2Processor  # noqa: F401
+
+        # Synthetic RGB only. Never use this shape to choose a depth engine.
+        image = np.full((480, 640, 3), 128, dtype=np.uint8)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="textregion") as pool:
+            semantic = pool.submit(encoder.warmup, image.copy()) if encoder is not None else None
+            pipeline = cls(config)
+            pipeline.detector.predict(image)
+            # A blank image may produce no detections. Force the SAM2 decoder path.
+            pipeline.segmenter.predict(image, [{"xyxy": [160, 120, 480, 360]}])
+            if pipeline.person is not None:
+                pipeline.person.predict(image)
+            if semantic is not None:
+                semantic.result()
+        if pipeline.detector.device.type == "cuda":
+            torch.cuda.synchronize(pipeline.detector.device)
+        return pipeline
+
     def __init__(self, config):
         self.depth_config = config["depth"]
         self.depth_limits = (self.depth_config["min_m"], self.depth_config["max_m"])
@@ -64,7 +88,9 @@ class InstancePipeline:
             if not Path(engine).is_file():
                 raise FileNotFoundError(f"LingBot TensorRT engine for {size} does not exist at {engine}")
 
+            started = perf_counter()
             self.refiners[size] = TensorRTDepthRefiner(engine)
+            print(f"[depth-refine] {size} ready in {perf_counter() - started:.2f}s", flush=True)
         return self.refiners[size]
 
     def _submit_refinement(self, capture, rgb):

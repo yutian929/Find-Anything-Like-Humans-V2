@@ -5,12 +5,57 @@ and its local implementation in map_test_new_v8_clean. The MIT license is
 included in LICENSE.TextRegion.
 """
 
+import json
+import logging
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 from torch.nn import functional as F
+
+
+def _build_clip(model_id, model_path, device, config):
+    """Bind the tested local SigLIP2 checkpoint without filling random CPU tensors."""
+    import open_clip
+
+    checkpoint = model_path / "open_clip_model.safetensors"
+    vision = config.get("vision_cfg", {})
+    if (device.type == "cuda" and model_path.name == "ViT-B-16-SigLIP2-256"
+            and config.get("custom_text") is True
+            and vision.get("timm_model_name") == "vit_base_patch16_siglip_256"
+            and not vision.get("timm_model_pretrained")
+            and not config.get("text_cfg", {}).get("hf_model_name")
+            and checkpoint.is_file()):
+        try:
+            return _bind_siglip2(config, checkpoint)
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError) as exc:
+            logging.getLogger(__name__).warning(
+                "SigLIP2 meta initialization unavailable (%s), using OpenCLIP", exc)
+    return open_clip.create_model(model_id, require_pretrained=True)
+
+
+def _bind_siglip2(config, checkpoint):
+    import open_clip
+    from open_clip.transform import PreprocessCfg, merge_preprocess_dict
+    from safetensors.torch import load_file
+
+    kwargs = {k: v for k, v in config.items() if k != "custom_text"}
+    with torch.device("meta"):
+        model = open_clip.CustomTextCLIP(**kwargs)
+    state = load_file(str(checkpoint), device="cpu")
+    # assign=True preserves checkpoint dtype. Reject unexpected dtypes before binding.
+    for name, ref in model.state_dict().items():
+        if name not in state or state[name].dtype != ref.dtype:
+            raise ValueError(f"Unexpected parameter or dtype for {name}")
+    model.load_state_dict(state, strict=True, assign=True)
+    if any(t.is_meta for t in model.parameters()) or any(t.is_meta for t in model.buffers()):
+        raise RuntimeError("SigLIP2 has uninitialized tensors")
+    local = json.loads(checkpoint.with_name("open_clip_config.json").read_text())
+    preprocess = merge_preprocess_dict(PreprocessCfg(), local.get("preprocess_cfg", {}))
+    preprocess["size"] = model.visual.image_size
+    open_clip.set_model_preprocess_cfg(model, preprocess)
+    return model
 
 
 class SemanticEncoder:
@@ -61,9 +106,11 @@ class SemanticEncoder:
         self.pooling = pooling
         self.remove_global_patch = remove_global_patch
         self.global_patch_threshold = float(global_patch_threshold)
-        self.model_id = "local-dir:" + str(Path(model_path).expanduser().resolve())
-        self.embedding_dim = open_clip.get_model_config(self.model_id)["embed_dim"]
-        self.clip = open_clip.create_model(self.model_id, require_pretrained=True).eval()
+        model_path = Path(model_path).expanduser().resolve()
+        self.model_id = "local-dir:" + str(model_path)
+        config = open_clip.get_model_config(self.model_id)
+        self.embedding_dim = config["embed_dim"]
+        self.clip = _build_clip(self.model_id, model_path, self.device, config).eval()
         self._tokenizer = None
         if text_only:
             # Snapshot queries already have image embeddings. Release the

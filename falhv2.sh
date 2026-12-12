@@ -130,6 +130,8 @@ case "$action" in
     if [[ -n $dashboard_override ]]; then START_DASHBOARD=$dashboard_override; fi
     start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "${map_args[@]}"
     if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" --config "$CONFIG_PATH" valen-serve; fi
+    ready_pattern='^Live mapping ready'
+    if [[ "$MAP_SOURCE" == replay ]]; then ready_pattern='^Replay ready:'; fi
     ready=0
     for _ in $(seq 1 120); do
       if ! active map-daemon || { [[ ${FALHV2_START_VALEN:-1} == 1 ]] && ! active valen-serve; }; then
@@ -137,7 +139,7 @@ case "$action" in
         stop valen-serve; stop map-daemon
         exit 1
       fi
-      if { [[ "$MAP_SOURCE" != replay ]] || grep -q '^Replay ready:' .run/map-daemon.log; } && \
+      if grep -q "$ready_pattern" .run/map-daemon.log && \
          { [[ ${FALHV2_REQUIRE_VECTOR:-0} != 1 ]] || healthy "$VEC_PORT"; } && \
          { [[ ${FALHV2_START_VALEN:-1} != 1 ]] || healthy "$VALEN_PORT"; }; then
         ready=1; break

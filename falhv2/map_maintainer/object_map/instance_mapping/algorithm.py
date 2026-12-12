@@ -87,6 +87,15 @@ class InstanceMapAlgorithm:
                     self.progress = self.store.restore(self.tracker)
                 _LOG.info("Instance map database %s", path)
 
+            if self.frontend is None:
+                started = perf_counter()
+                print("[mapping] Loading and warming RGB and enabled semantic models", flush=True)
+                from .frontend.pipeline import InstancePipeline
+
+                self.frontend = InstancePipeline.prepare(config.frontend, self.encoder)
+                print(f"[mapping] Warmup complete in {perf_counter() - started:.2f}s. "
+                      "LingBot will load on first use of each depth resolution.", flush=True)
+
             search = config.search
             vector_api_enabled = self.encoder is not None and search.vector_api_port is not None
             if search.viser_enabled or search.http_enabled or vector_api_enabled:
@@ -113,9 +122,12 @@ class InstanceMapAlgorithm:
 
                 if config.rerun.mode == "save":
                     self.output.mkdir(parents=True, exist_ok=True)
-                self.rerun = stack.enter_context(LiveRerun(
-                    self.output / "scene.rrd", options=config.rerun, views=config.visualization,
-                ))
+                visualizer = LiveRerun(self.output / "scene.rrd", options=config.rerun, views=config.visualization)
+                if config.rerun.mode == "connect":
+                    from .debug.async_rerun import AsyncRerun
+
+                    visualizer = AsyncRerun(visualizer)
+                self.rerun = stack.enter_context(visualizer)
             self.resources = stack.pop_all()
         return self
 

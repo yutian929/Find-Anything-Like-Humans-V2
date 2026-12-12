@@ -24,6 +24,17 @@ class EncoderSession:
             self._encoder = self._create_encoder(self.options)
         return self._encoder
 
+    def warmup(self, rgb):
+        """Exercise the same image encoders and lock used by live inference."""
+        import numpy as np
+
+        height, width = rgb.shape[:2]
+        masks = np.zeros((1, height, width), dtype=bool)
+        masks[:, height // 4:3 * height // 4, width // 4:3 * width // 4] = True
+        self.encode(rgb, masks)
+        if self.detail_options is not None and self.detail_options.enabled:
+            self.encode_detail(rgb, masks)
+
     def encode(self, rgb, masks):
         with self._lock:
             return self._load().encode(rgb, masks)
