@@ -16,7 +16,9 @@ function setupCanvas() {
 function rawProjection(p,center){
   const dx=p[0]-center[0],dy=p[1]-center[1],dz=p[2]-center[2];
   const ca=Math.cos(orbit.azimuth),sa=Math.sin(orbit.azimuth),ce=Math.cos(orbit.elevation),se=Math.sin(orbit.elevation);
-  return [ca*dx-sa*dy,se*(sa*dx+ca*dy)-ce*dz,ce*(sa*dx+ca*dy)+se*dz];
+  const right=ca*dx-sa*dy,forward=sa*dx+ca*dy;
+  // Canvas Y grows down. Forward points recede, and nearer points draw last.
+  return [right,-se*forward-ce*dz,-ce*forward+se*dz];
 }
 function floorCorners(grid){
   if(!grid)return [];
