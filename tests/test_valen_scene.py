@@ -83,3 +83,44 @@ class SceneTests(unittest.TestCase):
         with self.assertRaises(HTTPError):
             request("/api/label", row)
         self.assertEqual(len(json.loads(request("/api/session"))["labels"]), 2)
+
+    def test_export_and_media(self):
+        from falhv2.valen_scene.dataset import check, export
+        self.cli("demo")
+        out = self.work / "bundle"
+        with self.assertRaises(ValueError):
+            export(self.work, out)
+        self.cli("build", "--demo", "--out", str(out))
+        self.assertEqual(check(out)["sizes"], dict(train=4, val=4, test=4))
+        rows = [json.loads(s) for s in (out / "train.jsonl").read_text(encoding="utf-8").splitlines()]
+        pos = next(r for r in rows if "region" in r["targets"])
+        self.assertEqual(pos["targets"]["region"]["bbox"], [90/640,160/480,180/640,300/480])
+        self.assertEqual(pos["request"]["questions"]["present"]["type"], "noul")
+        self.assertEqual(pos["request"]["questions"]["visibility"]["type"], "score")
+        neg = next(r for r in rows if r["meta"]["query"] == "绿色三角形")
+        self.assertNotIn("region", neg["targets"])
+        self.assertIn("region", neg["request"]["questions"])
+        self.assertEqual(neg["targets"]["present"]["probabilities"]["false"], 1)
+        self.assertTrue(all((out/r["meta"]["raw"]).is_file() for r in rows))
+        with self.assertRaises(ValueError):
+            export(self.work, out, True)
+        (out / pos["assets"][0]["path"]).write_bytes(b"bad data")
+        with self.assertRaises(ValueError):
+            check(out)
+
+    def test_cross_split_leakage_and_skips(self):
+        from falhv2.valen_scene.dataset import export
+        self.raw.mkdir(exist_ok=True)
+        Image.new("RGB", (65, 63), "green").save(self.raw / "img.png")
+        for split in ("train", "val"):
+            ingest.ingest(self.raw, self.work, split, split, split, ["纸杯", "柜子"], 0)
+            directory = self.work / "sessions" / split
+            save_json(directory / "labels.json", [dict(index=0, query="纸杯", visibility=0, box=None, crops=[])])
+        with self.assertRaisesRegex(ValueError, "同时出现在"):
+            export(self.work, self.work / "pack")
+        self.assertFalse((self.work / "pack").exists())
+        save_json(self.work / "sessions/val/labels.json", [])
+        summary = export(self.work, self.work / "pack")
+        self.assertEqual(summary["counts"]["train"], {"absent": 1})
+        self.assertEqual(summary["sessions"]["train"]["total"], 2)
+        self.assertFalse((self.work / "pack/val.jsonl").exists())

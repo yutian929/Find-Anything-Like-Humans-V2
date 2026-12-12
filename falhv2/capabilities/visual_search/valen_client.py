@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 import cv2
 
 from falhv2.paths import resolve_model_path
+from falhv2.valen_questions import inspect_questions, verify_questions
 
 
 def _bounded(value: Any, maximum: float = 1.0) -> float:
@@ -52,31 +53,8 @@ class _BaseValenMixin:
                 raise ValueError(f"Missing or mismatched Valen answer for {q['name']!r}")
         return answers
 
-    @staticmethod
-    def _inspect_questions(target: str) -> list[dict[str, Any]]:
-        levels = [
-            {"label": str(i), "description": desc}
-            for i, desc in enumerate(["Absent or unrecognizable", "Partially visible", "Clearly recognizable"])
-        ]
-        return [
-            {
-                "name": "present",
-                "type": "predicate",
-                "instructions": f"Search request: {target}\nThe requested object is visible in the image.",
-            },
-            {
-                "name": "visibility",
-                "type": "score",
-                "levels": levels,
-                "instructions": f"Search request: {target}\nHow clearly is the requested object visible?",
-            },
-            {
-                "name": "region",
-                "type": "bbox",
-                "image": 0,
-                "instructions": f"Locate the object described in this request: {target}",
-            },
-        ]
+    _inspect_questions = staticmethod(inspect_questions)
+
     @staticmethod
     def _inspect_answer(a: dict[str, Any]) -> dict[str, Any]:
         box = [_bounded(n) for n in a["region"]["bbox"]]
@@ -98,21 +76,8 @@ class _BaseValenMixin:
         jobs = [(image, questions) for image in images_bgr]
         return [self._inspect_answer(a) for a in self.decisions_batch(jobs)]
 
-    @staticmethod
-    def _verify_questions(target: str) -> list[dict[str, Any]]:
-        choices = [
-            {"value": "match", "description": "The requested object is clearly visible."},
-            {"value": "other", "description": "It shows something else."},
-            {"value": "uncertain", "description": "Too ambiguous to identify."},
-        ]
-        return [
-            {
-                "name": "identity",
-                "type": "choice",
-                "choices": choices,
-                "instructions": f"Search request: {target}\nWhich answer describes this crop?",
-            }
-        ]
+    _verify_questions = staticmethod(verify_questions)
+
     @staticmethod
     def _verify_answer(answers: dict[str, Any]) -> str:
         ans = answers["identity"]
