@@ -124,3 +124,46 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(summary["counts"]["train"], {"absent": 1})
         self.assertEqual(summary["sessions"]["train"]["total"], 2)
         self.assertFalse((self.work / "pack/val.jsonl").exists())
+
+    def test_training_plan_and_merge_guards(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        from falhv2.valen_scene import training
+        self.cli("demo")
+        repo, base, data, out = [self.work / name for name in ("official", "base", "ds", "job")]
+        self.cli("build", "--demo", "--out", str(data))
+        save_json(repo / "configs/train/qwen/sft_finetune_lora.json",
+                  {"model": {}, "data": {}, "training": {"max_steps": 100}})
+        save_json(base / "config.json", dict(model_type="valen_qwen", valen_grounding={"width": 1},
+                                            valen_full_attention_mask="bbox_blocks"))
+        for name in ("modeling_valen.py", "tokenizer.json", "processor_config.json", "model.safetensors"):
+            (base/name).write_text("test fixture", encoding="utf8")
+        args = Namespace(repo=repo, base=base, data=data, out=out, smoke=False, run=False,
+                         rank=8, epochs=1, tokens=8192, seed=42)
+        with self.assertRaisesRegex(ValueError, "演示集"):
+            training.train(args)
+        args.smoke = True
+        with patch.object(training, "execute") as execute:
+            training.train(args)
+            execute.assert_not_called()
+        self.assertEqual(read_json(out / "config.json")["training"]["max_steps"], 1)
+        self.assertEqual(read_json(out / "config.json")["training"]["lora_rank"], 8)
+        for line in (out / "val-decisions.jsonl").read_text(encoding="utf8").splitlines():
+            rec = json.loads(line)
+            self.assertNotIn("region", rec["targets"])
+            self.assertTrue(Path(rec["assets"][0]["path"]).is_file())
+        self.assertIn('"region": {"bbox":', (data / "val.jsonl").read_text(encoding="utf8"))
+        with self.assertRaisesRegex(ValueError, "单步"):
+            training.merge(Namespace(job=out, out=out / "merged"))
+        args.out = self.work / "full"
+        args.smoke = False
+        # Unit fixture for command construction only, no optimizer or external model.
+        with patch.object(training, "check", return_value={"demo": False}):
+            training.train(args)
+        self.assertNotIn("max_steps", read_json(args.out/"config.json")["training"])
+        self.assertEqual(read_json(args.out/"job.json")["commands"][0][:2], ["-m", "valen.train"])
+        (args.out/"run/latest").mkdir(parents=True)
+        (args.out/"run/latest/checkpoint.pt").write_bytes(b"fixture")
+        (args.out/"run/metrics.jsonl").write_text('{"epoch_fraction":0.5}', encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "epoch"):
+            training.merge(Namespace(job=args.out, out=args.out/"merged"))

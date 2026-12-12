@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import annotations, dataset, ingest, workspace
+from . import annotations, dataset, ingest, training, workspace
 
 
 def main():
@@ -14,6 +14,7 @@ def main():
     ingest.register(commands)
     annotations.register(commands)
     dataset.register(commands)
+    training.register(commands)
     args = parser.parse_args()
     try:
         result = args.run(args)
