@@ -170,3 +170,39 @@ class SceneTests(unittest.TestCase):
         (args.out/"run/metrics.jsonl").write_text('{"epoch_fraction":0.5}', encoding="utf8")
         with self.assertRaisesRegex(ValueError, "epoch"):
             training.merge(Namespace(job=args.out, out=args.out/"merged"))
+
+    def test_score_counts_and_grid(self):
+        from falhv2.valen_scene.application import iou, summarize
+        self.assertEqual(iou([0, 0, .5, 1], [0, 0, 1, 1]), .5)
+        r = dict(stage="inspect", positive=True, present=.65, bbox_confidence=.50,
+                 valid_box=True, choice="match", iou=.5)
+        rows = [r, dict(r, iou=.3), dict(r, present=.45), dict(r, positive=False, iou=None),
+                dict(r, positive=False, iou=None, choice="other"),
+                dict(stage="verify", expected="other", choice="uncertain")]
+        report = summarize(rows, .65, .5)
+        self.assertEqual(report["correct_localization"]["rate"], 1/3)
+        self.assertEqual(report["false_alarm"]["rate"], .5)
+        self.assertEqual(report["wrong_instance_or_box"], 1)
+        self.assertEqual(report["crop_accuracy"]["rate"], 0)
+        self.assertEqual(summarize(rows, .4, .5)["correct_localization"]["count"], 2)
+        self.assertIsNone(summarize([r], .65, .5)["false_alarm"]["rate"])
+
+    def test_jetson_pipeline_for_rejected_box(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("requires the robot OpenCV environment")
+        from falhv2.valen_scene.application import predict
+        class Client:
+            def inspect(self, frame, q):
+                return dict(bbox=[.1,.2,.6,.8], present=.3, bbox_confidence=.6, visibility=1)
+            def verify(self, crop, q):
+                return "other"
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        rec = dict(group_id="one", meta=dict(query="杯子",stage="inspect"), targets={})
+        row = predict(Client(), rec, frame, .65, .5, False)
+        self.assertIsNone(row["choice"])
+        self.assertEqual(row["bbox_xyxy_px"], [10, 20, 60, 80])
+        row = predict(Client(), rec, frame, .65, .5, True)
+        self.assertEqual(row["choice"], "other")
+        self.assertFalse(row["verified_in_pipeline"])
