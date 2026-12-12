@@ -1,0 +1,112 @@
+# FALHv2 检索 HTTP 接口
+
+L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健康检查，不执行导航、地图重置或任意工具调用。Agent 保持关闭。
+
+| HTTP 方法和路径 | 命令行 | L4 方法 | 检索对象 | 需要的服务 |
+| --- | --- | --- | --- | --- |
+| `POST /v1/visual-search` | `falhv2 visual-search "杯子"` | `valen_search` | 锚点快照，先最新、再历史 | 快照库、Valen |
+| `POST /v1/vector-search` | `falhv2 vector-search "杯子"` | `vector_query` | 3D 实例地图的 SigLIP2 向量 | L3 向量接口 |
+| `POST /v1/instant-search` | `falhv2 instant-search "杯子"` | `instant_search` | 当前视野的一帧 RGB-D | 实时 L2 和 Valen |
+
+## 启动与接入
+
+正常运行 `bash falhv2.sh up` 时，脚本会启动检索服务并打印地址。`bash falhv2.sh status` 显示进程状态，`bash falhv2.sh down` 一起停止服务。日志位于 `.run/api-serve.log`。本次启动可用 `--no-api` 关闭或用 `--api` 开启。
+
+`configs/L5_agent.yaml` 中的 `http.enabled`、`http.host`、`http.port` 默认值分别为 `true`、`127.0.0.1`、`18767`。旧配置缺少 `http` 时沿用这些默认值。顶层 `enabled` 控制 Agent，保留 `false`。
+
+只需即时检索时，先保证 L2 和 `falhv2 valen-serve` 已运行，再单独运行 `falhv2 api-serve`。它允许用 `--host`、`--port` 覆盖配置。独立进程由启动它的终端管理，避免在同一端口重复启动。
+
+推荐开发电脑通过 SSH 转发访问机器人的回环地址。保持此终端开启。
+
+```bash
+ssh -N -L 18767:127.0.0.1:18767 realman
+```
+
+在另一个终端发请求。健康检查只说明接口正在监听。
+
+```bash
+base=http://127.0.0.1:18767
+curl -sS "$base/health"
+curl -sS "$base/v1/instant-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","frame_timeout_s":2}'
+curl -sS "$base/v1/visual-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","only_views":[[0,1]]}'
+curl -sS "$base/v1/vector-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3,"threshold":0.1}'
+```
+
+如需在受信任内网直连，在启动前将 `http.host` 改为机器人内网 IPv4，并在进程环境设置 `FALHV2_API_TOKEN`。非回环监听必须设置令牌。使用无空格的可打印 ASCII 随机字符串，勿写入仓库。设置后所有 POST 请求都需要 `Authorization: Bearer <token>`，`GET /health` 仍可匿名访问。服务本身使用明文 HTTP，跨网络请使用 SSH 隧道或带 HTTPS 的反向代理。
+
+## 请求
+
+POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `Content-Length`，最多 16 KiB。未知字段会被拒绝。
+
+| 字段 | 可用接口 | 规则 |
+| --- | --- | --- |
+| `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
+| `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时将结果写到服务端的 `outputs/searches/` 对应子目录，路径为服务端本地路径 |
+| `predicate_min`、`bbox_min` | visual、instant | 0 至 1，默认读取 L4 的 `visual-search` 配置，分别为 0.65 和 0.50 |
+| `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
+| `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。Valen 推理另计 |
+| `top_k`、`threshold` | vector | 整数 1 至 100，阈值范围为 -1 至 1，默认分别为 5 和 0.10 |
+| `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
+
+## 如何读取结果
+
+### 即时检索
+
+下例展示命中时的字段，数值仅用于说明。
+
+```json
+{
+  "status": "ok",
+  "method": "valen_instant",
+  "query_source": "text",
+  "threshold": 0.65,
+  "eligible_count": 1,
+  "scored_count": 1,
+  "matched_ids": [-1],
+  "results": [{
+    "key": "instant:17",
+    "id": -1,
+    "label": "蓝色马克杯",
+    "state": "present",
+    "score": 0.91,
+    "raw_score": 0.91,
+    "box": {"center": [1.21, 0.85, 0.74], "size": null, "yaw": null, "partial": true},
+    "presence": {
+      "evidence": "valen_verified",
+      "source": "live_frame",
+      "localized": true,
+      "map_id": "room",
+      "frame_id": 17,
+      "timestamp_ns": 1797085308138499053,
+      "bbox_xyxy_px": [120, 80, 210, 250],
+      "bbox_confidence": 0.83,
+      "visibility": 1.9
+    }
+  }]
+}
+```
+
+每次请求临时订阅 `rgbd.pose`，在已到达的有效帧中取最新一帧。L2 默认接受帧龄不超过 500 毫秒、未来偏差不超过 100 毫秒的同步帧。即时检索不会遍历快照、查询向量库或写入地图。回放会话拒绝读取现场相机。通过脚本启动时自动继承会话，单独启动 API 或 CLI 时按项目约定传入 `FALHV2_SESSION=.run/map-session.json` 才会选择对应会话。
+
+1. Valen 检查整图。存在概率和框置信度都达到下限，并且裁图复核为 `match` 时才返回命中。每次最多一个。未命中时两个计数均为 0，`matched_ids` 和 `results` 均为空。
+2. `results[0].box.center` 是地图系下以米为单位的 `[x,y,z]`。从框中心附近的有效深度取中位数，再用同帧内参和 `T_map_camera` 投影。这是可见表面的估计点，框偏差会影响位置。单帧无法恢复完整物体尺寸和朝向，因此 `size` 和 `yaw` 为 `null`。
+3. 若目标通过视觉复核，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
+4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`score` 和 `raw_score` 是 Valen 的存在概率，`threshold` 为对应下限，不能与向量分数直接比较。
+
+### 向量与快照检索
+
+向量检索沿用原有 L4 的 `results` 排序和 `matched_ids`。结果行可能包含低于阈值的候选，读取坐标前要按 `matched_ids` 筛选。命中物体的 `box.center` 为地图实例包围盒中心，单位米。
+
+快照检索保留原来的 `status`、`match`、`checked` 等字段。`found_latest` 或 `found_historical` 时读取 `match.map_xyz_m_estimate`，深度不可靠时可能为 `null`。`no_snapshots` 和 `not_found_in_snapshots` 均表示本次没有匹配。
+
+## CLI 和错误处理
+
+```bash
+falhv2 instant-search "蓝色马克杯" --predicate-min 0.65 --bbox-min 0.5 --frame-timeout-s 2 --no-export
+falhv2 visual-search "蓝色马克杯" --no-export
+falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
+```
+
+CLI 默认导出，传 `--no-export` 关闭。即时检索在没有有效帧、回放冲突或推理失败时以非零状态退出并打印错误 JSON。
+
+HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和即时检索共用一个 Valen 请求名额，向量检索单独一个，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。

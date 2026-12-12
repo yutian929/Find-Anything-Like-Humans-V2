@@ -15,6 +15,12 @@ from falhv2.search_artifacts import create_result_dir, write_result
 
 def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: dict[str, Any]) -> list[float] | None:
     depth = np.load(pinned_dir / "depth_m.npy", allow_pickle=False)
+    return project_box_center(depth, box_xyxy, meta["intrinsics"], meta["T_map_camera"])
+
+
+def project_box_center(depth: np.ndarray, box_xyxy: Sequence[int], intrinsics: dict,
+                       T_map_camera) -> list[float] | None:
+    """Estimate a visible surface point with depth and pose from the same exposure."""
     h, w = depth.shape[:2]
     x0, y0, x1, y1 = (
         max(0, min(w, int(box_xyxy[0]))),
@@ -33,9 +39,9 @@ def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: di
     z = float(np.median(valid))
     if float(np.percentile(valid, 90) - np.percentile(valid, 10)) > max(0.15, z * 0.15):
         return None
-    k = meta["intrinsics"]
+    k = intrinsics
     cam_pt = np.array([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z, 1.0], dtype=np.float64)
-    world_pt = (np.asarray(meta["T_map_camera"], dtype=np.float64) @ cam_pt)[:3]
+    world_pt = (np.asarray(T_map_camera, dtype=np.float64) @ cam_pt)[:3]
     return [round(float(val), 4) for val in world_pt]
 
 
@@ -47,10 +53,8 @@ def _read_image(item: dict[str, Any]) -> np.ndarray:
     return image
 
 
-def _inspection_row(item: dict[str, Any], image: np.ndarray, answer: dict[str, Any],
-                    predicate_min: float, bbox_min: float) -> tuple[dict[str, Any], np.ndarray | None]:
-    view = item["view"]
-    meta = item["meta"]
+def inspection_crop(image: np.ndarray, answer: dict[str, Any], predicate_min: float,
+                    bbox_min: float) -> tuple[list[int], np.ndarray | None]:
     h, w = image.shape[:2]
     x0, y0, x1, y1 = answer["bbox"]
     box = [
@@ -62,6 +66,14 @@ def _inspection_row(item: dict[str, Any], image: np.ndarray, answer: dict[str, A
     crop = None
     if answer["present"] >= predicate_min and answer["bbox_confidence"] >= bbox_min and box[2] > box[0] and box[3] > box[1]:
         crop = image[box[1] : box[3], box[0] : box[2]]
+    return box, crop
+
+
+def _inspection_row(item: dict[str, Any], image: np.ndarray, answer: dict[str, Any],
+                    predicate_min: float, bbox_min: float) -> tuple[dict[str, Any], np.ndarray | None]:
+    view = item["view"]
+    meta = item["meta"]
+    box, crop = inspection_crop(image, answer, predicate_min, bbox_min)
     row = {
         "station_index": view["station_index"],
         "yaw_index": view["yaw_index"],

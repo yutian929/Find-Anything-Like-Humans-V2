@@ -46,7 +46,7 @@ def targets(config_path: Path, include_backups: bool = False) -> tuple[Path, Pat
         paths.extend(child for child in legacy_root.glob("live_*")
                      if child.is_dir() and (child / "map.sqlite3").exists())
     run_dir = root / ".run"
-    for service in ("map-daemon", "valen-serve", "dashboard"):
+    for service in ("map-daemon", "valen-serve", "dashboard", "api-serve"):
         paths.extend((run_dir / f"{service}.pid", run_dir / f"{service}.log"))
     if include_backups and run_dir.is_dir():
         paths.extend(child for child in run_dir.glob("*backup*") if child.is_dir())
@@ -65,7 +65,7 @@ def _running_services(root: Path) -> list[int]:
             command = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
             cwd = (proc / "cwd").resolve()
             if cwd.samefile(root) and "falhv2" in command and any(
-                service in command for service in ("map-daemon", "valen-serve", "dashboard-serve")
+                service in command for service in ("map-daemon", "valen-serve", "dashboard-serve", "api-serve")
             ):
                 found.append(int(proc.name))
         except (OSError, ValueError):

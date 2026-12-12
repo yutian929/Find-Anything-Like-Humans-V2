@@ -38,7 +38,9 @@ vp = urlparse(cfg.l4["vector-search"]["endpoint"]).port
 lp = urlparse(cfg.l4["visual-search"]["endpoint"]).port
 if vp is None or lp is None:
     raise ValueError("L4 service endpoints must include ports")
-print(vp, lp, int(cfg.dashboard["enabled"]), (cfg.session or {}).get("source", "live"))
+api = cfg.l5["http"]
+print(vp, lp, int(cfg.dashboard["enabled"]), (cfg.session or {}).get("source", "live"),
+      int(api["enabled"]), api["host"], api["port"])
 ' "$CONFIG_PATH"
 }
 
@@ -49,8 +51,8 @@ active() {
   pid=$(cat "$pidfile")
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  [[ -r "/proc/$pid/cmdline" ]] || return 1
-  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "falhv2.*$command_name"
+  # The process may have exited between kill -0 and reading its command line.
+  tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q "falhv2.*$command_name"
 }
 
 start() {
@@ -83,6 +85,7 @@ stop() {
 case "$action" in
   up)
     dashboard_override=
+    api_override=
     map_args=()
     session_args=()
     while (( $# )); do
@@ -101,11 +104,14 @@ case "$action" in
         --dashboard|--dashboard=true) dashboard_override=1 ;;
         --no-dashboard|--dashboard=false) dashboard_override=0 ;;
         --dashboard=*) echo "invalid dashboard switch: $arg (use true or false)" >&2; exit 2 ;;
+        --api|--api=true) api_override=1 ;;
+        --no-api|--api=false) api_override=0 ;;
+        --api=*) echo "invalid API switch: $arg (use true or false)" >&2; exit 2 ;;
         *) map_args+=("$arg") ;;
       esac
     done
     if (( ${#session_args[@]} )); then
-      if active map-daemon || active dashboard || active valen-serve; then
+      if active map-daemon || active dashboard || active valen-serve || active api-serve; then
         echo 'Run bash falhv2.sh down before changing the source or map' >&2
         exit 1
       fi
@@ -126,8 +132,13 @@ case "$action" in
       rm -f -- "$SESSION_FILE"
     fi
     PORTS=$(read_ports)
-    read -r VEC_PORT VALEN_PORT START_DASHBOARD MAP_SOURCE <<< "$PORTS"
+    read -r VEC_PORT VALEN_PORT START_DASHBOARD MAP_SOURCE START_API API_HOST API_PORT <<< "$PORTS"
     if [[ -n $dashboard_override ]]; then START_DASHBOARD=$dashboard_override; fi
+    if [[ -n $api_override ]]; then START_API=$api_override; fi
+    if [[ $START_API == 1 && $API_HOST != 127.* && -z ${FALHV2_API_TOKEN:-} ]]; then
+      echo 'Set FALHV2_API_TOKEN before listening outside loopback' >&2
+      exit 2
+    fi
     start map-daemon "$FALHV2_CMD" --config "$CONFIG_PATH" map-daemon "${map_args[@]}"
     if [[ ${FALHV2_START_VALEN:-1} == 1 ]]; then start valen-serve "$FALHV2_CMD" --config "$CONFIG_PATH" valen-serve; fi
     ready_pattern='^Live mapping ready'
@@ -163,9 +174,22 @@ case "$action" in
       stop dashboard
       echo 'dashboard disabled'
     fi
+    if [[ $START_API == 1 ]]; then
+      start api-serve "$FALHV2_CMD" --config "$CONFIG_PATH" api-serve
+      probe_host=$API_HOST
+      if [[ $probe_host == 0.0.0.0 ]]; then probe_host=127.0.0.1; fi
+      if ! curl --noproxy '*' -fsS --max-time 3 "http://$probe_host:$API_PORT/health" >/dev/null; then
+        echo 'FALHv2 search API did not become ready' >&2
+        stop api-serve
+        exit 1
+      fi
+      echo "Search API: http://$API_HOST:$API_PORT/v1/"
+    else
+      stop api-serve
+    fi
     echo "FALHv2 L3 workers ready (vector-search:$VEC_PORT optional, visual-search:$VALEN_PORT)"
     ;;
-  down) stop dashboard; stop valen-serve; stop map-daemon; rm -f -- "$SESSION_FILE"; echo 'FALHv2 services stopped' ;;
+  down) stop api-serve; stop dashboard; stop valen-serve; stop map-daemon; rm -f -- "$SESSION_FILE"; echo 'FALHv2 services stopped' ;;
   clear)
     include_backups=0
     assume_yes=0
@@ -188,18 +212,19 @@ case "$action" in
       read -r -p '确认删除以上 FALHv2 数据？[y/N]: ' answer
       [[ $answer == y || $answer == Y ]] || { echo '已取消清理'; exit 1; }
     fi
+    stop api-serve
     stop dashboard
     stop valen-serve
     stop map-daemon
     "$PYTHON_BIN" -m falhv2.clear "${clear_args[@]}" --execute
     ;;
   status)
-    for service in map-daemon valen-serve dashboard; do
+    for service in map-daemon valen-serve dashboard api-serve; do
       if active "$service"; then echo "$service running"; else echo "$service stopped"; fi
     done
     if active map-daemon && [[ -f $SESSION_FILE ]]; then export FALHV2_SESSION="$SESSION_FILE"; fi
     "$FALHV2_CMD" --config "$CONFIG_PATH" status
     ;;
-  logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log .run/dashboard.log ;;
-  *) echo 'usage: bash falhv2.sh [up|down|status|logs|clear] [--yes] [--include-backups] [--dashboard[=true|false]|--no-dashboard] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
+  logs) tail -n 100 -f .run/map-daemon.log .run/valen-serve.log .run/dashboard.log .run/api-serve.log ;;
+  *) echo 'usage: bash falhv2.sh [up|down|status|logs|clear] [--yes] [--include-backups] [--dashboard[=true|false]|--no-dashboard] [--api|--no-api] [--reset-dual-map[=true|false]|--keep-dual-map]' >&2; exit 2 ;;
 esac

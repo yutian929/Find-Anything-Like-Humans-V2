@@ -94,6 +94,19 @@ class LayerConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid keys"):
             load_config(self.root)
 
+    def test_l5_http_is_independent_of_agent(self):
+        path = self.configs / "L5_agent.yaml"
+        defaults = {"enabled": True, "host": "127.0.0.1", "port": 18767}
+        self.assertEqual(load_config(self.root).l5["http"], defaults)
+        path.write_text("enabled: false\n", encoding="utf-8")
+        self.assertEqual(load_config(self.root).l5["http"], defaults)
+        path.write_text("enabled: false\nhttp: {enabled: false, port: 18801}\n", encoding="utf-8")
+        self.assertEqual(load_config(self.root).l5["http"], dict(defaults, enabled=False, port=18801))
+        for item in [dict(port=0), dict(port=True), dict(port=65536), dict(enabled=1), dict(host="bad")]:
+            path.write_text(yaml.safe_dump({"enabled": False, "http": item}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "L5.http"):
+                load_config(self.root)
+
     def test_duplicate_key_and_unconfigured_l5_fail_early(self):
         l2 = self.configs / "L2_robot_adapter.yaml"
         l2.write_text(l2.read_text(encoding="utf-8") + "\nsync_slop_ms: 1.0\n", encoding="utf-8")

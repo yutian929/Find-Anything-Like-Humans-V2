@@ -8,8 +8,8 @@
 
 | 层级 | 模块路径 | 核心职责 |
 | --- | --- | --- |
-| **L5 智能体交互决策层** | `falhv2/agent/` | 预留 `AgentDecisionEngine` 决策接口（`falhv2 cmd`），尚未接入大模型 |
-| **L4 业务能力层** | `falhv2/capabilities/` | 锚点规划、Valen 视觉检索、SigLIP2 向量检索、导航控制、OpenAI 工具注册 |
+| **L5 对外接口层** | `falhv2/interfaces/search_api.py` | [HTTP 检索接口](docs/falhv2/search_api.md)直接调用 L4，Agent 仍未启用 |
+| **L4 业务能力层** | `falhv2/capabilities/` | 锚点规划、Valen 快照与即时检索、SigLIP2 向量检索、导航控制、工具注册 |
 | **L3 双地图维护层** | `falhv2/map_maintainer/` | 两个独立的 L2 流订阅者并行维护 `object.db` 与 `snapshot.db`；实例建图插件发布当前 3D 框 |
 | **L2 机器人适配层** | `falhv2/robot_adapter/` | `RobotAdapterBase` 抽象基类、ZMQ IPC 控制请求与传感流、`realman` / `mock` 实现 |
 | **L1 传感器与机器人平台** | 机器人底层 ROS2 栈 | RGB-D 相机、TF 树、SLAM 定位建图、Nav2 导航（由机器人本体服务提供） |
@@ -21,7 +21,7 @@
 ```text
 Find-Anything-Like-Humans-V2/
 ├── robot.sh                         # L2 机器人适配器启停脚本（自动定位 falhv2 环境）
-├── falhv2.sh                        # L3/L4 核心服务启停脚本（map-daemon + valen-serve）
+├── falhv2.sh                        # 管理建图、Valen、Dashboard 与 L5 HTTP 检索
 ├── pyproject.toml                   # Python 包定义（pip install -e . 注册 falhv2 命令）
 ├── download_models.sh               # 模型权重下载脚本
 │
@@ -30,7 +30,7 @@ Find-Anything-Like-Humans-V2/
 │   ├── L2_robot_adapter.yaml        # 通用 IPC、RGB-D 同步和新鲜度门槛
 │   ├── L3_map_maintainer.yaml       # 双地图路径、维护和抓拍策略
 │   ├── L4_capabilities.yaml         # 规划、Valen、向量查询和导航参数
-│   ├── L5_agent.yaml                # L5 决策引擎开关（当前未实现）
+│   ├── L5_agent.yaml                # 独立的 HTTP 服务配置与 Agent 开关
 │   ├── robots/realman.yaml          # RealMan 专属 ROS2 话题、坐标系、底盘尺寸与深度单位
 │   └── requirements-unified-orin.txt # Jetson Orin 统一环境依赖清单
 │
@@ -39,7 +39,8 @@ Find-Anything-Like-Humans-V2/
 │   ├── config.py                    # 统一加载并校验总配置、四层配置和机器人配置
 │   ├── paths.py                     # 运行根目录、配置路径、models_dir 统一解析
 │   │
-│   ├── agent/                       # [L5] 智能体交互决策层
+│   ├── interfaces/search_api.py      # [L5] 三项检索 HTTP 接口，默认 127.0.0.1:18767
+│   ├── agent/                       # 预留的决策接口
 │   │   └── base.py                  # AgentDecisionEngine 基类 & StubAgentDecisionEngine
 │   │
 │   ├── capabilities/                # [L4] 业务能力层
@@ -47,6 +48,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── world_view.py            # 双地图只读界面数据投影
 │   │   ├── anchor_planning/         # 2D 安全区 + 3D 物体覆盖的字典序 MILP 锚点规划
 │   │   ├── visual_search/           # Valen VLM 二阶段视觉后检索 & 本地 CUDA 推理服务
+│   │   ├── instant_search.py        # Valen 单帧检索和地图坐标估计
 │   │   ├── vector_search/           # SigLIP2 向量检索客户端（对接 :18761）
 │   │   ├── navigation/              # 基于 L2 ZMQ 请求的锚点/坐标导航与位姿查询
 │   │   └── workflows.py             # 主动找物体组合工作流
@@ -142,13 +144,27 @@ export FALHV2_MODELS_DIR=/your/path/to/models_weights
 bash robot.sh realman
 # bash robot.sh mock
 
-# Step 2: 启动双地图维护服务、Valen 与地图界面
+# Step 2: 启动双地图维护服务、Valen、地图界面与 HTTP 检索
 bash falhv2.sh up
 ```
+
+### L5 HTTP 检索
+
+默认监听 `127.0.0.1:18767`。下列三个 POST 接口均接收 JSON 请求体。其他电脑可先运行 `ssh -N -L 18767:127.0.0.1:18767 realman`，再在本机调用。参数、返回示例和内网鉴权见 [HTTP 检索接口说明](docs/falhv2/search_api.md)。
+
+```bash
+curl -sS http://127.0.0.1:18767/health
+curl -sS http://127.0.0.1:18767/v1/instant-search -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
+curl -sS http://127.0.0.1:18767/v1/visual-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
+curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3}'
+```
+
+即时检索只取当前一帧，命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，未命中时 `results` 为空。回放会话拒绝即时检索。HTTP 默认不保存图片，CLI 默认导出。
 
 > 实例建图配置位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
 >
 > **常用启动选项**：
+> - `bash falhv2.sh up --no-api` 本次关闭检索 API，`--api` 可强制启动。也可以在独立终端运行 `falhv2 api-serve`。
 > - `FALHV2_START_VALEN=0 bash falhv2.sh up`：不启动 Valen 服务（节省显存）；地图界面仍按 `dashboard.enabled` 启动。
 > - `bash falhv2.sh up --no-dashboard`：此次不启动地图界面；`--dashboard=true` 可覆盖配置并强制启动。默认由 `configs/falhv2.yaml` 的 `dashboard.enabled: true` 控制。
 > - `bash falhv2.sh up --reset-dual-map=true`：启动时删除并重建两个地图数据库和快照文件（默认保留）；`--reset-dual-map=false` 或 `--keep-dual-map` 可覆盖配置中的重置开关。
@@ -200,7 +216,7 @@ cd /home/realman/ssd/l2_ros2_recording/replay_l2
 
 ### 4. 常用命令
 
-向量和视觉检索默认分别导出到 `outputs/searches/vector/` 和 `outputs/searches/visual/`。两条命令都可加 `--no-export`。向量检索只为过阈值且有代表图的实例导出标注，照片上标有拍摄时间。批量请求向量接口时可传 `"export": false` 跳过导出。
+向量、快照和即时检索 CLI 默认分别导出到 `outputs/searches/vector/`、`outputs/searches/visual/` 和 `outputs/searches/instant/`。三条命令都可加 `--no-export`。向量检索只为过阈值且有代表图的实例导出标注，照片上标有拍摄时间。
 
 ```bash
 # 查看双地图统计与各服务健康状态
@@ -221,6 +237,9 @@ falhv2 vector-search "蓝色马克杯"
 
 # Valen VLM 视觉后检索（查询 snapshot.db 锚点快照，输出 3D 坐标）
 falhv2 visual-search "蓝色马克杯"
+
+# 用当前 L2 帧定位，默认最多等待 2 秒取帧
+falhv2 instant-search "蓝色马克杯" --no-export
 
 # 查询当前机器人位姿
 falhv2 pose
@@ -255,7 +274,7 @@ bash robot.sh down
 - **统一配置入口**：`configs/falhv2.yaml` 选择机器人、L2～L5 文件、共享运行路径及可视化刷新间隔。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
-- **L3/L4/L5 所属配置**：双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`；`L5_agent.yaml` 当前必须保持 `enabled: false`。实例建图参数在 `L3_map_maintainer.yaml` 的 `object_map` 段。
+- **L3/L4/L5 所属配置**。双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`。`L5_agent.yaml` 中 `http.enabled` 控制 HTTP 服务，顶层 `enabled: false` 保留给 Agent。实例建图参数在 `L3_map_maintainer.yaml` 的 `object_map` 段。
 - **续建库**：实例建图插件把跟踪器状态另存为 `data/maps/object_map/checkpoint.sqlite3`。`object.db` 保存当前无类别 3D 包围盒。
 - **双地图并行**：物体处理器向 L4 发布 `object.db`；快照处理器只依据 L2 RGB-D/pose 和已发布的锚点计划抓拍，不读取物体变化事件。机器人位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；数据库保留首次和最新两张。L4 锚点重规划读取当前 3D 包围盒、直接使用 L2 栅格与相机参数并发布新计划。L3 只在锚点计划变更标记变化时重读视角列表，不再定时查询 `snapshot.db`。
 

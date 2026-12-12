@@ -3,8 +3,7 @@
 All tools:
 1. Have strict OpenAI Function Calling / MCP-compatible JSON schemas (`OPENAI_TOOL_SCHEMAS`).
 2. Return JSON-serializable Python dicts.
-3. Keep `valen_search` (post-retrieval on snapshots) and `vector_query` (Fast System SigLIP2)
-   completely separate and independently callable.
+3. Keep snapshot, vector and live-frame searches independently callable.
 """
 from __future__ import annotations
 
@@ -47,6 +46,25 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "Optional subset of [station_index, yaw_index] pairs for incremental checking after visiting an anchor.",
                         "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
                     },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "instant_search",
+            "description": "Inspect the latest L2 RGB-D frame with Valen and locate a target in map coordinates.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1},
+                    "predicate_min": {"type": "number", "minimum": 0, "maximum": 1},
+                    "bbox_min": {"type": "number", "minimum": 0, "maximum": 1},
+                    "frame_timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 30},
+                    "export": {"type": "boolean"},
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -274,6 +292,36 @@ class CapabilityRegistry:
             "views": views,
         }
 
+    def _valen_options(self, query, predicate_min, bbox_min, override):
+        cfg = self.cfg["visual-search"]
+        p_min = cfg["predicate_min"] if predicate_min is None else predicate_min
+        b_min = cfg["bbox_min"] if bbox_min is None else bbox_min
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a nonempty string")
+        if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in (p_min, b_min)):
+            raise ValueError("predicate_min and bbox_min must be in [0, 1]")
+        if override is None:
+            if self._valen_client is None or isinstance(self._valen_client, HttpValenClient):
+                self._valen_client = build_valen_client(cfg, models_dir=self.cfg.get("models_dir"))
+            override = self._valen_client
+        return override, float(p_min), float(b_min)
+
+    def instant_search(self, query: str, *, predicate_min: float | None = None,
+                       bbox_min: float | None = None, frame_timeout_s: float = 2.0,
+                       export: bool = True, valen_client_override: Any = None) -> dict[str, Any]:
+        from falhv2.robot_adapter.stream import latest_rgbd_pose
+        from .instant_search import search_frame
+
+        if self.replaying:
+            return {"status": "replay_unavailable", "error": "instant-search requires a live L2 session"}
+        client, p_min, b_min = self._valen_options(query, predicate_min, bbox_min, valen_client_override)
+        try:
+            frame = latest_rgbd_pose(self.system_config.l2, timeout_s=frame_timeout_s)
+        except TimeoutError as exc:
+            return {"status": "frame_unavailable", "error": str(exc)}
+        return search_frame(frame, query.strip(), client, predicate_min=p_min, bbox_min=b_min,
+                            output_root=self.outputs_dir if export else None)
+
     def valen_search(
         self,
         query: str,
@@ -284,14 +332,7 @@ class CapabilityRegistry:
         valen_client_override: Any = None,
         export: bool = True,
     ) -> dict[str, Any]:
-        v_cfg = self.cfg.get("visual-search", {})
-        p_min = float(v_cfg.get("predicate_min", 0.65)) if predicate_min is None else float(predicate_min)
-        b_min = float(v_cfg.get("bbox_min", 0.50)) if bbox_min is None else float(bbox_min)
-        client = valen_client_override
-        if client is None:
-            if self._valen_client is None or isinstance(self._valen_client, HttpValenClient):
-                self._valen_client = build_valen_client(v_cfg, models_dir=self.cfg.get("models_dir"))
-            client = self._valen_client
+        client, p_min, b_min = self._valen_options(query, predicate_min, bbox_min, valen_client_override)
         view_tuples = [(int(pair[0]), int(pair[1])) for pair in only_views] if only_views is not None else None
         return search_snapshots_in_db(
             self.db_path,
@@ -302,7 +343,7 @@ class CapabilityRegistry:
             predicate_min=p_min,
             bbox_min=b_min,
             only_views=view_tuples,
-            batch_size=int(v_cfg.get("batch_size", 4)),
+            batch_size=int(self.cfg["visual-search"]["batch_size"]),
             output_root=self.outputs_dir if export else None,
         )
 
@@ -355,6 +396,7 @@ class CapabilityRegistry:
         table = {
             "get_world_status": self.get_world_status,
             "valen_search": self.valen_search,
+            "instant_search": self.instant_search,
             "vector_query": self.vector_query,
             "plan_anchors": self.plan_anchors,
             "list_anchors": self.list_anchors,

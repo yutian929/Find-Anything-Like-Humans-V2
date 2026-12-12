@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from ipaddress import IPv4Address
 import math
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from falhv2.paths import config_path
 
 
 LAYER_NAMES = ("L2", "L3", "L4", "L5")
+HTTP_DEFAULTS = {"enabled": True, "host": "127.0.0.1", "port": 18767}
 DASHBOARD_DEFAULTS = {
     "enabled": True,
     "map_refresh_s": 10.0,
@@ -35,7 +37,7 @@ LAYER_KEYS = {
     "L2": L2_KEYS,
     "L3": frozenset({"maps", "map_maintainer", "snapshot_maintainer", "object_map"}),
     "L4": frozenset({"plan-anchors", "visual-search", "vector-search", "navigate"}),
-    "L5": frozenset({"enabled"}),
+    "L5": frozenset({"enabled", "http"}),
 }
 L3_SUBKEYS = {
     "maps": frozenset({"object_db", "snapshot_db", "snapshots_dir"}),
@@ -198,7 +200,8 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
             raise ValueError(f"layers.{name} must name a YAML file")
         layer_path = (root_path.parent / ref).resolve()
         layer = _read_mapping(layer_path)
-        _keys(layer, allowed=LAYER_KEYS[name], required=LAYER_KEYS[name], path=layer_path)
+        required = LAYER_KEYS[name] - {"http"} if name == "L5" else LAYER_KEYS[name]
+        _keys(layer, allowed=LAYER_KEYS[name], required=required, path=layer_path)
         sections[name] = layer
 
     l2, l3, l4, l5 = (sections[name] for name in LAYER_NAMES)
@@ -231,6 +234,19 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
             raise ValueError(f"L4.visual-search.{key} must be a positive integer")
     if type(l5["enabled"]) is not bool or l5["enabled"]:
         raise ValueError("L5.enabled must be false until an AgentDecisionEngine is installed")
+    http = _mapping(l5.get("http", {}), "L5.http")
+    _keys(http, allowed=frozenset(HTTP_DEFAULTS), required=frozenset(),
+          path=(root_path.parent / refs["L5"]).resolve())
+    http = {**HTTP_DEFAULTS, **http}
+    if type(http["enabled"]) is not bool:
+        raise ValueError("L5.http.enabled must be a boolean")
+    if type(http["port"]) is not int or not 1 <= http["port"] <= 65535:
+        raise ValueError("L5.http.port must be an integer in [1, 65535]")
+    try:
+        http["host"] = str(IPv4Address(str(http["host"])))
+    except ValueError as exc:
+        raise ValueError("L5.http.host must be an IPv4 address") from exc
+    l5["http"] = http
 
     platform_path = root_path.parent / "robots" / f"{robot}.yaml"
     platform = _read_mapping(platform_path) if platform_path.is_file() else {}

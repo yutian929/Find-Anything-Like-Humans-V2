@@ -40,10 +40,12 @@ def _annotate(rgb, bbox_path, query, row, metadata):
     x0, y0, x1, y1 = metadata["bbox_xyxy_px"]
     draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline="#ffd34a", width=3)
     timestamp = datetime.fromtimestamp(metadata["timestamp_ns"] / 1e9, timezone.utc)
-    caption = f"G{row['id']}  {row['score']:.4f}  |  {timestamp:%Y-%m-%d %H:%M:%S} UTC"
+    live = metadata.get("source") == "live_frame"
+    tag = "Valen" if live else f"G{row['id']}"
+    caption = f"{tag}  {row['score']:.4f}  |  {timestamp:%Y-%m-%d %H:%M:%S} UTC"
     try:
         font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 15, index=2)
-        caption = f"历史观测  |  {query[:15]}  |  {caption}"
+        caption = f"{'即时观测' if live else '历史观测'}  |  {query[:15]}  |  {caption}"
     except OSError:
         font = ImageFont.load_default(size=15)
     draw.text((8, image.height - 30), caption, font=font, fill="white")
@@ -52,10 +54,10 @@ def _annotate(rgb, bbox_path, query, row, metadata):
         raise OSError(f"Could not write {bbox_path}")
 
 
-def export_vector_result(output_root, read_evidence, query, result):
+def export_vector_result(output_root, read_evidence, query, result, *, kind="vector"):
     started = perf_counter()
     try:
-        directory = create_result_dir(output_root, "vector", query)
+        directory = create_result_dir(output_root, kind, query)
         images = read_evidence(result["matched_ids"]) if result["matched_ids"] else {}
         matched = set(result["matched_ids"])
         image_bytes = 0
@@ -67,14 +69,16 @@ def export_vector_result(output_root, read_evidence, query, result):
                 row["evidence"] = {"status": "unavailable"}
                 continue
             rgb, metadata = images[gid]
-            instance_dir = directory / f"G{gid}"
-            instance_dir.mkdir()
+            instance_dir = directory
+            if kind == "vector":
+                instance_dir = directory / f"G{gid}"
+                instance_dir.mkdir()
             rgb_path, bbox_path = instance_dir / "rgb.jpg", instance_dir / "bbox.png"
             _annotate(rgb, bbox_path, query, row, metadata)
             rgb_path.write_bytes(rgb)
             image_bytes += len(rgb) + bbox_path.stat().st_size
             row["evidence"] = {
-                **metadata, "status": "available", "source": "saved_observation",
+                "source": "saved_observation", **metadata, "status": "available",
                 "rgb_path": str(rgb_path), "bbox_path": str(bbox_path),
             }
         result["export"] = {
@@ -83,6 +87,6 @@ def export_vector_result(output_root, read_evidence, query, result):
         }
         write_result(directory, result)
     except OSError:
-        _LOG.warning("Vector search results could not be exported", exc_info=True)
+        _LOG.warning("%s search results could not be exported", kind, exc_info=True)
         result.pop("result_json_path", None)
-        result["export_error"] = "Could not write vector search artifacts; see server log"
+        result["export_error"] = f"Could not write {kind} search artifacts; see server log"

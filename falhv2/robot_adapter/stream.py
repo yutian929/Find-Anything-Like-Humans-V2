@@ -2,12 +2,46 @@
 from __future__ import annotations
 
 import math
+import time
 from typing import Sequence
 
 import msgpack
 import numpy as np
+import zmq
 
 from falhv2.robot_adapter.models import CameraIntrinsics, GridData, RGBDFrame, as_rigid_transform
+
+
+def latest_rgbd_pose(l2: dict, *, timeout_s: float = 2.0) -> RGBDFrame:
+    """Wait for one fresh synchronized exposure on a private L2 subscription."""
+    if type(timeout_s) not in (int, float) or not 0 < timeout_s <= 30:
+        raise ValueError("frame_timeout_s must be in (0, 30]")
+    deadline = time.monotonic() + timeout_s
+    max_age = l2["max_frame_age_ms"] * 1e6
+    max_future = l2["max_future_ms"] * 1e6
+    with zmq.Context.instance().socket(zmq.SUB) as socket:
+        socket.setsockopt(zmq.LINGER, 0)
+        socket.setsockopt(zmq.RCVHWM, 2)
+        socket.setsockopt(zmq.SUBSCRIBE, b"rgbd.pose")
+        socket.connect(l2["stream_endpoint"])
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not socket.poll(math.ceil(remaining * 1000)):
+                break
+            latest = None
+            # Drain queued multipart messages without chasing a continuous producer.
+            for _ in range(4):
+                try:
+                    frame = decode_rgbd_pose(socket.recv_multipart(flags=zmq.NOBLOCK))
+                except zmq.Again:
+                    break
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+                if (-max_future <= time.time_ns() - frame.timestamp_ns <= max_age
+                        and (latest is None or frame.timestamp_ns > latest.timestamp_ns)):
+                    latest = frame
+            if latest is not None and time.time_ns() - latest.timestamp_ns <= max_age:
+                return latest
+    raise TimeoutError("No fresh L2 rgbd.pose frame with synchronized depth and pose")
 
 
 def decode_rgbd_pose(parts: Sequence[bytes]) -> RGBDFrame:

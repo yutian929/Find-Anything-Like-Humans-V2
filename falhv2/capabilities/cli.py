@@ -45,10 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--status", choices=("unvisited", "fresh", "stale"), default=None)
 
     p_valen = sub.add_parser("valen-search", help="Primary search: run two-stage Valen VLM search over snapshot.db images")
-    p_valen.add_argument("--query", "-q", required=True, help="Target object description")
-    p_valen.add_argument("--predicate-min", type=float, default=None)
-    p_valen.add_argument("--bbox-min", type=float, default=None)
-    p_valen.add_argument("--no-export", action="store_true")
+    p_instant = sub.add_parser("instant-search", help="Run Valen on a fresh L2 frame and return map coordinates")
+    p_instant.add_argument("--frame-timeout-s", type=float, default=2.0, help="Wait up to 2 s by default (max 30)")
+    for p in (p_valen, p_instant):
+        p.add_argument("--query", "-q", required=True, help="Target object description")
+        p.add_argument("--predicate-min", type=float, default=None)
+        p.add_argument("--bbox-min", type=float, default=None)
+        p.add_argument("--no-export", action="store_true")
 
     p_vec = sub.add_parser("vector-query", help="Independent Fast-System search: query live SigLIP2 object embeddings")
     p_vec.add_argument("--query", "-q", required=True, help="Target object description")
@@ -95,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cmd = args.command
 
-    from falhv2.agent import OPENAI_TOOL_SCHEMAS, SearchAgentToolkit, run_active_find
+    from falhv2.capabilities import OPENAI_TOOL_SCHEMAS, CapabilityRegistry, run_active_find
 
     if cmd == "tool-schemas":
         _print_json(OPENAI_TOOL_SCHEMAS)
@@ -119,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             batch_max_tokens=int(valen.get("batch_max_tokens", 32768)),
         )
 
-    toolkit = SearchAgentToolkit(args.config)
+    toolkit = CapabilityRegistry(args.config)
 
     if cmd == "status":
         _print_json(toolkit.get_world_status())
@@ -135,6 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif cmd == "list-anchors":
         _print_json(toolkit.list_anchors(status_filter=args.status))
+    elif cmd == "instant-search":
+        try:
+            result = toolkit.instant_search(
+                args.query, predicate_min=args.predicate_min, bbox_min=args.bbox_min,
+                frame_timeout_s=args.frame_timeout_s, export=not args.no_export,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            result = {"status": "error", "error": str(exc)}
+        _print_json(result)
+        return 0 if result["status"] == "ok" else 1
     elif cmd == "valen-search":
         _print_json(
             toolkit.valen_search(

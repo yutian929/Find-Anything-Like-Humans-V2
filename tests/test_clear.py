@@ -22,7 +22,7 @@ class ClearTests(unittest.TestCase):
                 "data/maps/object.db", "data/maps/snapshot.db-wal",
                 "data/maps/snapshots/photo.jpg", "data/maps/object_map/checkpoint.sqlite3",
                 "data/instance_mapping/live_test/map.sqlite3",
-                "outputs/anchor_plan/plan.json", ".run/map-daemon.log",
+                "outputs/anchor_plan/plan.json", ".run/map-daemon.log", ".run/api-serve.log", ".run/api-serve.pid",
             ]
             kept = [".run/robot-adapter.log", ".run/manual-backup/map.sqlite3",
                     "data/preset_vectors/reference.bin"]

@@ -1,2 +1,6 @@
-# The L5 decision engine is an interface only on this branch.
+# The decision engine remains disabled. HTTP search calls L4 directly.
 enabled: false
+http:
+  enabled: true
+  host: 127.0.0.1  # Set FALHV2_API_TOKEN before binding to a LAN address.
+  port: 18767

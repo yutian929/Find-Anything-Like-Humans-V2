@@ -29,11 +29,13 @@ L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
   list-anchors              List planned anchor views and freshness status
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
+  instant-search <query>    Locate a target with Valen on one fresh L2 RGB-D frame
   vector-search <query>     Query configured vector service when installed (alias: vector-query)
   navigate                  Navigate to an anchor (--station/--yaw) or (--x/--y/--yaw-deg)
   pose                      Query current robot pose in map frame
 
-L5 agent & developer tools:
+L5 HTTP API & developer tools:
+  api-serve                 Serve the HTTP search API
   cmd <instruction>         Run natural-language instruction via L5 AgentDecisionEngine
   live-map                 Read current L2 grid and camera calibration
   tool-schemas              Print OpenAI-compatible L4 tool schemas
@@ -133,6 +135,10 @@ def main(argv: list[str] | None = None) -> int:
         from falhv2.interfaces.web.app import main as dashboard_main
         return dashboard_main(["--config", str(cfg_path), *remainder])
 
+    if cmd == "api-serve":
+        from falhv2.interfaces.search_api import main as api_main
+        return api_main(["--config", str(cfg_path), *remainder])
+
     if cmd == "dashboard":
         return _show_dashboard(remainder)
 
@@ -151,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
 
     command_aliases = {"visual-search": "valen-search", "vector-search": "vector-query"}
     mapped = command_aliases.get(cmd, cmd)
-    if mapped in ("valen-search", "vector-query") and remainder and not remainder[0].startswith("-"):
+    if mapped in ("valen-search", "vector-query", "instant-search") and remainder and not remainder[0].startswith("-"):
         remainder = ["--query", remainder[0], *remainder[1:]]
 
     from falhv2.capabilities.cli import main as capability_main
