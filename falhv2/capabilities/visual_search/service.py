@@ -171,6 +171,7 @@ def search_snapshots_in_db(
             "batch_size": batch_size,
             "status": "not_found_in_snapshots" if latest_group else "no_snapshots",
             "match": None,
+            "matches": [],
             "checked": audit,
         }
 
@@ -183,34 +184,37 @@ def search_snapshots_in_db(
                 if row["crop_choice"] == "match":
                     matches.append((row, item))
             if matches:
-                best_row, best_item = max(
+                ranked = sorted(
                     matches,
                     key=lambda pair: (pair[0]["visibility"], pair[0]["present"], pair[0]["bbox_confidence"]),
+                    reverse=True,
                 )
-                pinned_dir = best_item["pinned_dir"]
-                meta = best_item["meta"]
-                box = best_row["bbox_xyxy_px"]
-                xyz_est = estimate_3d_point_in_map(pinned_dir, box, meta)
-
-                evidence_files: dict[str, str] = {}
-                if result_dir is not None:
-                    rgb_bytes = (pinned_dir / "rgb.png").read_bytes()
-                    out_rgb = result_dir / "rgb.png"
-                    out_bbox = result_dir / "bbox.png"
-                    out_rgb.write_bytes(rgb_bytes)
-                    marked = cv2.imdecode(np.frombuffer(rgb_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    cv2.rectangle(marked, (box[0], box[1]), (max(box[0], box[2] - 1), max(box[1], box[3] - 1)), (0, 200, 255), 3)
-                    cv2.imwrite(str(out_bbox), marked)
-                    evidence_files = {"rgb_path": str(out_rgb), "bbox_path": str(out_bbox)}
-
+                all_hits: list[dict[str, Any]] = []
+                for rank_idx, (cand_row, cand_item) in enumerate(ranked):
+                    c_dir = cand_item["pinned_dir"]
+                    c_meta = cand_item["meta"]
+                    c_box = cand_row["bbox_xyxy_px"]
+                    c_xyz = estimate_3d_point_in_map(c_dir, c_box, c_meta)
+                    c_files: dict[str, str] = {}
+                    if result_dir is not None and rank_idx == 0:
+                        rgb_bytes = (c_dir / "rgb.png").read_bytes()
+                        out_rgb = result_dir / "rgb.png"
+                        out_bbox = result_dir / "bbox.png"
+                        out_rgb.write_bytes(rgb_bytes)
+                        marked = cv2.imdecode(np.frombuffer(rgb_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        cv2.rectangle(marked, (c_box[0], c_box[1]), (max(c_box[0], c_box[2] - 1), max(c_box[1], c_box[3] - 1)), (0, 200, 255), 3)
+                        cv2.imwrite(str(out_bbox), marked)
+                        c_files = {"rgb_path": str(out_rgb), "bbox_path": str(out_bbox)}
+                    all_hits.append({
+                        **cand_row,
+                        "map_xyz_m_estimate": c_xyz,
+                        "T_map_base": c_meta["T_map_base"],
+                        "rgb_sha256": c_meta["rgb_sha256"],
+                        **c_files,
+                    })
                 result["status"] = status_label
-                result["match"] = {
-                    **best_row,
-                    "map_xyz_m_estimate": xyz_est,
-                    "T_map_base": meta["T_map_base"],
-                    "rgb_sha256": meta["rgb_sha256"],
-                    **evidence_files,
-                }
+                result["match"] = all_hits[0]
+                result["matches"] = all_hits
                 break
 
     if result_dir is not None:

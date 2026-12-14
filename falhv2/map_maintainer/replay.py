@@ -64,6 +64,9 @@ class RecordedRobot:
     def navigate_to_pose(self, *_args, **_kwargs):
         raise RuntimeError("Navigation is disabled during replay")
 
+    def move_relative(self, *_args, **_kwargs):
+        raise RuntimeError("Navigation is disabled during replay")
+
 
 class LatestFrame:
     """A worker with one pending slot, matching the live object input policy."""

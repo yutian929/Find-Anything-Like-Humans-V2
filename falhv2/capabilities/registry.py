@@ -3,13 +3,13 @@
 All tools:
 1. Have strict OpenAI Function Calling / MCP-compatible JSON schemas (`OPENAI_TOOL_SCHEMAS`).
 2. Return JSON-serializable Python dicts.
-3. Keep snapshot, vector and live-frame searches independently callable.
+3. Keep snapshot, vector, live-frame, raw-vision, routing, and step-control skills independently callable.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.request import urlopen
 
 from falhv2.config import default_config_path, load_config
@@ -33,17 +33,25 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_robot_pose",
+            "description": "Read the robot's current 2D pose (x, y, yaw_rad, yaw_deg) in the SLAM map frame.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "valen_search",
-            "description": "Primary object search tool: run two-stage Valen VLM post-retrieval (whole-image inspect + crop verify) over anchor snapshots stored in snapshot.db and estimate 3D map coordinates.",
+            "description": "Run two-stage Valen VLM post-retrieval over anchor snapshots stored in snapshot.db and return ranked matching views with 3D map coordinate estimates.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Natural-language object description, e.g. '蓝色马克杯' or '桌上的药盒'."},
+                    "query": {"type": "string", "description": "Natural-language object description, e.g. '瓶装牛奶' or '蓝色马克杯'."},
                     "predicate_min": {"type": "number", "description": "Minimum presence probability in [0, 1] (default 0.65)."},
                     "bbox_min": {"type": "number", "description": "Minimum bbox confidence in [0, 1] (default 0.50)."},
                     "only_views": {
                         "type": "array",
-                        "description": "Optional subset of [station_index, yaw_index] pairs for incremental checking after visiting an anchor.",
+                        "description": "Optional subset of [station_index, yaw_index] pairs for incremental checking after refreshing an anchor.",
                         "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
                     },
                 },
@@ -56,7 +64,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "instant_search",
-            "description": "Inspect the latest L2 RGB-D frame with Valen and locate a target in map coordinates.",
+            "description": "Inspect the latest live L2 RGB-D frame with Valen and locate a target in 3D map coordinates, optionally diagnosing whether an expected_xyz region is empty or occluded.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -65,6 +73,13 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "bbox_min": {"type": "number", "minimum": 0, "maximum": 1},
                     "frame_timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 30},
                     "export": {"type": "boolean"},
+                    "expected_xyz": {
+                        "type": "array",
+                        "description": "Optional expected [x, y, z] map coordinate to classify misses as empty vs occluded.",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -75,7 +90,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "vector_query",
-            "description": "Independent Fast-System vector retrieval tool: query live 3D object instances via SigLIP2 / TextRegion cosine similarity.",
+            "description": "Query live 3D object instances in the fast 3D map via SigLIP2 cosine similarity.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -96,7 +111,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "plan_anchors",
-            "description": "Generate or update the anchor observation skeleton in snapshot.db from the current 2D occupancy grid and present 3D object AABBs using lexicographic MILP.",
+            "description": "Generate or update the global anchor observation plan in snapshot.db from the current 2D occupancy grid and 3D object AABBs using lexicographic MILP.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -129,23 +144,167 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "plan_waypoints",
+            "description": "Plan a route to a target anchor or map pose while inserting low-detour en-route unvisited/stale anchor stops along the corridor to opportunistically refresh snapshots.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "station_index": {"type": "integer", "description": "Primary target anchor station index."},
+                    "yaw_index": {"type": "integer", "description": "Primary target anchor yaw index."},
+                    "x": {"type": "number", "description": "Explicit primary target X in map frame (meters)."},
+                    "y": {"type": "number", "description": "Explicit primary target Y in map frame (meters)."},
+                    "yaw_deg": {"type": "number", "description": "Explicit primary target yaw in map frame (degrees)."},
+                    "corridor_radius_m": {"type": "number", "description": "Max corridor distance from primary path for en-route anchors (default 0.8 m)."},
+                    "max_waypoints": {"type": "integer", "description": "Max en-route refresh stops to insert before target (default 3)."},
+                    "max_detour_ratio": {"type": "number", "description": "Max extra path length ratio allowed (default 0.35)."},
+                    "include_fresh_older_than_s": {"type": "number", "description": "Optionally also refresh 'fresh' anchors older than this age in seconds."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "select_viewpoint",
+            "description": "Compute reachable, unoccluded observation poses for a specific 3D object_id or target_xyz using current 3D boxes and grid clearance without overwriting the global anchor plan.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "object_id": {"type": "integer", "description": "Numeric 3D object ID in object.db."},
+                    "target_xyz": {
+                        "type": "array",
+                        "description": "Explicit [x, y, z] 3D target coordinate in map frame.",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                    },
+                    "box_size_m": {"type": "number", "description": "Assumed target box size in meters when using target_xyz (default 0.25)."},
+                    "top_k": {"type": "integer", "description": "Number of ranked viewpoints to return (default 3)."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "navigate_to",
-            "description": "Navigate the RealMan L2 robot via ROS2 Nav2 (/rm_app/rm_slam_nav) either to a planned anchor view (station_index, yaw_index) or to explicit map coordinates (x, y, yaw_deg).",
+            "description": "Navigate the robot either to a planned anchor (station_index, yaw_index), to an unoccluded observation pose for object_id, or to explicit map coordinates (x, y, yaw_deg).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "station_index": {"type": "integer", "description": "Planned anchor station index."},
                     "yaw_index": {"type": "integer", "description": "Planned anchor yaw index at that station."},
+                    "object_id": {"type": "integer", "description": "3D object ID in object.db (auto-selects a reachable observation viewpoint)."},
                     "x": {"type": "number", "description": "Explicit target X in map frame (meters)."},
                     "y": {"type": "number", "description": "Explicit target Y in map frame (meters)."},
                     "yaw_deg": {"type": "number", "description": "Explicit target yaw in map frame (degrees)."},
                     "timeout_s": {"type": "number", "description": "Navigation timeout in seconds (default 90)."},
                     "wait_for_snapshot": {
                         "type": "boolean",
-                        "description": "When navigating to (station_index, yaw_index), wait briefly after arrival for Fast System to record a fresh snapshot (default true).",
+                        "description": "When navigating to (station_index, yaw_index), wait briefly after arrival for L3 to record a fresh snapshot (default true).",
                     },
-                    "dry_run": {"type": "boolean", "description": "Check Nav2 readiness and current pose without moving the robot (default false)."},
+                    "dry_run": {"type": "boolean", "description": "Check readiness without moving the robot (default false)."},
                 },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_step",
+            "description": "Execute a small, collision-checked local step or yaw rotation for active observation near a candidate region, optionally capturing a fresh view afterward.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["turn_left", "turn_right", "forward", "backward", "step_left", "step_right"],
+                        "description": "Local active observation adjustment direction.",
+                    },
+                    "amount": {
+                        "type": "number",
+                        "description": "Degrees for turn_left/turn_right (default 25, max 180) or meters for linear steps (default 0.30, max 0.80).",
+                    },
+                    "capture_after": {
+                        "type": "boolean",
+                        "description": "Capture a fresh live view immediately after completing the step (default true).",
+                    },
+                    "include_base64": {
+                        "type": "boolean",
+                        "description": "Include base64 JPEG data URL in captured view for direct VLM inspection (default false).",
+                    },
+                    "dry_run": {"type": "boolean", "description": "Check clearance without moving (default false)."},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "capture_live_view",
+            "description": "Capture the latest raw L2 RGB-D frame directly (without Valen filtering) with projected 3D object annotations so a multimodal VLM can inspect the live view.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "annotate_objects": {"type": "boolean", "description": "Overlay visible 3D object IDs (#id) on the image (default true)."},
+                    "include_base64": {"type": "boolean", "description": "Return a JPEG data URL in image_base64 for VLM vision input (default false)."},
+                    "max_image_dim": {"type": "integer", "description": "Max side length for base64 encoding (default 960)."},
+                    "frame_timeout_s": {"type": "number", "description": "Timeout waiting for a fresh L2 frame (default 2.0 s)."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_snapshot_view",
+            "description": "Read a stored anchor snapshot RGB image directly from snapshot.db (even if Valen missed the target) for VLM visual inspection.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "station_index": {"type": "integer"},
+                    "yaw_index": {"type": "integer"},
+                    "slot": {"type": "string", "enum": ["latest", "last", "first"], "description": "Snapshot slot to read (default 'latest')."},
+                    "include_base64": {"type": "boolean", "description": "Return a JPEG data URL in image_base64 (default false)."},
+                    "max_image_dim": {"type": "integer", "description": "Max side length for base64 encoding (default 960)."},
+                },
+                "required": ["station_index", "yaw_index"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "localize_box_3d",
+            "description": "Project a VLM-detected 2D bounding box (bbox_norm in [0,1] or [0,1000], or bbox_xyxy_px) or visible object_id from a live/snapshot frame_ref into 3D map coordinates.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "frame_ref": {"type": "string", "description": "Frame handle returned by capture_live_view or read_snapshot_view (e.g. 'live:123' or 'snapshot:0:1:last')."},
+                    "bbox_norm": {
+                        "type": "array",
+                        "description": "Normalized 2D box [x0, y0, x1, y1] in [0, 1] or [0, 1000].",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                    "bbox_xyxy_px": {
+                        "type": "array",
+                        "description": "Pixel 2D box [x0, y0, x1, y1].",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                    "object_id": {"type": "integer", "description": "Visible 3D object ID (#id) from visible_objects."},
+                },
+                "required": ["frame_ref"],
                 "additionalProperties": False,
             },
         },
@@ -170,7 +329,8 @@ class CapabilityRegistry:
         self.snapshots_dir = _resolve_repo_path(maps["snapshots_dir"]) if maps.get("snapshots_dir") else None
         self.objects = ObjectMapStore(self.db_path)
         self.snapshots = SnapshotMapStore(
-            self.objects, self.snapshot_db_path or self.db_path.parent / "snapshot.db",
+            self.objects,
+            self.snapshot_db_path or self.db_path.parent / "snapshot.db",
             self.snapshots_dir,
         )
         self.outputs_dir = _resolve_repo_path(self.cfg.get("outputs_dir", "./outputs"))
@@ -181,7 +341,9 @@ class CapabilityRegistry:
 
             self.robot_client = RecordedRobot(session["state_path"])
         else:
-            self.robot_client = RobotAdapterClient(self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT))
+            self.robot_client = RobotAdapterClient(
+                self.cfg.get("robot_adapter", {}).get("rpc_endpoint", DEFAULT_RPC_ENDPOINT)
+            )
         self._valen_client = None
 
     @property
@@ -202,14 +364,21 @@ class CapabilityRegistry:
         except Exception:
             live_grid = None
         summary["has_grid"] = live_grid is not None
-        summary["grid"] = ({key: live_grid[key] for key in
-            ("width", "height", "resolution", "origin")} if live_grid else None)
+        summary["grid"] = (
+            {key: live_grid[key] for key in ("width", "height", "resolution", "origin")}
+            if live_grid
+            else None
+        )
         summary["grid_revision"] = live_grid["revision"] if live_grid else 0
         if live_grid:
             summary["map_id"] = live_grid["map_id"]
-        vec_endpoint = str(self.cfg.get("vector-search", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
+        vec_endpoint = str(
+            self.cfg.get("vector-search", {}).get("endpoint", "http://127.0.0.1:18761/v1/vector_query")
+        )
         vec_health_url = vec_endpoint.split("/v1/")[0].rstrip("/") + "/health"
-        valen_endpoint = str(self.cfg.get("visual-search", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
+        valen_endpoint = str(
+            self.cfg.get("visual-search", {}).get("endpoint", "http://127.0.0.1:18765/v1/decisions")
+        )
         valen_health_url = valen_endpoint.split("/v1/")[0].rstrip("/") + "/health"
         summary["services"] = {
             "robot_adapter_online": self._robot_adapter_online(),
@@ -256,8 +425,10 @@ class CapabilityRegistry:
 
     def get_live_map(self) -> dict[str, Any]:
         """Read the current L2 grid and camera without writing object.db."""
-        return {"grid": self.robot_client.get_occupancy_grid(),
-                "camera_config": self.robot_client.get_camera_calibration()}
+        return {
+            "grid": self.robot_client.get_occupancy_grid(),
+            "camera_config": self.robot_client.get_camera_calibration(),
+        }
 
     def plan_anchors(
         self,
@@ -306,9 +477,17 @@ class CapabilityRegistry:
             override = self._valen_client
         return override, float(p_min), float(b_min)
 
-    def instant_search(self, query: str, *, predicate_min: float | None = None,
-                       bbox_min: float | None = None, frame_timeout_s: float = 2.0,
-                       export: bool = True, valen_client_override: Any = None) -> dict[str, Any]:
+    def instant_search(
+        self,
+        query: str,
+        *,
+        predicate_min: float | None = None,
+        bbox_min: float | None = None,
+        frame_timeout_s: float = 2.0,
+        export: bool = True,
+        expected_xyz: Sequence[float] | None = None,
+        valen_client_override: Any = None,
+    ) -> dict[str, Any]:
         from falhv2.robot_adapter.stream import latest_rgbd_pose
         from .instant_search import search_frame
 
@@ -319,8 +498,15 @@ class CapabilityRegistry:
             frame = latest_rgbd_pose(self.system_config.l2, timeout_s=frame_timeout_s)
         except TimeoutError as exc:
             return {"status": "frame_unavailable", "error": str(exc)}
-        return search_frame(frame, query.strip(), client, predicate_min=p_min, bbox_min=b_min,
-                            output_root=self.outputs_dir if export else None)
+        return search_frame(
+            frame,
+            query.strip(),
+            client,
+            predicate_min=p_min,
+            bbox_min=b_min,
+            output_root=self.outputs_dir if export else None,
+            expected_xyz=expected_xyz,
+        )
 
     def valen_search(
         self,
@@ -359,19 +545,80 @@ class CapabilityRegistry:
         export: bool = True,
     ) -> dict[str, Any]:
         from .vector_search import query_vectors
-        return query_vectors(self.cfg.get("vector-search", {}), query, top_k=top_k,
-            threshold=threshold, use_templates=use_templates,
-            include_absent=include_absent, include_candidates=include_candidates, export=export)
+
+        return query_vectors(
+            self.cfg.get("vector-search", {}),
+            query,
+            top_k=top_k,
+            threshold=threshold,
+            use_templates=use_templates,
+            include_absent=include_absent,
+            include_candidates=include_candidates,
+            export=export,
+        )
 
     def get_robot_pose(self) -> dict[str, Any]:
         from .navigation import get_robot_pose
+
         return get_robot_pose(self.robot_client, self.cfg.get("navigate", {}))
+
+    def plan_waypoints(
+        self,
+        *,
+        station_index: int | None = None,
+        yaw_index: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        yaw_deg: float | None = None,
+        corridor_radius_m: float = 0.8,
+        max_waypoints: int = 3,
+        max_detour_ratio: float = 0.35,
+        include_fresh_older_than_s: float | None = None,
+    ) -> dict[str, Any]:
+        from .navigation import plan_waypoints
+
+        return plan_waypoints(
+            self.snapshots,
+            self.robot_client,
+            self.cfg.get("navigate", {}),
+            station_index=station_index,
+            yaw_index=yaw_index,
+            x=x,
+            y=y,
+            yaw_deg=yaw_deg,
+            corridor_radius_m=corridor_radius_m,
+            max_waypoints=max_waypoints,
+            max_detour_ratio=max_detour_ratio,
+            include_fresh_older_than_s=include_fresh_older_than_s,
+        )
+
+    def select_viewpoint(
+        self,
+        *,
+        object_id: int | None = None,
+        target_xyz: Sequence[float] | None = None,
+        box_size_m: float = 0.25,
+        top_k: int = 3,
+    ) -> dict[str, Any]:
+        from .navigation import select_viewpoint
+
+        return select_viewpoint(
+            self.objects,
+            self.snapshots,
+            self.robot_client,
+            self.system_config,
+            object_id=object_id,
+            target_xyz=target_xyz,
+            box_size_m=box_size_m,
+            top_k=top_k,
+        )
 
     def navigate_to(
         self,
         *,
         station_index: int | None = None,
         yaw_index: int | None = None,
+        object_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
         yaw_deg: float | None = None,
@@ -380,11 +627,105 @@ class CapabilityRegistry:
         dry_run: bool = False,
     ) -> dict[str, Any]:
         from .navigation import navigate_to
-        return navigate_to(self.snapshots, self.robot_client,
+
+        return navigate_to(
+            self.snapshots,
+            self.robot_client,
             self.cfg.get("navigate", {}),
-            station_index=station_index, yaw_index=yaw_index, x=x, y=y,
-            yaw_deg=yaw_deg, timeout_s=timeout_s,
-            wait_for_snapshot=wait_for_snapshot, dry_run=dry_run)
+            station_index=station_index,
+            yaw_index=yaw_index,
+            object_id=object_id,
+            objects_store=self.objects,
+            system_config=self.system_config,
+            x=x,
+            y=y,
+            yaw_deg=yaw_deg,
+            timeout_s=timeout_s,
+            wait_for_snapshot=wait_for_snapshot,
+            dry_run=dry_run,
+        )
+
+    def move_step(
+        self,
+        action: str,
+        *,
+        amount: float | None = None,
+        timeout_s: float | None = None,
+        capture_after: bool = True,
+        include_base64: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        from .navigation import move_step
+
+        res = move_step(
+            self.robot_client,
+            self.cfg.get("navigate", {}),
+            action=action,
+            amount=amount,
+            timeout_s=timeout_s,
+            dry_run=dry_run,
+        )
+        if capture_after and not dry_run and res.get("status") == "succeeded":
+            obs = self.capture_live_view(include_base64=include_base64)
+            if obs.get("status") == "ok":
+                res["observation"] = obs
+        return res
+
+    def capture_live_view(
+        self,
+        *,
+        annotate_objects: bool = True,
+        include_base64: bool = False,
+        max_image_dim: int = 960,
+        frame_timeout_s: float = 2.0,
+    ) -> dict[str, Any]:
+        from .raw_vision import capture_live_view
+
+        return capture_live_view(
+            self,
+            annotate_objects=annotate_objects,
+            include_base64=include_base64,
+            max_image_dim=max_image_dim,
+            frame_timeout_s=frame_timeout_s,
+        )
+
+    def read_snapshot_view(
+        self,
+        station_index: int,
+        yaw_index: int,
+        *,
+        slot: str = "latest",
+        include_base64: bool = False,
+        max_image_dim: int = 960,
+    ) -> dict[str, Any]:
+        from .raw_vision import read_snapshot_view
+
+        return read_snapshot_view(
+            self,
+            station_index=station_index,
+            yaw_index=yaw_index,
+            slot=slot,
+            include_base64=include_base64,
+            max_image_dim=max_image_dim,
+        )
+
+    def localize_box_3d(
+        self,
+        frame_ref: str,
+        *,
+        bbox_norm: Sequence[float] | None = None,
+        bbox_xyxy_px: Sequence[int] | None = None,
+        object_id: int | None = None,
+    ) -> dict[str, Any]:
+        from .raw_vision import localize_box_3d
+
+        return localize_box_3d(
+            self,
+            frame_ref=frame_ref,
+            bbox_norm=bbox_norm,
+            bbox_xyxy_px=bbox_xyxy_px,
+            object_id=object_id,
+        )
 
     def dispatch_tool(self, name: str, arguments: dict[str, Any] | str | None = None) -> dict[str, Any]:
         """Execute any registered tool by name (accepts JSON string or dict arguments)."""
@@ -395,12 +736,19 @@ class CapabilityRegistry:
 
         table = {
             "get_world_status": self.get_world_status,
+            "get_robot_pose": self.get_robot_pose,
             "valen_search": self.valen_search,
             "instant_search": self.instant_search,
             "vector_query": self.vector_query,
             "plan_anchors": self.plan_anchors,
             "list_anchors": self.list_anchors,
+            "plan_waypoints": self.plan_waypoints,
+            "select_viewpoint": self.select_viewpoint,
             "navigate_to": self.navigate_to,
+            "move_step": self.move_step,
+            "capture_live_view": self.capture_live_view,
+            "read_snapshot_view": self.read_snapshot_view,
+            "localize_box_3d": self.localize_box_3d,
         }
         if name not in table:
             raise ValueError(f"Unknown tool {name!r}; available: {sorted(table)}")

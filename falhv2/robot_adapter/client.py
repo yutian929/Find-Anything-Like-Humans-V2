@@ -57,6 +57,13 @@ class RobotAdapterClient(RobotAdapterBase):
         return self._call("navigate_to_pose", dict(x=x, y=y, yaw_rad=yaw_rad,
             timeout_s=timeout_s, settle_s=settle_s, dry_run=dry_run), timeout_s=timeout_s + 20)
 
+    def move_relative(self, *, forward_m: float = 0.0, lateral_m: float = 0.0,
+                      dyaw_rad: float = 0.0, timeout_s: float = 30.0,
+                      settle_s: float = 1.0, dry_run: bool = False) -> dict[str, Any]:
+        return self._call("move_relative", dict(forward_m=forward_m, lateral_m=lateral_m,
+            dyaw_rad=dyaw_rad, timeout_s=timeout_s, settle_s=settle_s, dry_run=dry_run),
+            timeout_s=timeout_s + 15)
+
     @property
     def stream_endpoint(self) -> str:
         return str(self.health()["stream_endpoint"])

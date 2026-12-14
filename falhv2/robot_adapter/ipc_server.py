@@ -12,7 +12,7 @@ from .base import DEFAULT_RPC_ENDPOINT, PROTOCOL_VERSION, RobotAdapterBase
 
 
 ALLOWED_METHODS = frozenset({"get_robot_spec", "get_camera_calibration", "get_pose",
-                             "get_occupancy_grid", "navigate_to_pose"})
+                             "get_occupancy_grid", "navigate_to_pose", "move_relative"})
 MAX_REQUEST_BYTES = 65536
 
 

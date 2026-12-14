@@ -64,15 +64,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("pose", help="Read live L2 robot base pose (map <- base_footprint) and speed via ROS2")
 
-    p_nav = sub.add_parser("navigate", help="Navigate L2 robot to a planned anchor (--station/--yaw) or map pose (--x/--y/--yaw-deg)")
+    p_nav = sub.add_parser("navigate", help="Navigate L2 robot to a planned anchor (--station/--yaw), 3D object (--object-id), or map pose (--x/--y/--yaw-deg)")
     p_nav.add_argument("--station", type=int, default=None)
     p_nav.add_argument("--yaw", type=int, default=None)
+    p_nav.add_argument("--object-id", type=int, default=None)
     p_nav.add_argument("--x", type=float, default=None)
     p_nav.add_argument("--y", type=float, default=None)
     p_nav.add_argument("--yaw-deg", type=float, default=None)
     p_nav.add_argument("--timeout-s", type=float, default=None)
     p_nav.add_argument("--no-wait-snapshot", action="store_true")
     p_nav.add_argument("--dry-run", action="store_true")
+
+    p_step = sub.add_parser("move-step", help="Execute a small active-observation step or yaw turn")
+    p_step.add_argument("action", choices=["turn_left", "turn_right", "forward", "backward", "step_left", "step_right"])
+    p_step.add_argument("--amount", type=float, default=None)
+    p_step.add_argument("--no-capture", action="store_true")
+    p_step.add_argument("--dry-run", action="store_true")
+
+    p_wp = sub.add_parser("plan-waypoints", help="Plan route to target anchor/pose with low-detour en-route snapshot refreshes")
+    p_wp.add_argument("--station", type=int, default=None)
+    p_wp.add_argument("--yaw", type=int, default=None)
+    p_wp.add_argument("--x", type=float, default=None)
+    p_wp.add_argument("--y", type=float, default=None)
+    p_wp.add_argument("--yaw-deg", type=float, default=None)
+    p_wp.add_argument("--corridor-radius-m", type=float, default=0.8)
+    p_wp.add_argument("--max-waypoints", type=int, default=3)
+    p_wp.add_argument("--max-detour-ratio", type=float, default=0.35)
+
+    p_vp = sub.add_parser("select-viewpoint", help="Select reachable, unoccluded observation viewpoints for a 3D object or point")
+    p_vp.add_argument("--object-id", type=int, default=None)
+    p_vp.add_argument("--xyz", type=float, nargs=3, default=None)
+    p_vp.add_argument("--top-k", type=int, default=3)
+
+    p_cap = sub.add_parser("capture-view", help="Capture a raw live RGB-D view with projected 3D object annotations")
+    p_cap.add_argument("--no-annotate", action="store_true")
+    p_cap.add_argument("--include-base64", action="store_true")
 
     p_find = sub.add_parser("active-find", help="Run deterministic closed-loop find workflow (snapshots -> plan -> optional patrol)")
     p_find.add_argument("--query", "-q", required=True)
@@ -176,12 +202,50 @@ def main(argv: list[str] | None = None) -> int:
             toolkit.navigate_to(
                 station_index=args.station,
                 yaw_index=args.yaw,
+                object_id=args.object_id,
                 x=args.x,
                 y=args.y,
                 yaw_deg=args.yaw_deg,
                 timeout_s=args.timeout_s,
                 wait_for_snapshot=not args.no_wait_snapshot,
                 dry_run=args.dry_run,
+            )
+        )
+    elif cmd == "move-step":
+        _print_json(
+            toolkit.move_step(
+                args.action,
+                amount=args.amount,
+                capture_after=not args.no_capture,
+                dry_run=args.dry_run,
+            )
+        )
+    elif cmd == "plan-waypoints":
+        _print_json(
+            toolkit.plan_waypoints(
+                station_index=args.station,
+                yaw_index=args.yaw,
+                x=args.x,
+                y=args.y,
+                yaw_deg=args.yaw_deg,
+                corridor_radius_m=args.corridor_radius_m,
+                max_waypoints=args.max_waypoints,
+                max_detour_ratio=args.max_detour_ratio,
+            )
+        )
+    elif cmd == "select-viewpoint":
+        _print_json(
+            toolkit.select_viewpoint(
+                object_id=args.object_id,
+                target_xyz=args.xyz,
+                top_k=args.top_k,
+            )
+        )
+    elif cmd == "capture-view":
+        _print_json(
+            toolkit.capture_live_view(
+                annotate_objects=not args.no_annotate,
+                include_base64=args.include_base64,
             )
         )
     elif cmd == "active-find":
