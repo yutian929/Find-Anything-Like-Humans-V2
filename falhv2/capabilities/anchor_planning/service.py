@@ -9,6 +9,7 @@ from typing import Any
 
 from falhv2.capabilities.anchor_planning.anchor_export import export_plan, export_safe_regions
 from falhv2.capabilities.anchor_planning.planning import plan as run_planner
+from falhv2.config import anchor_observation_quality
 from falhv2.robot_adapter.models import GridData
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
@@ -18,19 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 VIEWER_TEMPLATE = Path(__file__).with_name("anchor_selector.html")
 
 
-def _make_planner_namespace(planner_cfg: dict[str, Any], quality_defaults: dict[str, Any]) -> SimpleNamespace:
-    obs_defaults = {
-        "min_in_frame_fraction": 0.8,
-        "min_observation_score": 0.5,
-        "min_visible_pixels": 400.0,
-        "radial_inner_weight": 1.0,
-        "radial_outer_weight": 0.5,
-        "sample_grid": 12,
-        "refinement_grid": 36,
-    }
-    obs_defaults.update({k: v for k, v in quality_defaults.items() if k in obs_defaults})
+def _make_planner_namespace(planner_cfg: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(
-        OBSERVATION_DEFAULTS=obs_defaults,
         YAW_STEP_DEG=float(planner_cfg.get("yaw_step_deg", 30.0)),
         OBSERVATION_WORKERS=int(planner_cfg.get("observation_workers", 4)),
         OBSERVATION_EXECUTOR=str(planner_cfg.get("observation_executor", "processes")),
@@ -57,6 +47,14 @@ def plan_anchors_from_live(
 ) -> dict[str, Any]:
     """Plan from the current L2 grid and object-map 3D boxes."""
     p_cfg = dict(planner_cfg or {})
+    # L2 supplies calibration. Older adapters may also send thresholds, but L4 owns these five.
+    effective_cam = {
+        **camera_config,
+        "observation_quality": {
+            **camera_config.get("observation_quality", {}),
+            **anchor_observation_quality(p_cfg),
+        },
+    }
     objects = ObjectMapStore(db_path)
     snapshots = SnapshotMapStore(objects, snapshot_db_path or Path(db_path).parent / "snapshot.db", snapshots_dir)
 
@@ -79,17 +77,13 @@ def plan_anchors_from_live(
     object_revision = object_map["revision"]
     grid_sha = grid.content_sha256
 
-    # Planning uses the current calibration returned by L2.
-    effective_cam = json.loads(json.dumps(camera_config))
-
-    proj_ns = _make_planner_namespace(p_cfg, effective_cam.get("observation_quality", {}))
     result, regions, stations, candidates = run_planner(
         scene,
         robot_config,
         effective_cam,
         yaw_step_deg=yaw_step_deg,
         selection_time_limit_s=selection_time_limit_s,
-        project_config=proj_ns,
+        project_config=_make_planner_namespace(p_cfg),
     )
     scene_bytes = json.dumps(scene, sort_keys=True).encode("utf-8")
     result["map_sha256"] = hashlib.sha256(scene_bytes).hexdigest()

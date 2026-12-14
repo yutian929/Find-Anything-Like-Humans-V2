@@ -149,11 +149,16 @@ class CameraMount:
 def build_planner_camera_config(
     intrinsics: CameraIntrinsics,
     mount: CameraMount,
-    min_distance_m: float = 0.2,
-    max_distance_m: float = 3.0,
+    min_distance_m: float | None = None,
+    max_distance_m: float | None = None,
     extra_quality: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    quality = {"min_distance_m": float(min_distance_m), "max_distance_m": float(max_distance_m)}
+    """Return calibration only by default. L4 owns the observation thresholds."""
+    quality = {}
+    if min_distance_m is not None:
+        quality["min_distance_m"] = float(min_distance_m)
+    if max_distance_m is not None:
+        quality["max_distance_m"] = float(max_distance_m)
     if extra_quality:
         quality.update(extra_quality)
     return {

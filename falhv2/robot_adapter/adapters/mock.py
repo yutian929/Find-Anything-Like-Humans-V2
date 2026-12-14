@@ -46,11 +46,14 @@ class MockRobotAdapter(RobotAdapterBase):
             "footprint_length_m": 0.65, "safety_margin_m": 0.08}}))
 
     def get_camera_calibration(self) -> dict[str, Any]:
-        return dict(self.config.get("camera_calibration", {
-            "camera": {"width": 640, "height": 480, "fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
-            "mount": {"position_in_base_m": [0.0, 0.0, 1.0], "roll_deg": 0.0,
-                      "pitch_deg": 15.0, "yaw_deg": 0.0},
-            "observation_quality": {"min_distance_m": 0.2, "max_distance_m": 3.0}}))
+        if "camera_calibration" in self.config:
+            return dict(self.config["camera_calibration"])
+        from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
+
+        return build_planner_camera_config(
+            CameraIntrinsics(640, 480, 500.0, 500.0, 320.0, 240.0),
+            CameraMount((0.0, 0.0, 1.0), pitch_deg=15.0),
+        )
 
     def get_pose(self) -> dict[str, Any]:
         return dict(self.config.get("pose", {"x": 0.0, "y": 0.0, "yaw_rad": 0.0}))

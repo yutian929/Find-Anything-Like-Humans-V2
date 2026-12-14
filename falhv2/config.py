@@ -44,8 +44,13 @@ L3_SUBKEYS = {
     "map_maintainer": frozenset({"reset_dual_map_on_start", "object_algorithm_factory"}),
     "snapshot_maintainer": frozenset({"xy_tol_m", "yaw_tol_deg"}),
 }
+ANCHOR_OBSERVATION_KEYS = (
+    "min_distance_m", "max_distance_m", "min_in_frame_fraction",
+    "min_visible_pixels", "min_observation_score",
+)
 L4_SUBKEYS = {
     "plan-anchors": frozenset({
+        *ANCHOR_OBSERVATION_KEYS,
         "yaw_step_deg", "observation_workers", "observation_executor",
         "selection_time_limit_s", "audit_sample_grid", "max_audit_retries",
         "same_cost_repair_time_limit_s",
@@ -104,6 +109,28 @@ def _mapping(value: Any, name: str) -> dict[str, Any]:
 def _positive_number(value: Any, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be positive")
+
+
+def _validate_anchor_thresholds(quality: dict[str, Any]) -> None:
+    for key in ANCHOR_OBSERVATION_KEYS:
+        value = quality[key]
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"L4.plan-anchors.{key} must be a finite number")
+    if not 0 <= quality["min_distance_m"] < quality["max_distance_m"]:
+        raise ValueError("L4.plan-anchors requires 0 <= min_distance_m < max_distance_m")
+    for key in ("min_in_frame_fraction", "min_observation_score"):
+        if not 0 < quality[key] <= 1:
+            raise ValueError(f"L4.plan-anchors.{key} must be in (0, 1]")
+    if quality["min_visible_pixels"] <= 0:
+        raise ValueError("L4.plan-anchors.min_visible_pixels must be positive")
+
+
+def anchor_observation_quality(plan: dict[str, Any]) -> dict[str, float]:
+    """Resolve missing thresholds for direct Python calls and older camera exports."""
+    if not all(key in plan for key in ANCHOR_OBSERVATION_KEYS):
+        plan = {**load_config(select_maps=False).l4["plan-anchors"], **plan}
+    _validate_anchor_thresholds(plan)
+    return {key: plan[key] for key in ANCHOR_OBSERVATION_KEYS}
 
 
 def _http_endpoint(value: Any, name: str) -> None:
@@ -226,6 +253,7 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for name, allowed in L4_SUBKEYS.items():
         _keys(_mapping(l4[name], f"L4.{name}"), allowed=allowed, required=allowed,
               path=(root_path.parent / refs["L4"]).resolve())
+    _validate_anchor_thresholds(l4["plan-anchors"])
     for name in ("visual-search", "vector-search"):
         _http_endpoint(l4[name]["endpoint"], f"L4.{name}.endpoint")
     for key in ("batch_size", "batch_max_tokens"):

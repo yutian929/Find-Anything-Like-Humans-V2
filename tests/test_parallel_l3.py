@@ -213,9 +213,13 @@ class ParallelL3Tests(unittest.TestCase):
         client.get_occupancy_grid.assert_called_once()
         self.assertEqual(planner.call_args.args[0]["grid"], grid.to_scene_grid())
         self.assertEqual(planner.call_args.args[0]["objects"][0]["id"], "global-1")
-        self.assertEqual(planner.call_args.args[2], l2_camera)
+        effective = planner.call_args.args[2]
+        self.assertEqual(effective["camera"], l2_camera["camera"])
+        self.assertEqual(effective["mount"], l2_camera["mount"])
+        self.assertEqual(l2_camera["observation_quality"], {})
+        self.assertEqual(effective["observation_quality"]["max_distance_m"], 3.0)
         self.assertEqual(result["grid_sha256"], grid.content_sha256)
-        self.assertEqual(result["camera_config"], l2_camera)
+        self.assertEqual(result["camera_config"], effective)
         with sqlite3.connect(self.object_path) as conn:
             self.assertEqual({row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")},

@@ -275,6 +275,7 @@ bash robot.sh down
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
 - **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
 - **L3/L4/L5 所属配置**。双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`。`L5_agent.yaml` 中 `http.enabled` 控制 HTTP 服务，顶层 `enabled: false` 保留给 Agent。实例建图参数在 `L3_map_maintainer.yaml` 的 `object_map` 段。
+- **锚点观察阈值**。在 [L4_capabilities.yaml](configs/L4_capabilities.yaml) 的 `plan-anchors` 下设置光心到物体中心的距离范围（`min_distance_m`、`max_distance_m`）、最低入镜比例（`min_in_frame_fraction`）、最少可见像素（`min_visible_pixels`）和最低观察得分（`min_observation_score`）。运行 `falhv2 plan-anchors` 时使用这五项配置，L2 提供实时相机内参和安装姿态。修改配置后，已有计划保持不变，重新规划时才应用新值。
 - **续建库**：实例建图插件把跟踪器状态另存为 `data/maps/object_map/checkpoint.sqlite3`。`object.db` 保存当前无类别 3D 包围盒。
 - **双地图并行**：物体处理器向 L4 发布 `object.db`；快照处理器只依据 L2 RGB-D/pose 和已发布的锚点计划抓拍，不读取物体变化事件。机器人位姿匹配锚点时，每个符合条件的新帧都更新该视角的最新快照；数据库保留首次和最新两张。L4 锚点重规划读取当前 3D 包围盒、直接使用 L2 栅格与相机参数并发布新计划。L3 只在锚点计划变更标记变化时重读视角列表，不再定时查询 `snapshot.db`。
 

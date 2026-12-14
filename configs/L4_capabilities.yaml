@@ -1,5 +1,11 @@
 plan-anchors:
   yaw_step_deg: 30.0
+  # 3D distance from the optical center to the object center (m).
+  min_distance_m: 0.2
+  max_distance_m: 3.0
+  min_in_frame_fraction: 0.8
+  min_visible_pixels: 400.0
+  min_observation_score: 0.5  # Distance weight times unoccluded fraction.
   observation_workers: 4
   observation_executor: processes
   selection_time_limit_s: null

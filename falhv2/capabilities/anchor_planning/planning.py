@@ -12,11 +12,6 @@ from falhv2.capabilities.anchor_planning.anchor_selector import select_anchors
 LOGGER = logging.getLogger(__name__)
 
 
-def configured_camera(camera_config, config):
-    return {**camera_config, 'observation_quality': {
-        **config.OBSERVATION_DEFAULTS, **camera_config.get('observation_quality', {})}}
-
-
 def planning_audit(config):
     return verification.audit_parameters(
         sample_grid=config.AUDIT_SAMPLE_GRID, max_retries=config.MAX_AUDIT_RETRIES,
@@ -48,7 +43,7 @@ def plan(scene, robot_config, camera_config, *, yaw_step_deg=None, selection_tim
             or not math.isfinite(selection_time_limit_s) or selection_time_limit_s <= 0):
         raise ValueError('selection time limit must be finite and positive')
     objects = validate_objects(scene.get("objects", []))
-    camera = PointCamera(configured_camera(camera_config, cfg))
+    camera = PointCamera(camera_config)
     yaw_grid(yaw_step_deg)
     started = perf_counter()
     LOGGER.info('1/5 提取安全区域与候选站位')
@@ -87,7 +82,7 @@ def plan(scene, robot_config, camera_config, *, yaw_step_deg=None, selection_tim
         'region_definition': ('per_bearing_and_yaw_optical_center_distance_and_AABB_frustum_overlap_envelope'
                               if observer else 'legacy_point_no_radial_weight'),
         'uncovered_diagnosis_scope': 'No support in the evaluated discrete station/yaw pool; not continuous-space infeasibility',
-        'configuration': {'robot': robot_config, 'camera': camera_config, 'yaw_step_deg': yaw_step_deg,
+        'configuration': {'robot': robot_config, 'camera': camera.config, 'yaw_step_deg': yaw_step_deg,
                           'selection_time_limit_s': selection_time_limit_s, 'audit': audit_parameters,
                           'candidate_ray_backend': ray_backend if observer else None,
                           'verification_ray_backend': 'numpy' if observer else None,

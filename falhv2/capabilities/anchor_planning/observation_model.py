@@ -15,7 +15,17 @@ from typing import Sequence
 import numpy as np
 import shapely
 
+from falhv2.config import anchor_observation_quality
 from .observation_region import camera_poses, radial_envelope, radial_weight
+
+
+def _observation_quality(config):
+    # Older saved camera configurations may contain only the distance interval.
+    quality = config.get("observation_quality", {})
+    if not isinstance(quality, dict):
+        raise ValueError("observation_quality must be a mapping")
+    return {**quality, **anchor_observation_quality(quality)}
+
 
 class PointCamera:
     """Pinhole center-point visibility with native zero-distortion intrinsics.
@@ -26,8 +36,9 @@ class PointCamera:
     Occlusion, target extent and recognition quality are not evaluated.
     """
     def __init__(self, config: dict):
+        quality = _observation_quality(config)
         try:
-            camera, mount, quality = config["camera"], config["mount"], config["observation_quality"]
+            camera, mount = config["camera"], config["mount"]
             self.width, self.height = int(camera["width"]), int(camera["height"])
             if self.width != camera["width"] or self.height != camera["height"]:
                 raise ValueError("image dimensions must be integers")
@@ -56,7 +67,7 @@ class PointCamera:
         optical_to_flu = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])
         self.base_from_optical = rz @ ry @ rx @ optical_to_flu
         self.offset_xy_norm = float(np.linalg.norm(self.offset[:2]))
-        self.config = config
+        self.config = {**config, "observation_quality": quality}
 
     def project(self, base_positions: np.ndarray, yaws: np.ndarray, point: Sequence[float]):
         positions = np.asarray(base_positions, dtype=float).reshape(-1, 2)
@@ -84,9 +95,9 @@ class PointCamera:
 
 @dataclass(frozen=True)
 class ObservationSettings:
-    min_in_frame_fraction: float = .8
-    min_observation_score: float = .5
-    min_visible_pixels: float = 400.0
+    min_in_frame_fraction: float
+    min_observation_score: float
+    min_visible_pixels: float
     sample_grid: int = 12
     refinement_grid: int = 36
     radial_inner_weight: float = 1.0
@@ -94,7 +105,7 @@ class ObservationSettings:
 
     @classmethod
     def from_config(cls, config):
-        values = config.get('observation_quality', {})
+        values = _observation_quality(config)
         if 'min_visible_fraction' in values:
             raise ValueError('min_visible_fraction 已由 min_observation_score 替代；请删除旧字段')
         return cls(**{key: values[key] for key in cls.__dataclass_fields__ if key in values})

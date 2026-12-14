@@ -1,5 +1,7 @@
 # 规划、标定与实验记录
 
+> 现行 `falhv2 plan-anchors` 的五项观察阈值统一在 [L4_capabilities.yaml](../../configs/L4_capabilities.yaml) 的 `plan-anchors` 下配置，具体字段见 [README](../../README.md#四配置与双地图持久化)。下文的 `config/defaults.py`、相机 JSON 及离线 CLI 参数记录的是早期实验环境。
+
 候选观察默认按目标物体使用 **4 个进程**并行，每个任务仍读取全部物体作为遮挡体。也可选择线程或立即回退串行：
 
 ```bash
