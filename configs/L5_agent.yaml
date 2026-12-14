@@ -1,5 +1,18 @@
-# The decision engine remains disabled. HTTP search calls L4 directly.
-enabled: false
+# L5 Active Search Agent and HTTP search service configuration.
+enabled: true
+agent:
+  max_visits: 6
+  max_active_steps: 2
+  enable_enroute_refresh: true
+  corridor_radius_m: 0.8
+  auto_plan: true
+  allow_navigation: true
+  llm:
+    enabled: true
+    base_url: https://api.openai.com/v1  # Override via FALHV2_LLM_BASE_URL or OPENAI_BASE_URL
+    model: gpt-4o-mini                   # Override via FALHV2_LLM_MODEL (supports multimodal VLMs)
+    vision: true
+    timeout_s: 20.0
 http:
   enabled: true
   host: 127.0.0.1  # Set FALHV2_API_TOKEN before binding to a LAN address.

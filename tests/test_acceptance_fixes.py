@@ -89,10 +89,17 @@ class AcceptanceFixTests(unittest.TestCase):
         self.assertIsInstance(algorithm, InstanceMapAlgorithm)
 
     def test_cli_help_cmd_and_global_config(self):
+        import shutil
+        from falhv2.paths import SOURCE_ROOT
+
         self.assertEqual(cli_main(["--help"]), 0)
-        self.assertEqual(cli_main(["cmd", "帮我找蓝色马克杯"]), 3)
         with self.assertRaises(UnconfiguredAgentError):
             StubAgentDecisionEngine().run("找杯子", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfgs = Path(tmp) / "configs"
+            shutil.copytree(SOURCE_ROOT / "configs", cfgs)
+            (cfgs / "L5_agent.yaml").write_text("enabled: false\n", encoding="utf-8")
+            self.assertEqual(cli_main(["--config", str(cfgs / "falhv2.yaml"), "cmd", "帮我找蓝色马克杯"]), 3)
 
     def test_models_dir_and_packaged_configs_symlink(self):
         self.assertTrue((PACKAGED_CONFIGS / "falhv2.yaml").is_file())

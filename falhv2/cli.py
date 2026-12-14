@@ -69,20 +69,41 @@ def _extract_global_config(argv: list[str]) -> tuple[Path, list[str]]:
 def _run_cmd(argv: list[str], cfg_path: Path) -> int:
     parser = argparse.ArgumentParser(
         prog="falhv2 cmd",
-        description="Execute a natural-language instruction via L5 AgentDecisionEngine.",
+        description="Execute a natural-language instruction via L5 ActiveSearchAgentEngine.",
     )
-    parser.add_argument("instruction", nargs="+", help="Natural-language instruction, e.g. 帮我找蓝色马克杯")
+    parser.add_argument("instruction", nargs="+", help="Natural-language instruction, e.g. 我的瓶装牛奶去哪了？")
+    parser.add_argument("--no-move", action="store_true", help="Recall memory candidates without moving the robot")
+    parser.add_argument("--dry-run", action="store_true", help="Dry-run navigation and steps without moving the chassis")
+    parser.add_argument("--max-visits", type=int, default=None, help="Override maximum candidate viewpoints to visit")
+    parser.add_argument("--max-steps", type=int, default=None, help="Override maximum local move_step adjustments per stop")
+    parser.add_argument("--no-enroute", action="store_true", help="Disable opportunistic en-route snapshot refreshes")
     args = parser.parse_args(argv)
     instruction = " ".join(args.instruction).strip()
+    from falhv2.agent import UnconfiguredAgentError, build_agent_engine
+    from falhv2.capabilities.registry import CapabilityRegistry
     from falhv2.config import load_config
-    from falhv2.agent import StubAgentDecisionEngine, UnconfiguredAgentError
 
-    load_config(cfg_path)
-    try:
-        result = StubAgentDecisionEngine().run(instruction, capabilities=None)
-    except UnconfiguredAgentError as exc:
-        print(str(exc), file=sys.stderr)
-        return 3
+    loaded = load_config(cfg_path)
+    engine = build_agent_engine(loaded.l5)
+    if not loaded.l5.get("enabled", False):
+        try:
+            engine.run(instruction, capabilities=None)
+        except UnconfiguredAgentError as exc:
+            print(str(exc), file=sys.stderr)
+            return 3
+    registry = CapabilityRegistry(cfg_path)
+    run_kwargs = {}
+    if args.no_move:
+        run_kwargs["allow_navigation"] = False
+    if args.dry_run:
+        run_kwargs["dry_run_nav"] = True
+    if args.max_visits is not None:
+        run_kwargs["max_visits"] = args.max_visits
+    if args.max_steps is not None:
+        run_kwargs["max_active_steps"] = args.max_steps
+    if args.no_enroute:
+        run_kwargs["enable_enroute_refresh"] = False
+    result = engine.run(instruction, capabilities=registry, **run_kwargs)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

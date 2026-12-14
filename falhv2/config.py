@@ -37,7 +37,7 @@ LAYER_KEYS = {
     "L2": L2_KEYS,
     "L3": frozenset({"maps", "map_maintainer", "snapshot_maintainer", "object_map"}),
     "L4": frozenset({"plan-anchors", "visual-search", "vector-search", "navigate"}),
-    "L5": frozenset({"enabled", "http"}),
+    "L5": frozenset({"enabled", "http", "agent"}),
 }
 L3_SUBKEYS = {
     "maps": frozenset({"object_db", "snapshot_db", "snapshots_dir"}),
@@ -227,7 +227,7 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
             raise ValueError(f"layers.{name} must name a YAML file")
         layer_path = (root_path.parent / ref).resolve()
         layer = _read_mapping(layer_path)
-        required = LAYER_KEYS[name] - {"http"} if name == "L5" else LAYER_KEYS[name]
+        required = frozenset({"enabled"}) if name == "L5" else LAYER_KEYS[name]
         _keys(layer, allowed=LAYER_KEYS[name], required=required, path=layer_path)
         sections[name] = layer
 
@@ -260,8 +260,31 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
         value = l4["visual-search"][key]
         if type(value) is not int or value < 1:
             raise ValueError(f"L4.visual-search.{key} must be a positive integer")
-    if type(l5["enabled"]) is not bool or l5["enabled"]:
-        raise ValueError("L5.enabled must be false until an AgentDecisionEngine is installed")
+    if type(l5["enabled"]) is not bool:
+        raise ValueError("L5.enabled must be a boolean")
+    if l5["enabled"] and "agent" not in l5:
+        raise ValueError("L5.enabled requires L5.agent configuration for AgentDecisionEngine")
+    if "agent" in l5:
+        agent_cfg = _mapping(l5["agent"], "L5.agent")
+        allowed_agent = frozenset({
+            "max_visits", "max_active_steps", "enable_enroute_refresh",
+            "corridor_radius_m", "auto_plan", "allow_navigation", "llm",
+        })
+        _keys(agent_cfg, allowed=allowed_agent, required=frozenset(),
+              path=(root_path.parent / refs["L5"]).resolve())
+        for int_key in ("max_visits", "max_active_steps"):
+            if int_key in agent_cfg and (type(agent_cfg[int_key]) is not int or agent_cfg[int_key] < 0):
+                raise ValueError(f"L5.agent.{int_key} must be a nonnegative integer")
+        if "corridor_radius_m" in agent_cfg:
+            _positive_number(agent_cfg["corridor_radius_m"], "L5.agent.corridor_radius_m")
+        for bool_key in ("enable_enroute_refresh", "auto_plan", "allow_navigation"):
+            if bool_key in agent_cfg and type(agent_cfg[bool_key]) is not bool:
+                raise ValueError(f"L5.agent.{bool_key} must be a boolean")
+        if "llm" in agent_cfg:
+            llm_cfg = _mapping(agent_cfg["llm"], "L5.agent.llm")
+            _keys(llm_cfg, allowed=frozenset({"enabled", "base_url", "api_key", "model", "vision", "timeout_s"}),
+                  required=frozenset(), path=(root_path.parent / refs["L5"]).resolve())
+        l5["agent"] = agent_cfg
     http = _mapping(l5.get("http", {}), "L5.http")
     _keys(http, allowed=frozenset(HTTP_DEFAULTS), required=frozenset(),
           path=(root_path.parent / refs["L5"]).resolve())
