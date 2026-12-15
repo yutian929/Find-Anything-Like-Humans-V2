@@ -20,3 +20,6 @@ __pycache__/
 
 # Large precomputed embedding banks and local runtime preset vectors (kept on disk, not in git)
 /data/preset_vectors/
+
+# Local API secrets
+.env

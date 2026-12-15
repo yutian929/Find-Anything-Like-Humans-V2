@@ -9,8 +9,8 @@ agent:
   allow_navigation: true
   llm:
     enabled: true
-    base_url: https://api.openai.com/v1  # Override via FALHV2_LLM_BASE_URL or OPENAI_BASE_URL
-    model: gpt-4o-mini                   # Override via FALHV2_LLM_MODEL (supports multimodal VLMs)
+    base_url: https://api.deepseek.com/v1  # Official DeepSeek OpenAI-compatible endpoint
+    model: deepseek-flash                  # Official API alias for DeepSeek-V4.1-Flash-1214 (multimodal)
     vision: true
     timeout_s: 20.0
 http:

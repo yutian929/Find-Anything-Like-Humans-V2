@@ -201,5 +201,82 @@ class L5ActiveAgentTests(unittest.TestCase):
         self.assertFalse(payload["navigation_enabled"])
 
 
+    def test_deepseek_flash_client_alias_dotenv_and_vision_wire_format(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from falhv2.agent.llm_client import OpenAICompatibleClient
+        from falhv2.config import load_config
+
+        loaded = load_config(self.cfg_path)
+        llm_cfg = loaded.l5["agent"]["llm"]
+        self.assertEqual(llm_cfg["base_url"], "https://api.deepseek.com/v1")
+        self.assertEqual(llm_cfg["model"], "deepseek-flash")
+        self.assertTrue(llm_cfg["vision"])
+
+        # Explicit checkpoint string DeepSeek-V4.1-Flash-1214 normalizes to deepseek-flash on api.deepseek.com
+        dotenv_file = self.root_dir / ".env"
+        dotenv_file.write_text("DEEPSEEK_API_KEY='sk-test-deepseek'\n", encoding="utf-8")
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "FALHV2_LLM_API_KEY": "", "OPENAI_API_KEY": ""}):
+            ds_client = OpenAICompatibleClient(
+                {"base_url": "https://api.deepseek.com/v1", "model": "DeepSeek-V4.1-Flash-1214", "vision": True},
+                dotenv_path=dotenv_file,
+            )
+            self.assertTrue(ds_client.is_configured)
+            self.assertEqual(ds_client.api_key, "sk-test-deepseek")
+            self.assertEqual(ds_client.effective_model, "deepseek-flash")
+
+        # Verify wire payload for text + multimodal image_url + response_format json_object
+        captured: list[dict] = []
+
+        class _MockDeepSeekHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured.append({
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "body": body,
+                })
+                if isinstance(body["messages"][-1]["content"], list):
+                    reply = {"found": True, "confidence": 0.94, "object_id": 12, "bbox_norm": [0.2, 0.3, 0.4, 0.6], "suggested_step": None, "reason": "看到瓶装牛奶"}
+                else:
+                    reply = {"target": "瓶装牛奶", "search_terms": ["瓶装牛奶", "牛奶"], "carrier_priors": ["餐桌"], "recall_only": False}
+                resp = json.dumps({"choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        server = HTTPServer(("127.0.0.1", 0), _MockDeepSeekHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        local_client = OpenAICompatibleClient({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key": "sk-ds-1214",
+            "model": "deepseek-flash",
+            "vision": True,
+        })
+        parsed = parse_instruction("我的瓶装牛奶去哪了？", llm_client=local_client)
+        self.assertEqual(parsed.parser, "llm")
+        self.assertEqual(parsed.target, "瓶装牛奶")
+        self.assertEqual(parsed.carrier_priors, ["餐桌"])
+
+        verdict = local_client.inspect_image("data:image/jpeg;base64,AAAA", "瓶装牛奶", [{"object_id": 12, "bbox_norm": [0.2, 0.3, 0.4, 0.6]}])
+        self.assertTrue(verdict["found"])
+        self.assertEqual(verdict["object_id"], 12)
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0]["path"], "/v1/chat/completions")
+        self.assertEqual(captured[0]["auth"], "Bearer sk-ds-1214")
+        self.assertEqual(captured[0]["body"]["model"], "deepseek-flash")
+        self.assertEqual(captured[0]["body"]["response_format"], {"type": "json_object"})
+        self.assertEqual(captured[1]["body"]["messages"][0]["content"][1]["type"], "image_url")
+
 if __name__ == "__main__":
     unittest.main()

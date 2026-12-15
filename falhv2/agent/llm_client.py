@@ -1,14 +1,50 @@
-"""Zero-dependency OpenAI-compatible LLM & multimodal VLM client for L5 Agent."""
+"""Zero-dependency OpenAI/DeepSeek-compatible LLM & multimodal VLM client for L5 Agent."""
 
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+from falhv2.paths import SOURCE_ROOT
+
+
+_DEEPSEEK_FLASH_ALIASES = frozenset({
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash",
+    "deepseek-flash",
+})
+
+
+def _read_dotenv(dotenv_path: Path | None = None) -> dict[str, str]:
+    path = dotenv_path or (SOURCE_ROOT / ".env")
+    if not path.is_file():
+        return {}
+    entries: dict[str, str] = {}
+    try:
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            if key:
+                entries[key] = val
+    except OSError:
+        return {}
+    return entries
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -28,30 +64,46 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
 
 
 class OpenAICompatibleClient:
-    """Lightweight HTTP client supporting text intent parsing and direct VLM image inspection."""
+    """Lightweight HTTP client supporting DeepSeek-V4.1-Flash-1214 (`deepseek-flash`) text & vision."""
 
-    def __init__(self, cfg: dict[str, Any] | None = None):
+    def __init__(self, cfg: dict[str, Any] | None = None, *, dotenv_path: Path | None = None):
         cfg = dict(cfg or {})
+        dotenv = _read_dotenv(dotenv_path)
+
+        def _env(name: str) -> str:
+            return (os.environ.get(name) or dotenv.get(name) or "").strip()
+
         self.enabled = bool(cfg.get("enabled", True))
         self.base_url = str(
-            os.environ.get("FALHV2_LLM_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
+            _env("FALHV2_LLM_BASE_URL")
+            or _env("DEEPSEEK_BASE_URL")
+            or _env("OPENAI_BASE_URL")
             or cfg.get("base_url")
-            or "https://api.openai.com/v1"
+            or "https://api.deepseek.com/v1"
         ).rstrip("/")
         self.api_key = str(
-            os.environ.get("FALHV2_LLM_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
+            _env("FALHV2_LLM_API_KEY")
+            or _env("DEEPSEEK_API_KEY")
+            or _env("OPENAI_API_KEY")
             or cfg.get("api_key")
             or ""
         ).strip()
         self.model = str(
-            os.environ.get("FALHV2_LLM_MODEL")
+            _env("FALHV2_LLM_MODEL")
+            or _env("DEEPSEEK_MODEL")
             or cfg.get("model")
-            or "gpt-4o-mini"
+            or "deepseek-flash"
         ).strip()
         self.vision = bool(cfg.get("vision", True))
         self.timeout_s = float(cfg.get("timeout_s", 20.0))
+
+    @property
+    def effective_model(self) -> str:
+        """Map DeepSeek-V4.1-Flash-1214 checkpoint names to `deepseek-flash` on official api.deepseek.com."""
+        host = (urlparse(self.base_url).hostname or "").lower()
+        if host == "api.deepseek.com" and self.model.lower() in _DEEPSEEK_FLASH_ALIASES:
+            return "deepseek-flash"
+        return self.model
 
     @property
     def is_configured(self) -> bool:
@@ -60,30 +112,56 @@ class OpenAICompatibleClient:
         if self.api_key:
             return True
         host = (urlparse(self.base_url).hostname or "").lower()
-        return host in ("127.0.0.1", "localhost") and bool(os.environ.get("FALHV2_LLM_BASE_URL"))
+        return host in ("127.0.0.1", "localhost") and bool(
+            os.environ.get("FALHV2_LLM_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL")
+        )
 
-    def chat_json(self, messages: list[dict[str, Any]], *, max_tokens: int = 400) -> dict[str, Any] | None:
-        if not self.is_configured:
-            return None
-        url = f"{self.base_url}/chat/completions"
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": 0.0,
-            "max_tokens": max_tokens,
+    def status_summary(self) -> dict[str, Any]:
+        return {
+            "configured": self.is_configured,
+            "base_url": self.base_url,
+            "model": self.effective_model,
+            "configured_model": self.model,
+            "vision": self.vision,
         }
+
+    def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
+        with urlopen(req, timeout=self.timeout_s) as resp:
+            return json.load(resp)
+
+    def chat_json(self, messages: list[dict[str, Any]], *, max_tokens: int = 400) -> dict[str, Any] | None:
+        if not self.is_configured:
+            return None
+        base_payload: dict[str, Any] = {
+            "model": self.effective_model,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+        }
         try:
-            with urlopen(req, timeout=self.timeout_s) as resp:
-                body = json.load(resp)
+            body = self._post_chat({**base_payload, "response_format": {"type": "json_object"}})
+        except HTTPError as exc:
+            if exc.code == 400:
+                try:
+                    body = self._post_chat(base_payload)
+                except (HTTPError, URLError, TimeoutError, ValueError, OSError):
+                    return None
+            else:
+                return None
+        except (URLError, TimeoutError, ValueError, OSError):
+            return None
+
+        try:
             content = body["choices"][0]["message"]["content"]
             if isinstance(content, list):
                 content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
             return _extract_json_object(str(content))
-        except (HTTPError, URLError, TimeoutError, KeyError, IndexError, ValueError, OSError):
+        except (KeyError, IndexError, TypeError, ValueError):
             return None
 
     def extract_intent(self, instruction: str) -> dict[str, Any] | None:

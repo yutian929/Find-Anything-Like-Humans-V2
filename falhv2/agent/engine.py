@@ -301,7 +301,8 @@ class ActiveSearchAgentEngine(AgentDecisionEngine):
 
         steps: list[dict[str, Any]] = []
         intent = parse_instruction(instruction, llm_client=self.llm)
-        steps.append({"step": "parse_instruction", **intent.to_dict()})
+        llm_info = self.llm.status_summary() if hasattr(self.llm, "status_summary") else {"configured": getattr(self.llm, "is_configured", False)}
+        steps.append({"step": "parse_instruction", **intent.to_dict(), "llm_backend": llm_info})
 
         world = capabilities.get_world_status()
         steps.append({
