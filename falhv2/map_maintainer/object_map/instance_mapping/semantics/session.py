@@ -1,15 +1,18 @@
 """Own lazily initialized TextRegion models for image and text inference."""
 
+import logging
 from threading import Lock
 
 
 class EncoderSession:
-    def __init__(self, options, detail_options=None):
+    def __init__(self, options, detail_options=None, *, prepare_queries=False):
         self.options = options
         self.detail_options = detail_options
         self._encoder = None
         self._detail_encoder = None
         self._lock = Lock()
+        self.prepare_queries = prepare_queries
+        self._text_lock = Lock()
 
     @staticmethod
     def _create_encoder(cfg):
@@ -34,14 +37,32 @@ class EncoderSession:
         self.encode(rgb, masks)
         if self.detail_options is not None and self.detail_options.enabled:
             self.encode_detail(rgb, masks)
+        if self.prepare_queries:
+            # Already running on the startup pool. The HF tokenizer's initial
+            # vocabulary load can stall the GIL for seconds on the Orin.
+            try:
+                with self._text_lock:
+                    self._encoder.prepare_tokenizer()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Tokenizer preload failed. Will retry at query time.", exc_info=True)
 
     def encode(self, rgb, masks):
         with self._lock:
             return self._load().encode(rgb, masks)
 
     def encode_text(self, texts):
-        with self._lock:
-            return self._load().encode_text(texts)
+        if not self.prepare_queries:
+            with self._lock:
+                return self._load().encode_text(texts)
+        # B/256 uses separate, read-only text and vision towers. Share the
+        # initialization lock only until the session owns a complete encoder.
+        with self._text_lock:
+            encoder = self._encoder
+            if encoder is None:
+                with self._lock:
+                    encoder = self._load()
+            return encoder.encode_text(texts)
 
     def _load_detail(self):
         if self._detail_encoder is None:

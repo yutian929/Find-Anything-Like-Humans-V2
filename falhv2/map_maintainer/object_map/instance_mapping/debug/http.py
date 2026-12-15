@@ -1,6 +1,7 @@
 """Optional JSON API for the same instance search used by the browser."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 from errno import EADDRINUSE
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,18 +10,34 @@ from threading import Thread
 
 from ..config import SearchOptions
 from ..storage.snapshot import _numpy_json
-from ..semantics.search import matched_ids, text_result_method, validate_threshold
+from ..semantics.search import SnapshotSearch, matched_ids, text_result_method, validate_threshold
 
 
 _LOG = logging.getLogger(__name__)
 
 
 def search_response(search, payload, settings=None):
-    settings = search.resolve_settings(settings or SearchOptions())
     if not isinstance(payload, dict) or "text" not in payload or "instance_id" in payload:
         raise ValueError("Provide a text query")
+    settings = settings or SearchOptions()
+    complete = payload.get("complete_search", settings.complete_search)
+    if type(complete) is not bool:
+        raise ValueError("complete_search must be boolean")
+    general_search = payload.get("general_search", settings.general_search)
+    if type(general_search) is not bool:
+        raise ValueError("general_search must be boolean")
+    settings = search.resolve_settings(replace(settings, general_search=general_search, complete_search=complete))
     include_absent = payload.get("include_absent", settings.include_absent)
     use_templates = payload.get("use_templates", settings.use_templates)
+    verify_matches = payload.get("verify_matches", settings.verify_matches)
+    use_label_vectors = payload.get("use_label_vectors", settings.use_label_vectors)
+    use_relations = payload.get("use_relations", False)
+    if type(use_relations) is not bool:
+        raise ValueError("use_relations must be boolean")
+    if type(verify_matches) is not bool:
+        raise ValueError("verify_matches must be boolean")
+    if type(use_label_vectors) is not bool:
+        raise ValueError("use_label_vectors must be boolean")
     if type(include_absent) is not bool or type(use_templates) is not bool:
         raise ValueError("include_absent and use_templates must be booleans")
     top = payload.get("top")
@@ -28,11 +45,36 @@ def search_response(search, payload, settings=None):
         raise ValueError("top must be a positive integer")
 
     options = dict(include_absent=include_absent, include_unscored=True)
+    if not verify_matches or not settings.verify_matches:
+        options["verify_matches"] = False
+    if not use_label_vectors or not settings.use_label_vectors:
+        options["use_label_vectors"] = False
+    if general_search or complete:
+        options["general_search"] = True
+        if complete:
+            options["complete_search"] = True
+            if settings.bilingual_check:
+                options["bilingual_check"] = True
+            if settings.evidence_check:
+                options["evidence_check"] = True
     threshold = validate_threshold(payload.get("threshold", settings.text_threshold))
-    rows = search.rank_text(payload["text"], use_templates=use_templates, **options)
-    results = rows[:top]
+    if use_relations and verify_matches and settings.verify_matches:
+        from ..semantics.spatial import rank_spatial
+        if include_absent or payload.get("use_templates", False):
+            raise ValueError("use_relations requires raw text and include_absent=false")
+        rows = rank_spatial(search, payload["text"], use_label_vectors=use_label_vectors and settings.use_label_vectors)
+    else:
+        rows = search.rank_text(payload["text"], use_templates=use_templates, **options)
+    method = text_result_method(search.text_method, rows)
+    if use_relations and any("relation" in row for row in rows):
+        from ..semantics.spatial import METHOD
+        method = METHOD
+    ranked = rows
+    if complete:
+        ranked = [row for row in rows if row["score"] is not None and row["score"] > threshold]
+    results = ranked[:top]
     return {
-        "method": text_result_method(search.text_method, rows),
+        "method": method,
         "query_source": "text",
         "threshold": threshold,
         "eligible_count": len(rows),
@@ -54,9 +96,13 @@ def vector_query_response(search, payload, settings=None, *, exporter=None):
     export = payload.get("export", True)
     if type(export) is not bool:
         raise ValueError("export must be a boolean")
-    query = {"text": payload["query"], "top": payload.get("top_k", 5)}
-    query.update({key: payload[key] for key in ("threshold", "use_templates", "include_absent")
-                  if key in payload})
+    settings = settings or SearchOptions()
+    complete = payload.get("complete_search", settings.complete_search)
+    query = {"text": payload["query"], "top": payload.get("top_k", None if complete else 5)}
+    for key in ("threshold", "use_templates", "include_absent", "verify_matches", "use_label_vectors", "use_relations",
+                "general_search", "complete_search"):
+        if key in payload:
+            query[key] = payload[key]
     result = search_response(search, query, settings)
     if export and exporter is not None:
         exporter(query["text"], result)
@@ -65,6 +111,8 @@ def vector_query_response(search, payload, settings=None, *, exporter=None):
 
 @contextmanager
 def serve_api(search, host, port, *, settings=None, vector_query=False, exporter=None):
+    if settings and settings.complete_search and isinstance(search, SnapshotSearch):
+        search.prepare_text()
     route = "/v1/vector_query" if vector_query else "/api/query"
 
     class Handler(BaseHTTPRequestHandler):

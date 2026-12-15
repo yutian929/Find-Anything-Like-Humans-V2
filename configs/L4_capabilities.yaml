@@ -26,7 +26,7 @@ visual-search:
   batch_max_tokens: 32768
 vector-search:
   endpoint: http://127.0.0.1:18761/v1/vector_query
-  default_top_k: 5
+  default_top_k: null  # No implicit cap. The caller can still request top_k.
   default_threshold: 0.10
   timeout_s: 10.0
 navigate:

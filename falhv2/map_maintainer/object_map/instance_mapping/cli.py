@@ -18,7 +18,8 @@ def main(argv=None):
     query.add_argument("--config", type=Path, default=argparse.SUPPRESS)
     query.add_argument("map", type=Path)
     query.add_argument("text")
-    query.add_argument("--top", type=int, default=5)
+    query.add_argument("--top", type=int)
+    query.add_argument("--threshold", type=float)
     query.add_argument("--include-absent", action=argparse.BooleanOptionalAction, default=None)
     query.add_argument("--use-templates", action=argparse.BooleanOptionalAction, default=None)
     query.add_argument("--device")
@@ -34,8 +35,16 @@ def main(argv=None):
     settings = load_config(system.l3["object_map"], models_dir=system.runtime["models_dir"]).search
     if args.command == "query":
         rows = query_snapshot(
-            args.map, args.text, top=args.top, device=args.device or settings.device,
+            args.map, args.text, device=args.device or settings.device,
+            top=args.top if args.top is not None or settings.complete_search else 5,
+            complete_search=settings.complete_search,
+            evidence_check=settings.evidence_check,
+            bilingual_check=settings.bilingual_check,
+            threshold=args.threshold if args.threshold is not None else (
+                settings.text_threshold if settings.complete_search else None),
             include_absent=settings.include_absent if args.include_absent is None else args.include_absent,
+            general_search=settings.general_search,
+            verify_matches=settings.verify_matches, use_label_vectors=settings.use_label_vectors,
             use_templates=settings.use_templates if args.use_templates is None else args.use_templates,
         )
         print(json.dumps(rows, ensure_ascii=False, indent=2))

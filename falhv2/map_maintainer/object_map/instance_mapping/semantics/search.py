@@ -2,13 +2,16 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import json
 from pathlib import Path
 import re
 from threading import Lock
+from weakref import ref
 
 import numpy as np
 
+from . import bilingual, consistency, evidence, general, verify
 from ..storage.snapshot import REFERENCE_SAMPLING
 from ..mapping.planar_motion import published_cloud
 
@@ -54,6 +57,12 @@ def matched_ids(rows, threshold):
 
 
 def text_result_method(primary_method, rows):
+    if any("prior_score" in row for row in rows):
+        return consistency.METHOD
+    if any("supported_score" in row for row in rows):
+        return general.METHOD
+    if any("adjustments" in row for row in rows):
+        return verify.METHOD
     return DUAL_MODEL_TOP_TWO if any(row.get("detail_score") is not None for row in rows) else primary_method
 
 
@@ -64,6 +73,29 @@ class SearchIndex:
     geometry: dict
     feature_confidences: dict
     detail_features: dict = field(default_factory=dict)
+    samples: dict = field(default_factory=dict)
+
+    @cached_property
+    def weak_views(self):
+        """Compute on the query thread once per index. Each reservoir has at most 64 views."""
+        result = {}
+        for gid, conf in self.feature_confidences.items():
+            if len(conf) >= 8:
+                ordered = np.sort(conf)
+                mid = len(conf) // 2
+                median = (ordered[mid] + ordered[(len(conf)-1)//2]) * np.float32(.5)
+                result[gid] = conf < median
+        return result
+
+
+def _view_score(values, best):
+    """Same float32 top-two mean without a general reduction for two scalars."""
+    if best == 1:
+        value = float(values.max())
+    else:
+        top = values if len(values) == 2 else np.partition(values, -2)
+        value = float(top[-1] + top[-2]) * .5
+    return min(1., max(-1., value))
 
 
 def _normalized_views(features, key, confidences=None):
@@ -92,15 +124,21 @@ def _detail_views(features, key):
 
 
 class RankedSearch:
-    def __init__(self):
+    def __init__(self, *, use_label_vectors=True):
+        if type(use_label_vectors) is not bool:
+            raise ValueError("use_label_vectors must be boolean")
+        self.use_label_vectors = use_label_vectors
         self._encode_lock = Lock()
         self._text_cache = OrderedDict()
+        self.verification = False
         self.text_method = CONFIDENCE_ADJUSTED_TOP_TWO
         self.index = SearchIndex((), {}, {}, {})
 
     def resolve_settings(self, settings):
         """Apply the defaults calibrated for this map's stored references."""
         sampled = self.text_method != RAW_COSINE
+        if self.verification and (settings.general_search or settings.complete_search) and settings.verify_matches:
+            sampled = False
         threshold = TEXT_THRESHOLD if sampled else 0.10
         return replace(settings,
                        text_threshold=threshold if settings.text_threshold is None else settings.text_threshold,
@@ -128,7 +166,8 @@ class RankedSearch:
         return [row for row in index.instances if include_absent or row["state"] != "absent"]
 
     def _text_vector(self, text, use_templates, *, detail=False):
-        key = (text, use_templates, detail)
+        subject = _template_subject(text) if use_templates and self.text_method == CONFIDENCE_ADJUSTED_TOP_TWO else text
+        key = (subject, use_templates, detail)
         with self._encode_lock:
             if key not in self._text_cache:
                 self._text_cache[key] = (self._encode_text(text, use_templates, detail=True) if detail
@@ -138,9 +177,10 @@ class RankedSearch:
             self._text_cache.move_to_end(key)
             return self._text_cache[key]
 
-    def _rank(self, instances, index, query, include_unscored, *, detail_query=None):
+    def _rank(self, instances, index, query, include_unscored, *, detail_query=None, collect_mean=False):
         matches = []
         adjusted = self.text_method == CONFIDENCE_ADJUSTED_TOP_TWO
+        weak_views = index.weak_views if adjusted and query is not None else {}
         for instance in instances:
             gid = instance["id"]
             views = index.features.get(gid)
@@ -153,32 +193,33 @@ class RankedSearch:
                 # A second supporting view reduces single-mask outliers.
                 # One-view instances can still participate immediately.
                 best = 1 if self.text_method == RAW_COSINE else min(2, len(similarities))
-                value = np.partition(similarities, -best)[-best:].mean()
+                value = _view_score(similarities, best)
+                if collect_mean:
+                    view_mean = float(similarities.sum()) / len(similarities)
                 if adjusted:
-                    raw_score = float(np.clip(value, -1.0, 1.0))
-                    confidences = index.feature_confidences.get(gid)
-                    if confidences is not None and len(confidences) >= 8:
-                        # Compare views of this instance only. The detector's
-                        # category name does not affect the query score.
-                        weak = confidences < np.median(confidences)
+                    raw_score = value
+                    weak = weak_views.get(gid)
+                    if weak is not None:
                         similarities[weak] -= 0.005
-                        value = np.partition(similarities, -best)[-best:].mean()
+                        value = _view_score(similarities, best)
                 if detail_query is not None:
-                    primary_score = float(np.clip(value, -1.0, 1.0))
+                    primary_score = value
                     detail = index.detail_features.get(gid)
                     if detail is not None:
                         if detail.shape[1] != detail_query.shape[1]:
                             raise ValueError("Saved detail embeddings differ in dimension from the detail query model")
                         similarities = np.einsum("vd,d->v", detail, detail_query[0])
-                        detail_score = float(np.clip(np.partition(similarities, -2)[-2:].mean(), -1.0, 1.0))
+                        detail_score = _view_score(similarities, 2)
                         value = (1 - DETAIL_WEIGHT) * primary_score + DETAIL_WEIGHT * detail_score
                         if raw_score is not None:
                             raw_score = (1 - DETAIL_WEIGHT) * raw_score + DETAIL_WEIGHT * detail_score
-                score = float(np.clip(value, -1.0, 1.0))
+                score = value
             if score is not None or include_unscored:
                 row = {key: instance[key] for key in _RESULT_FIELDS}
                 if "articulation" in instance:
                     row["articulation"] = instance["articulation"]
+                if collect_mean and score is not None:
+                    row["view_mean"] = view_mean
                 if adjusted:
                     row["raw_score"] = raw_score
                 if detail_query is not None:
@@ -187,27 +228,61 @@ class RankedSearch:
         matches.sort(key=lambda row: (row["score"] is None, -(row["score"] or 0.0), row["id"]))
         return matches
 
-    def rank_text(self, text, *, include_absent=False, include_unscored=False, use_templates=None, index=None):
+    def rank_text(self, text, *, include_absent=False, include_unscored=False, use_templates=None,
+                  index=None, verify_matches=True, use_label_vectors=True, general_search=False,
+                  complete_search=False, evidence_check=False, bilingual_check=False):
         """Use two-view support on sampled histories, best-view cosine on legacy snapshots."""
         validate_query_text(text)
-        if use_templates is None:
-            use_templates = self.text_method != RAW_COSINE
+        if type(use_label_vectors) is not bool:
+            raise ValueError("use_label_vectors must be boolean")
+        if type(general_search) is not bool:
+            raise ValueError("general_search must be boolean")
+        if type(complete_search) is not bool:
+            raise ValueError("complete_search must be boolean")
+        if type(bilingual_check) is not bool:
+            raise ValueError("bilingual_check must be boolean")
+        if type(evidence_check) is not bool:
+            raise ValueError("evidence_check must be boolean")
         index = self.index if index is None else index
         instances = self._eligible(index, include_absent)
         query = None
+        enabled = self.verification and verify_matches and not index.detail_features
+        generic = enabled and (general_search or complete_search)
+        if use_templates is None:
+            use_templates = not generic and self.text_method != RAW_COSINE
+        intent = verify.parse(text) if enabled and not generic else None
         if any(row["id"] in index.features for row in instances):
-            query = self._text_vector(text, use_templates)
+            query = self._text_vector(intent.subject if intent else text, use_templates)
         detail_query = None
         if any(row["id"] in index.detail_features for row in instances):
             detail_query = self._text_vector(text, use_templates, detail=True)
-        return self._rank(instances, index, query, include_unscored, detail_query=detail_query)
+        keep_context = intent is not None and intent.on_table
+        generic = generic and query is not None and query.shape[1] == 768
+        rows = self._rank(instances, index, query, include_unscored or keep_context, detail_query=detail_query,
+                          collect_mean=generic)
+        if generic:
+            labels = self.use_label_vectors and use_label_vectors
+            rows = general.rerank(rows, query[0], index.features, labels=labels)
+            if complete_search:
+                rows = consistency.check(rows, index, labels=labels)
+                if (evidence_check or bilingual_check) and labels and not use_templates:
+                    rows = evidence.adjust(rows, index)
+                    if bilingual_check:
+                        rows = bilingual.adjust(rows, index, text, query[0])
+            return rows
+        if intent is not None and query is not None and query.shape[1] == 768:
+            verify.rerank(rows, query[0], index.samples, intent, views=index.features,
+                          labels=self.use_label_vectors and use_label_vectors)
+        if keep_context and not include_unscored:
+            return [row for row in rows if row["score"] is not None]
+        return rows
 
 
 class SnapshotSearch(RankedSearch):
     """Search the normalized reference views in one saved map."""
 
-    def __init__(self, map_dir, *, device="cuda", load_geometry=False):
-        super().__init__()
+    def __init__(self, map_dir, *, device="cuda", load_geometry=False, verify_matches=True, use_label_vectors=True):
+        super().__init__(use_label_vectors=use_label_vectors)
         self.directory = Path(map_dir).expanduser().resolve()
         self.device = device
         self._encoder = None
@@ -217,6 +292,14 @@ class SnapshotSearch(RankedSearch):
             raise ValueError(f"Unsupported instance map version {snapshot['schema_version']}")
         sampled = snapshot.get("semantic_reference_sampling") == REFERENCE_SAMPLING
 
+        summary = self.directory / "summary.json"
+        if verify_matches and sampled and summary.is_file():
+            setup = json.loads(summary.read_text(encoding="utf-8"))
+            primary = setup.get("textregion") or {}
+            detail = setup.get("textregion_detail") or {}
+            dual = detail.get("enabled", bool(detail.get("model"))) or primary.get("detail_model")
+            self.verification = not dual and Path(primary.get("model") or "").name == verify.MODEL
+        samples = {}
         instances = tuple(snapshot["instances"])
         features = {}
         geometry = {}
@@ -225,8 +308,12 @@ class SnapshotSearch(RankedSearch):
         with np.load(self.directory / snapshot["arrays"], allow_pickle=False) as arrays:
             for instance in instances:
                 gid = instance["id"]
-                if load_geometry:
-                    geometry[gid] = (arrays[instance["xyz"]], arrays[instance["rgb"]])
+                if load_geometry or (self.verification and instance.get("rgb") and instance.get("xyz")):
+                    xyz, rgb = arrays[instance["xyz"]], arrays[instance["rgb"]]
+                    if load_geometry:
+                        geometry[gid] = (xyz, rgb)
+                    if self.verification:
+                        samples[gid] = verify.sample(xyz, rgb)
                 feature_key = instance.get("features")
                 if feature_key:
                     confidence_key = instance.get("feature_confidences")
@@ -244,7 +331,15 @@ class SnapshotSearch(RankedSearch):
         self.text_method = CONFIDENCE_ADJUSTED_TOP_TWO if feature_confidences else TOP_TWO_COSINE
         if not sampled:
             self.text_method = RAW_COSINE
-        self.index = SearchIndex(instances, features, geometry, feature_confidences, detail_features)
+        self.index = SearchIndex(instances, features, geometry, feature_confidences, detail_features, samples)
+
+    def prepare_text(self):
+        """Load the snapshot encoder and tokenizer before accepting time-limited API requests."""
+        if self.verification and self.index.features:
+            with self._encode_lock:
+                if self._encoder is None:
+                    self._encoder = self._load_text_encoder("textregion")
+                self._encoder.prepare_tokenizer()
 
     def _load_text_encoder(self, section):
         from .encoder import SemanticEncoder
@@ -273,9 +368,14 @@ class SnapshotSearch(RankedSearch):
 class LiveSearch(RankedSearch):
     """Publish owned copies so the browser and HTTP threads never access the tracker."""
 
-    def __init__(self, encoder):
-        super().__init__()
+    def __init__(self, encoder, *, verify_matches=True, use_label_vectors=True):
+        super().__init__(use_label_vectors=use_label_vectors)
         self.encoder = encoder
+        self._published_directions = {}
+        model = getattr(getattr(encoder, "options", None), "model", None)
+        detail = getattr(encoder, "detail_options", None)
+        self.verification = (verify_matches and not getattr(detail, "enabled", False)
+                             and isinstance(model, (Path, str)) and Path(model).name == verify.MODEL)
 
     def _encode_prompts(self, texts):
         return self.encoder.encode_text(texts)
@@ -286,6 +386,9 @@ class LiveSearch(RankedSearch):
     def publish(self, tracker, *, load_geometry=True):
         instances, features, geometry, feature_confidences = [], {}, {}, {}
         detail_features = {}
+        samples = {}
+        directions = {}
+        previous = self.index
         tracks = sorted((track for track in tracker.tracks.values() if track.global_id is not None),
                         key=lambda track: track.global_id)
         for track in tracks:
@@ -300,10 +403,26 @@ class LiveSearch(RankedSearch):
             if getattr(track, "articulation", None) is not None and track.articulation.verified:
                 record["articulation"] = track.articulation.as_dict()
             instances.append(record)
-            if load_geometry:
+            if load_geometry or self.verification:
                 xyz, colors = published_cloud(track)
-                geometry[gid] = (xyz.copy(), colors.copy())
+                if load_geometry:
+                    geometry[gid] = (xyz.copy(), colors.copy())
+                if self.verification:
+                    samples[gid] = verify.sample(xyz, colors)
             if track.features:
+                # R2 replaces the aggregate direction whenever it updates or merges
+                # its reservoir. Reuse only owned arrays, never live track buffers.
+                direction = getattr(track, "semantic_feature", None)
+                if isinstance(direction, np.ndarray) and self.verification:
+                    directions[gid] = ref(direction)
+                    old = self._published_directions.get(gid)
+                    if old is not None and old() is direction and gid in previous.features:
+                        features[gid] = previous.features[gid]
+                        if gid in previous.feature_confidences:
+                            feature_confidences[gid] = previous.feature_confidences[gid]
+                        if gid in previous.detail_features:
+                            detail_features[gid] = previous.detail_features[gid]
+                        continue
                 views, confidence = _normalized_views(track.features, track.key, getattr(track, "feature_confidences", None))
                 if views is not None:
                     features[gid] = views
@@ -314,13 +433,24 @@ class LiveSearch(RankedSearch):
                         detail = _detail_views([details[i] for i in sorted(details)], track.key)
                         if detail is not None:
                             detail_features[gid] = detail
-        self.index = SearchIndex(tuple(instances), features, geometry, feature_confidences, detail_features)
+        self._published_directions = directions
+        self.index = SearchIndex(tuple(instances), features, geometry, feature_confidences, detail_features, samples)
 
 
-def query_snapshot(map_dir, text, *, top=10, include_absent=False, device="cuda", use_templates=None):
+def query_snapshot(map_dir, text, *, top=None, include_absent=False, device="cuda", use_templates=None,
+                   verify_matches=True, use_label_vectors=True, general_search=False,
+                   complete_search=False, evidence_check=False, bilingual_check=False, threshold=None):
     """Rank instances by their best supported text matches."""
     validate_query_text(text)
-    if not isinstance(top, int) or top < 1:
+    if top is None and not complete_search:
+        top = 10
+    if top is not None and (type(top) is not int or top < 1):
         raise ValueError("top must be a positive integer")
-    search = SnapshotSearch(map_dir, device=device)
-    return search.rank_text(text, include_absent=include_absent, use_templates=use_templates)[:top]
+    search = SnapshotSearch(map_dir, device=device, verify_matches=verify_matches, use_label_vectors=use_label_vectors)
+    rows = search.rank_text(text, include_absent=include_absent, use_templates=use_templates,
+                            general_search=general_search, complete_search=complete_search,
+                            evidence_check=evidence_check, bilingual_check=bilingual_check)
+    if complete_search or threshold is not None:
+        cutoff = validate_threshold(.10 if threshold is None else threshold)
+        rows = [r for r in rows if r["score"] is not None and r["score"] > cutoff]
+    return rows[:top]

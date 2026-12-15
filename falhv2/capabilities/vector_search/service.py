@@ -11,10 +11,15 @@ def query_vectors(config: dict, query: str, *, top_k: int | None = None,
                   threshold: float | None = None, use_templates: bool = False,
                   include_absent: bool = False, include_candidates: bool = False, export: bool = True) -> dict:
     endpoint = str(config.get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
-    payload = {"query": query, "top_k": int(config.get("default_top_k", 5) if top_k is None else top_k),
+    limit = config.get("default_top_k") if top_k is None else top_k
+    payload = {"query": query,
                "threshold": float(config.get("default_threshold", 0.10) if threshold is None else threshold),
                "use_templates": bool(use_templates), "include_absent": bool(include_absent),
                "include_candidates": bool(include_candidates), "export": bool(export)}
+    if limit is not None:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("top_k must be a positive integer")
+        payload["top_k"] = limit
     request = Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                       headers={"Content-Type": "application/json"})
     try:

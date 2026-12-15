@@ -245,13 +245,17 @@ class SemanticEncoder:
             coverage *= self._without_global_patches(tokens, coverage > 0)
         return self._pool_regions(tokens, coverage).cpu().numpy()
 
-    @torch.inference_mode()
-    def encode_text(self, texts):
-        """Encode one or more raw queries into compatible normalized rows."""
+    def prepare_tokenizer(self):
+        """Load local tokenization resources without running text inference."""
         if self._tokenizer is None:
             from open_clip import get_tokenizer
 
             self._tokenizer = get_tokenizer(self.model_id, local_files_only=True)
+
+    @torch.inference_mode()
+    def encode_text(self, texts):
+        """Encode one or more raw queries into compatible normalized rows."""
+        self.prepare_tokenizer()
         texts = [texts] if isinstance(texts, str) else list(texts)
         if not texts or any(not isinstance(text, str) or not text.strip() for text in texts):
             raise ValueError("TextRegion needs at least one nonempty text query")

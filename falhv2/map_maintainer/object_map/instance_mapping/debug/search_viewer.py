@@ -9,6 +9,9 @@ import numpy as np
 
 from ..config import SearchOptions
 from ..models import Box
+from ..semantics.verify import METHOD as VERIFIED
+from ..semantics.general import METHOD as GENERAL
+from ..semantics.consistency import METHOD as COMPLETE
 from ..semantics.search import (CONFIDENCE_ADJUSTED_TOP_TWO, DUAL_MODEL_TOP_TWO, TOP_TWO_COSINE,
                                 SnapshotSearch, matched_ids, text_result_method, validate_threshold)
 from .http import serve_api
@@ -146,7 +149,8 @@ class SearchViewer:
                 method = text_result_method(self.search.text_method, rows)
                 adjusted = self.search.text_method == CONFIDENCE_ADJUSTED_TOP_TWO
                 dual = method == DUAL_MODEL_TOP_TWO
-                score_name = {TOP_TWO_COSINE: "最佳两视角平均余弦",
+                score_name = {GENERAL: "多视角与类别得分", COMPLETE: "实例核验后得分",
+                              VERIFIED: "属性核验后分数", TOP_TWO_COSINE: "最佳两视角平均余弦",
                               DUAL_MODEL_TOP_TWO: "双模型文图分数",
                               CONFIDENCE_ADJUSTED_TOP_TWO: "置信度校正文图分数"}.get(method, "最高视角余弦")
                 sections.append(f"{score_name} > {threshold:g} · 命中 **{len(highlighted)}** 个")
@@ -156,6 +160,10 @@ class SearchViewer:
                     sections.append("基础模型有至少 8 个有效参考视角和完整检测置信度时，低于该实例置信度中位数的视角"
                                     "扣 0.005，再取最高两个分数的均值。")
                 extra_columns = []
+                if method == COMPLETE:
+                    extra_columns.append(("实例核验前", "prior_score"))
+                if method in (VERIFIED, GENERAL, COMPLETE):
+                    extra_columns.append(("核验前分数", "visual_score"))
                 if dual:
                     sections.append("两模型各自选视角，再按基础模型 87.5%、辅助模型 12.5% 合成。辅助模型不足两个有效视角的实例使用基础分数。")
                     extra_columns.extend([("基础分数", "primary_score"), ("辅助分数", "detail_score")])
@@ -163,7 +171,10 @@ class SearchViewer:
                     extra_columns.append(("未校正合成分数" if dual else "原始余弦", "raw_score"))
                 table = [f"| 排名 | 实例 | {score_name} |" + "".join(f" {name} |" for name, _ in extra_columns),
                          "| --- | --- | --- |" + " --- |" * len(extra_columns)]
-                for rank, row in enumerate(rows, 1):
+                displayed = rows
+                if self.settings.complete_search and not self.show_all_scores.value:
+                    displayed = [row for row in rows if row["id"] in highlighted]
+                for rank, row in enumerate(displayed, 1):
                     score = row["score"]
                     value = "N/A" if score is None else f"{score:.4f}"
                     star = "★ " if row["id"] in highlighted else ""
@@ -172,7 +183,7 @@ class SearchViewer:
                         extra = row.get(key)
                         cells += " N/A |" if extra is None else f" {extra:.4f} |"
                     table.append(cells)
-                if rows:
+                if displayed:
                     sections.append("\n".join(table))
             self.results.content = "\n\n".join(sections)
 
@@ -217,7 +228,13 @@ class SearchViewer:
             with self._lock:
                 self.status.content = "请输入要查找的物体名称或描述。"
             return
-        self._run_search(partial(self.search.rank_text, text, use_templates=self.templates.value))
+        self._run_search(partial(self.search.rank_text, text, use_templates=self.templates.value,
+                                 general_search=self.settings.general_search,
+                                 complete_search=self.settings.complete_search,
+                                 evidence_check=self.settings.evidence_check,
+                                 bilingual_check=self.settings.bilingual_check,
+                                 verify_matches=self.settings.verify_matches,
+                                 use_label_vectors=self.settings.use_label_vectors))
 
     def _run_search(self, rank):
         with self._lock:
@@ -316,7 +333,8 @@ def open_search(search, settings, *, live=False):
 
 def serve_search(map_dir, *, settings=None):
     settings = settings or SearchOptions()
-    search = SnapshotSearch(map_dir, device=settings.device, load_geometry=True)
+    search = SnapshotSearch(map_dir, device=settings.device, load_geometry=True,
+                            verify_matches=settings.verify_matches, use_label_vectors=settings.use_label_vectors)
     try:
         api = (serve_api(search, settings.host, settings.api_port, settings=settings)
                if settings.http_enabled else nullcontext())

@@ -90,13 +90,13 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "vector_query",
-            "description": "Query live 3D object instances in the fast 3D map via SigLIP2 cosine similarity.",
+            "description": "Query live 3D object instances in the fast 3D map using multi-view SigLIP2 vector search.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Object text query for SigLIP2 cosine ranking."},
-                    "top_k": {"type": "integer", "description": "Maximum number of ranked 3D instances to return (default 5)."},
-                    "threshold": {"type": "number", "description": "Raw cosine similarity threshold (default 0.10)."},
+                    "query": {"type": "string", "description": "Object description for vector search."},
+                    "top_k": {"type": "integer", "description": "Optional maximum number of matches above the threshold. By default all matches are returned."},
+                    "threshold": {"type": "number", "description": "Minimum retrieval score, exclusive (default 0.10)."},
                     "use_templates": {"type": "boolean", "description": "Whether to ensemble prompt templates (default false)."},
                     "include_absent": {"type": "boolean", "description": "Include instances currently marked absent (default false)."},
                     "include_candidates": {"type": "boolean", "description": "Reserved candidate flag. Must be false."},

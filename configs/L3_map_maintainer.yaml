@@ -166,6 +166,12 @@ object_map:
     depth_range_m: [0.1, 7.0]  # Common color scale for both depth views
 
   semantic_search:
+    bilingual_check: true  # Chinese query checks include evidence_check.
+    evidence_check: false  # Enable evidence checks alone when bilingual_check is off.
+    complete_search: true  # Check the set and return all matches above the threshold by default.
+    general_search: true  # Full text, no object-specific attribute or packaging rules.
+    verify_matches: true  # Set false for the unmodified visual scores.
+    use_label_vectors: true  # Use detector labels and optional image-to-word checks. Set false for image-only scoring.
     viser_enabled: false
     http_enabled: false
     host: 127.0.0.1
@@ -175,6 +181,6 @@ object_map:
     device: cuda  # For serving saved maps. Live search reuses textregion.device.
     refresh_hz: 2.0
     point_size: 0.008
-    text_threshold: null  # Automatic: 0.12 for new maps, 0.10 for legacy snapshots.
-    use_templates: null  # Automatic: localized prompts for new maps, raw text for legacy snapshots.
+    text_threshold: null  # Automatic: 0.10 for general search and legacy maps, 0.12 otherwise.
+    use_templates: null  # Automatic: raw text for general search and legacy maps, localized prompts otherwise.
     include_absent: false

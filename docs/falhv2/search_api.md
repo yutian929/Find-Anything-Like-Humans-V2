@@ -1,6 +1,6 @@
 # FALHv2 检索 HTTP 接口
 
-L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健康检查，不执行导航、地图重置或任意工具调用。Agent 保持关闭。
+L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健康检查，不执行导航、地图重置或任意工具调用。该 HTTP 接口独立于 Agent 的主动搜索流程。
 
 | HTTP 方法和路径 | 命令行 | L4 方法 | 检索对象 | 需要的服务 |
 | --- | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健�
 
 正常运行 `bash falhv2.sh up` 时，脚本会启动检索服务并打印地址。`bash falhv2.sh status` 显示进程状态，`bash falhv2.sh down` 一起停止服务。日志位于 `.run/api-serve.log`。本次启动可用 `--no-api` 关闭或用 `--api` 开启。
 
-`configs/L5_agent.yaml` 中的 `http.enabled`、`http.host`、`http.port` 默认值分别为 `true`、`127.0.0.1`、`18767`。旧配置缺少 `http` 时沿用这些默认值。顶层 `enabled` 控制 Agent，保留 `false`。
+`configs/L5_agent.yaml` 中的 `http.enabled`、`http.host`、`http.port` 默认值分别为 `true`、`127.0.0.1`、`18767`。旧配置缺少 `http` 时沿用这些默认值。顶层 `enabled` 单独控制 Agent。
 
 只需即时检索时，先保证 L2 和 `falhv2 valen-serve` 已运行，再单独运行 `falhv2 api-serve`。它允许用 `--host`、`--port` 覆盖配置。独立进程由启动它的终端管理，避免在同一端口重复启动。
 
@@ -45,7 +45,7 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | `predicate_min`、`bbox_min` | visual、instant | 0 至 1，默认读取 L4 的 `visual-search` 配置，分别为 0.65 和 0.50 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
 | `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。Valen 推理另计 |
-| `top_k`、`threshold` | vector | 整数 1 至 100，阈值范围为 -1 至 1，默认分别为 5 和 0.10 |
+| `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
 | `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
 
 ## 如何读取结果
@@ -95,7 +95,33 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 ### 向量与快照检索
 
-向量检索沿用原有 L4 的 `results` 排序和 `matched_ids`。结果行可能包含低于阈值的候选，读取坐标前要按 `matched_ids` 筛选。命中物体的 `box.center` 为地图实例包围盒中心，单位米。
+项目的 L3 配置启用 `semantic_search.complete_search`、`general_search` 和 `bilingual_check`，L4 将 `default_top_k` 设为空。默认对所有可用实例评分，按 `score > threshold` 筛选，再按分数降序、ID 升序返回。无命中时 `matched_ids` 与 `results` 均为空。分数是排序依据，不能解释成概率。返回的 `box.center` 是地图坐标系中的实例框中心，单位为米。
+
+```json
+{"query":"椅子","threshold":0.10,"export":false}
+```
+
+上例可用于 `POST /v1/vector-search` 或直接调用 L3 的 `POST /v1/vector_query`。按需传入 `top_k` 限制命中数量。L3 的 `POST /api/query` 使用 `text`、`top`。低层 Python 函数 `rank_text` 保留阈值前的排序供调试。Viser 默认只列出命中，勾选显示未命中分数可复核全部实例。
+
+单模型 ViT-B-16-SigLIP2-256 地图默认用整句查询。先结合多视角分数和类别词向量，再用相似物体、邻近框及观测历史检查结果。若完成实例核验，`method` 为 `multiview_set_consistency`，`prior_score` 表示该实例修正前的分数，`adjustments` 可查看各项变动。缺少可用证据时保留前一阶段的结果和方法名。已有的离线词库为 `semantics/labels_b256.npz`。普通查询不执行按物品或颜色分区的规则。
+
+L3 接口保留以下对照开关。
+
+- `"complete_search":false,"general_search":true` 使用上一版普通检索，恢复候选输出。此时向量接口省略上限默认取前五，`results` 可能含阈值以下的候选，应按 `matched_ids` 判断。
+- 同时关闭两项可使用旧版属性核验。启用 `complete_search` 会隐含启用普通检索。
+- `"use_label_vectors":false` 跳过词库和依赖词库的校正。`"verify_matches":false` 关闭全部核验。服务端禁用的核验不能通过请求开启。
+
+#### 按请求启用空间关系
+
+L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例如向 `POST /v1/vector_query` 发送以下请求。
+
+```json
+{"query":"离银灰色冰箱最近的那张沙发","use_relations":true,"use_templates":false,"threshold":0.10,"export":false}
+```
+
+空间关系试验使用原文和当前实例。启用时请关闭模板和 `include_absent`。关闭总开关 `verify_matches` 时不会启用空间核验。只有单模型新格式索引可用。支持部分中英文的“最近”“旁边”“在……上”单一关系。可与 `use_label_vectors=false` 一起使用。
+
+命中可解析的句式时，会在原查询线程把整句或原有目标短语、新目标短语、参照物放进同一批次编码。在同一份索引上批量评分，依据方向框检验距离、接触和高度，使用 `adjustments.relation` 记录变化及 `anchor_ids` 标出采用的参照候选。实际应用空间核验时返回 `method=spatial_verified_top_two`。没有可信参照物时保留整句匹配。部分框、错标和多义参照可能导致漏检。
 
 快照检索保留原来的 `status`、`match`、`checked` 等字段。`found_latest` 或 `found_historical` 时读取 `match.map_xyz_m_estimate`，深度不可靠时可能为 `null`。`no_snapshots` 和 `not_found_in_snapshots` 均表示本次没有匹配。
 
@@ -110,3 +136,17 @@ falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
 CLI 默认导出，传 `--no-export` 关闭。即时检索在没有有效帧、回放冲突或推理失败时以非零状态退出并打印错误 JSON。
 
 HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和即时检索共用一个 Valen 请求名额，向量检索单独一个，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
+
+## 单尺度向量检索
+
+`object_map.semantic_search.evidence_check` 控制单独的证据校验。默认由下方的中英文校验一并启用。证据校验只在单模型 B/256 的普通文本全量检索生效，要求 `complete_search=true`、`verify_matches=true`、`use_label_vectors=true`、`use_templates=false`，并使用现有类别词表。空间关系模式、额外细节模型及缺少必要历史的实例沿用原评分。该配置不增加图像编码，不改变发布的建图索引。HTTP 请求不接受独立的证据校验开关，离线 Python 接口可通过 `rank_text(..., complete_search=True, evidence_check=True)` 或 `query_snapshot(..., complete_search=True, evidence_check=True)` 启用。
+
+分数有改动的实例带有 `pre_check_score` 和 `adjustments` 明细。负值项 `class_gap`、`weak_word`、`weak_label` 分别衡量类别竞争、图像推断词支持不足、检测标签可靠性不足。正值项 `direct_support`、`joint_support` 只在领先分数较低且图文证据一致时生效。结果按未取整的 `score > threshold` 过滤，未指定 `top_k` 时返回所有过线实例。分数没有概率含义，仍可能多报和漏报。
+
+### 中英文类别校验
+
+项目默认设置 `object_map.semantic_search.bilingual_check: true`。旧配置缺少该字段时按关闭处理。它包含上一节的 `evidence_check`，同时打开两项也只执行一次。生效条件相同。可通过 Python 调用 `rank_text("椅子", complete_search=True, bilingual_check=True)` 或 `query_snapshot(map_dir, "椅子", complete_search=True, bilingual_check=True)`。HTTP 请求、离线地图命令行和 Viser 均沿用服务配置。
+
+含汉字且长度不超过 64 个字符的查询会复用当前文本向量，并检查当前候选类别的中文向量和别名。校验使用随包的 `labels_zh_b256.npz`，首次读取后在进程内缓存。缺少该文件、没有匹配类别或不符合语言条件时沿用上轮分数。建图、图像编码和索引格式均保持不变。
+
+受此项影响的候选带 `before_bilingual`、`chinese_similarity` 和 `alias_coverage`。在 `adjustments` 中，`name_support` 表示名称或独立领先证据的较大加分，`bilingual_conflict` 表示中英文对候选类别的判断存在冲突，`weak_match` 表示多种证据都较弱。分数仍按严格大于阈值筛选。若需要全部过线结果，请省略 `top_k`。

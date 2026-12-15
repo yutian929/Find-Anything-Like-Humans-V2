@@ -60,6 +60,12 @@ class SearchOptions:
     port: int = 8080
     api_port: int | None = None
     vector_api_port: int | None = None
+    verify_matches: bool = True
+    use_label_vectors: bool = True
+    general_search: bool = False
+    complete_search: bool = False
+    evidence_check: bool = False
+    bilingual_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +122,18 @@ class AppConfig:
             raise ValueError("Live text search requires textregion.enabled")
         if self.search.http_enabled and self.search.api_port is None:
             raise ValueError("semantic_search.http_enabled requires api_port")
+        if type(self.search.verify_matches) is not bool:
+            raise ValueError("semantic_search.verify_matches must be boolean")
+        if type(self.search.use_label_vectors) is not bool:
+            raise ValueError("semantic_search.use_label_vectors must be boolean")
+        if type(self.search.general_search) is not bool:
+            raise ValueError("semantic_search.general_search must be boolean")
+        if type(self.search.complete_search) is not bool:
+            raise ValueError("semantic_search.complete_search must be boolean")
+        if type(self.search.evidence_check) is not bool:
+            raise ValueError("semantic_search.evidence_check must be boolean")
+        if type(self.search.bilingual_check) is not bool:
+            raise ValueError("semantic_search.bilingual_check must be boolean")
         port = self.search.vector_api_port
         if port is not None and (type(port) is not int or not 1 <= port <= 65535):
             raise ValueError("semantic_search.vector_api_port must be a TCP port or null")

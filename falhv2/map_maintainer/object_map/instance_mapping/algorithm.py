@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from functools import partial
 import logging
+from pathlib import Path
 from time import monotonic, perf_counter, time_ns
 from typing import Sequence
 
@@ -27,6 +28,7 @@ from .mapping.shape import axes, box_corners
 from .mapping.tracker import MapTracker, TrackerConfig
 from .models import Frame
 from .semantics.search import LiveSearch
+from .semantics import verify
 from .semantics.session import EncoderSession
 from .storage.map_store import MapProgress, MapStore
 from .storage.snapshot import write_json, write_snapshot
@@ -43,7 +45,11 @@ class InstanceMapAlgorithm:
         if tracking.semantic_weight and not config.textregion.enabled:
             raise ValueError("tracking.semantic_weight requires textregion.enabled")
         self.tracker = MapTracker(tracking)
-        self.encoder = (EncoderSession(config.textregion, config.textregion_detail)
+        search = config.search
+        live_queries = search.viser_enabled or search.http_enabled or search.vector_api_port is not None
+        prepare_queries = (live_queries and search.verify_matches and not config.textregion_detail.enabled
+                           and Path(config.textregion.model).name == verify.MODEL)
+        self.encoder = (EncoderSession(config.textregion, config.textregion_detail, prepare_queries=prepare_queries)
                         if config.textregion.enabled else None)
         self.feature_setup = {
             name: {**asdict(options), "model": str(options.model)} if options.enabled else None
@@ -106,7 +112,8 @@ class InstanceMapAlgorithm:
             search = config.search
             vector_api_enabled = self.encoder is not None and search.vector_api_port is not None
             if search.viser_enabled or search.http_enabled or vector_api_enabled:
-                self.search = LiveSearch(self.encoder)
+                self.search = LiveSearch(self.encoder, verify_matches=search.verify_matches,
+                                         use_label_vectors=search.use_label_vectors)
                 self.search.publish(self.tracker, load_geometry=search.viser_enabled)
             if search.http_enabled or vector_api_enabled:
                 from .debug.http import serve_api
