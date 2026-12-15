@@ -88,6 +88,7 @@ def plan_anchors_from_live(
     scene_bytes = json.dumps(scene, sort_keys=True).encode("utf-8")
     result["map_sha256"] = hashlib.sha256(scene_bytes).hexdigest()
     result["grid_sha256"] = grid_sha
+    result["grid_geometry"] = grid.geometry()
     result["source_objects"] = [{"id": obj["id"], "aabb": obj["aabb"]}
                                 for obj in scene["objects"]]
     result["camera_sha256"] = hashlib.sha256(json.dumps(effective_cam, sort_keys=True).encode()).hexdigest()

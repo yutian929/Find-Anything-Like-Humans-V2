@@ -650,9 +650,17 @@ class SnapshotMapStore:
         candidate = (root / row["rgb_relpath"]).resolve()
         return candidate if candidate.is_relative_to(root) and candidate.is_file() else None
 
+    def read_anchor_plan(self) -> dict[str, Any]:
+        """Read the published plan, including geometry or legacy station cells."""
+        with closing(self._connect_ro()) as snapshots:
+            row = snapshots.execute("SELECT plan_json FROM anchor_plan_meta WHERE id=1").fetchone()
+        if row is None:
+            raise ValueError("No anchor plan")
+        return json.loads(row["plan_json"])
+
     def validate_active_plan(self, *, live_map_id: str | None = None,
-                             live_grid_sha256: str | None = None) -> None:
-        """Guard physical navigation against a plan from another SLAM map."""
+                             live_grid_sha256: str | None = None) -> str | None:
+        """Validate the requested identities and return the grid digest used for planning."""
         with closing(self._connect_ro()) as snapshots:
             plan = snapshots.execute("SELECT map_id FROM anchor_plan_meta WHERE id=1").fetchone()
             control = snapshots.execute("SELECT grid_sha256 FROM snapshot_control WHERE id=1").fetchone()
@@ -662,6 +670,7 @@ class SnapshotMapStore:
             raise ValueError("Anchor plan belongs to a different SLAM map")
         if live_grid_sha256 is not None and control["grid_sha256"] != live_grid_sha256:
             raise ValueError("Occupancy grid changed since anchor planning")
+        return control["grid_sha256"]
 
     def get_world_summary(self) -> dict[str, Any]:
         object_map = self.objects.read_boxes()

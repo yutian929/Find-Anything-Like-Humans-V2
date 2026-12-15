@@ -238,6 +238,7 @@ class ParallelL3Tests(unittest.TestCase):
         self.assertEqual(l2_camera["observation_quality"], {})
         self.assertEqual(effective["observation_quality"]["max_distance_m"], 3.0)
         self.assertEqual(result["grid_sha256"], grid.content_sha256)
+        self.assertEqual(result["grid_geometry"], grid.geometry())
         self.assertEqual(result["camera_config"], effective)
         with sqlite3.connect(self.object_path) as conn:
             self.assertEqual({row[0] for row in conn.execute(

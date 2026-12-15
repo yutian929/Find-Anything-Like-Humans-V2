@@ -214,6 +214,15 @@ class GridData:
     content_sha256: str
     timestamp_ns: int
 
+    @staticmethod
+    def content_digest(rows: Sequence[str], resolution: float, origin: Sequence[float]) -> str:
+        payload = "\n".join(rows) + f"|{resolution:.6f}|{origin[0]:.6f}|{origin[1]:.6f}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def geometry(self) -> dict[str, Any]:
+        return {"width": self.width, "height": self.height, "resolution": self.resolution,
+                "origin": list(self.origin)}
+
     @classmethod
     def from_ros_occupancy_grid(
         cls,
@@ -263,9 +272,7 @@ class GridData:
         chars[arr >= occupied_thresh] = ord("#")
         chars_top_down = chars[::-1]
         rows = tuple(row.tobytes().decode("ascii") for row in chars_top_down)
-        digest = hashlib.sha256(
-            ("\n".join(rows) + f"|{res:.6f}|{origin_x:.6f}|{origin_y:.6f}").encode("utf-8")
-        ).hexdigest()
+        digest = cls.content_digest(rows, res, (origin_x, origin_y))
         return cls(
             map_id=str(map_id or "slam_map"),
             revision=int(revision),

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from pathlib import Path
 import time
 
 from action_msgs.msg import GoalStatus
@@ -22,6 +23,9 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from tf2_ros import Buffer, TransformException, TransformListener
+
+
+NAV_TREE = Path(__file__).resolve().with_name("realman_navigate_to_pose.xml")
 
 
 class Nav2RunnerNode(Node):
@@ -86,6 +90,8 @@ class Nav2RunnerNode(Node):
         settle_s: float = 1.5,
         dry_run: bool = False,
     ) -> dict:
+        if not NAV_TREE.is_file():
+            raise FileNotFoundError(f"Missing RealMan Nav2 behavior tree: {NAV_TREE}")
         start_pose = self.lookup_base_pose(map_frame, base_frame, timeout_s=3.0)
         server_ready = self.action_client.wait_for_server(timeout_sec=3.0)
         goal_info = {"x": float(x), "y": float(y), "yaw_rad": float(yaw_rad), "yaw_deg": round(math.degrees(yaw_rad), 2)}
@@ -93,6 +99,7 @@ class Nav2RunnerNode(Node):
             return {
                 "status": "dry_run_ready" if server_ready else "action_server_unavailable",
                 "action_server_ready": bool(server_ready),
+                "behavior_tree": str(NAV_TREE),
                 "goal": goal_info,
                 "start_pose": start_pose,
             }
@@ -100,6 +107,9 @@ class Nav2RunnerNode(Node):
             raise RuntimeError("Nav2 action server /navigate_to_pose is not available")
 
         goal_msg = NavigateToPose.Goal()
+        # RealMan loads two goal checkers. The stock tree leaves FollowPath's
+        # goal_checker_id empty, which aborts before the controller can move.
+        goal_msg.behavior_tree = str(NAV_TREE)
         goal_msg.pose = PoseStamped()
         goal_msg.pose.header.frame_id = map_frame
         goal_msg.pose.header.stamp = self.get_clock().now().to_msg()

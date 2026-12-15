@@ -42,7 +42,7 @@ class PatrolTests(unittest.TestCase):
         self.writer = SnapshotMaintainer({}, self.reg.snapshots)
         self.nav = self.robot.navigate_to_pose
         self.robot.navigate_to_pose = Mock(side_effect=self.drive)
-        self.plan = {"grid_sha256": grid.content_sha256, "anchors": [
+        self.plan = {"grid_sha256": grid.content_sha256, "grid_geometry": grid.geometry(), "anchors": [
             {"station_index": s, "region_id": 1, "position": [x, 2.5],
              "observations": [{"yaw_index": y, "yaw_rad": math.radians(30*y), "object_ids": []}
                               for y in ys]} for s, x, ys in [(1, 5.1, [0]), (5, 2.1, [0, 3])]]}
@@ -50,6 +50,21 @@ class PatrolTests(unittest.TestCase):
     def publish(self):
         self.reg.snapshots.publish_anchor_plan(self.plan, grid_revision_used=1,
                                                object_revision_used=1, map_id="mock")
+
+    def change_grid(self, *, wall=None, obstacle=None, revision=2, map_id="mock", origin_x=0.):
+        data = [100 if i % 50 in (33, wall) else 0 for i in range(50 * 25)]
+        if obstacle is not None:
+            data[12 * 50 + obstacle] = 100
+        self.robot.config["grid"] = asdict(GridData.from_ros_occupancy_grid(
+            data, 50, 25, 0.2, origin_x, 0., map_id=map_id, revision=revision))
+
+    def change_after(self, completed, **grid):
+        def drive(*args, **kwargs):
+            res = self.drive(*args, **kwargs)
+            if self.robot.navigate_to_pose.call_count == completed:
+                self.change_grid(**grid)
+            return res
+        self.robot.navigate_to_pose.side_effect = drive
 
     def drive(self, x, y, yaw, **kwargs):
         result = self.nav(x, y, yaw, **kwargs)
@@ -142,6 +157,117 @@ class PatrolTests(unittest.TestCase):
         self.assertIn("grid changed", self.cli("--all")[1]["error"])
         self.reg.replaying = True
         self.assertNotEqual(self.cli("--all")[0], 0)
+        self.robot.navigate_to_pose.assert_not_called()
+
+    def test_detour_revalidates_once_and_preserves_yaw_progress(self):
+        self.publish()
+        # A new obstacle crosses the original straight path, but both ends are safe.
+        self.change_after(1, obstacle=18)
+        rc, out = self.cli("--all")
+        self.assertEqual((rc, out["status"], out["refreshed"]), (0, "completed", 3), out)
+        self.assertEqual([(v["station_index"], v["yaw_index"]) for v in out["visits"]],
+                         [(5, 0), (5, 3), (1, 0)])
+        self.assertEqual([e["remaining_views"] for e in out["grid_revalidations"]], [2])
+        self.assertEqual(self.reg.snapshots.validate_active_plan(live_map_id="mock"), self.plan["grid_sha256"])
+        with self.assertRaisesRegex(ValueError, "grid changed"):
+            self.reg.snapshots.validate_active_plan(live_grid_sha256=self.robot.config["grid"]["content_sha256"])
+
+    def test_check_entire_route_before_next_yaw_and_resume_after_wall_clears(self):
+        self.publish()
+        self.change_after(1, wall=18)
+        rc, out = self.cli("--all")
+        self.assertEqual((rc, out["status"], out["refreshed"]), (1, "unreachable", 1), out)
+        self.assertEqual(out["unreachable"], [{"station_index": 1, "yaw_indices": [0]}])
+        self.assertEqual(self.cli("--pending")[1]["status"], "unreachable")
+        self.robot.navigate_to_pose.assert_called_once()
+        self.change_grid(obstacle=18, revision=3)
+        rc, preview = self.cli("--pending", "--dry-run")
+        self.assertEqual((rc, preview["reachable_views"]), (0, 2), preview)
+        self.robot.navigate_to_pose.assert_called_once()
+        rc, out = self.cli("--pending")
+        self.assertEqual((rc, out["refreshed"]), (0, 2), out)
+        self.assertEqual([(v["station_index"], v["yaw_index"]) for v in out["visits"]], [(5, 3), (1, 0)])
+
+    def test_new_wall_behind_robot_does_not_require_original_start(self):
+        self.publish()
+        self.change_after(1, wall=6)
+        rc, out = self.cli("--all")
+        self.assertEqual((rc, out["refreshed"]), (0, 3), out)
+
+    def test_repeated_changes_check_last_verified_content_not_just_revision(self):
+        self.publish()
+        self.change_grid(obstacle=18)
+        def drive(*args, **kwargs):
+            res = self.drive(*args, **kwargs)
+            if self.robot.navigate_to_pose.call_count == 1:
+                self.change_grid(revision=2)  # Back to the planning grid.
+            else:
+                self.change_grid(wall=18, revision=2)
+            return res
+        self.robot.navigate_to_pose.side_effect = drive
+        rc, out = self.cli("--all")
+        self.assertEqual((rc, out["refreshed"], out["status"]), (1, 2, "unreachable"), out)
+        events = out["grid_revalidations"]
+        self.assertEqual([e["remaining_views"] for e in events], [3, 2, 1])
+        self.assertEqual([e["unreachable"] for e in events], [[], [], out["unreachable"]])
+        self.assertEqual(self.robot.navigate_to_pose.call_count, 2)
+
+    def test_plan_replaced_while_rechecking_stops_before_dispatch(self):
+        self.publish()
+        self.change_after(1, obstacle=18)
+        get_pose = self.robot.get_pose
+        def read_pose():
+            if self.robot.navigate_to_pose.call_count:
+                self.publish()
+            return get_pose()
+        self.robot.get_pose = read_pose
+        rc, out = self.cli("--all")
+        self.assertEqual(rc, 1)
+        self.assertIn("plan changed", out["error"])
+        self.robot.navigate_to_pose.assert_called_once()
+
+    def test_revalidate_return_path_during_tour_and_before_return(self):
+        for completed in (1, 3):
+            with self.subTest(completed=completed):
+                self.publish()
+                self.robot.navigate_to_pose.reset_mock()
+                self.robot.config["pose"] = self.start
+                self.change_grid(revision=1)
+                self.change_after(completed, wall=6)
+                rc, out = self.cli("--all", "--return-home")
+                self.assertEqual((rc, out["status"]), (1, "unreachable"), out)
+                self.assertTrue(out["grid_revalidations"][0]["home_unreachable"])
+                self.assertEqual(self.robot.navigate_to_pose.call_count, completed)
+
+    def test_unsafe_current_pose_stops_dispatch(self):
+        self.publish()
+        self.change_after(1, obstacle=10)
+        rc, out = self.cli("--all")
+        self.assertEqual(rc, 1)
+        self.assertIn("Current pose", out["error"])
+        self.robot.navigate_to_pose.assert_called_once()
+
+    def test_different_map_and_geometry_still_stop(self):
+        self.publish()
+        self.change_grid(map_id="other")
+        self.assertIn("different SLAM map", self.cli("--all")[1]["error"])
+        self.change_grid(origin_x=0.01)
+        self.assertIn("geometry changed", self.cli("--all")[1]["error"])
+        self.robot.navigate_to_pose.assert_not_called()
+        self.change_grid()
+        self.change_after(1, origin_x=0.01)
+        self.assertIn("geometry changed", self.cli("--all")[1]["error"])
+        self.robot.navigate_to_pose.assert_called_once()
+
+    def test_legacy_station_cells_allow_content_changes_only(self):
+        del self.plan["grid_geometry"]
+        for a in self.plan["anchors"]:
+            a["cell"] = [12, int(a["position"][0] / .2)]
+        self.publish()
+        self.change_grid(obstacle=18)
+        self.assertEqual(self.cli("--pending", "--dry-run")[0], 0)
+        self.change_grid(origin_x=0.01)
+        self.assertIn("geometry changed", self.cli("--pending")[1]["error"])
         self.robot.navigate_to_pose.assert_not_called()
 
     def test_same_station_yaws_wrap_at_zero_and_use_incoming_heading(self):

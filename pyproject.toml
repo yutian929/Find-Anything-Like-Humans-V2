@@ -33,6 +33,7 @@ falhv2 = [
   "map_maintainer/object_map/instance_mapping/semantics/labels_zh_b256.npz",
   "capabilities/anchor_planning/*.html",
   "interfaces/web/static/*",
+  "robot_adapter/ros2/realman_navigate_to_pose.xml",
   "resources/configs/*.yaml",
   "resources/configs/robots/*.yaml",
   "resources/demo_scene/*.json",

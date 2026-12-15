@@ -9,8 +9,10 @@ import math
 import sys
 import time
 
+from .anchor_planning.regions_extractor import GridMap
 from .navigation.grid_routing import build_safe_grid, dijkstra_from_cell
 from falhv2.robot_adapter.client import RobotAdapterClient
+from falhv2.robot_adapter.models import GridData
 
 
 def _order(nodes, start, end, cost):
@@ -44,12 +46,23 @@ def _order(nodes, start, end, cost):
         solve.cache_clear()
 
 
-def plan_route(views, pose, grid, spec, return_home=False):
-    """Optimize safe-grid travel first, then group and order the yaw goals at each stop."""
+def _distances_from_pose(pose, grid, spec):
+    if not all(math.isfinite(pose[k]) for k in ("x", "y", "yaw_rad")):
+        raise ValueError("Cannot patrol with an invalid robot pose")
     built = build_safe_grid(grid, spec)
     if built is None:
         raise ValueError("Cannot build a traversable grid from L2")
     world, _, safe, _ = built
+    start = world.world_to_cell(pose["x"], pose["y"])
+    if not safe[start]:
+        raise ValueError("Current pose outside the traversable area. Check localization and clearance.")
+    dist, _ = dijkstra_from_cell(world, safe, start)
+    return world, safe, dist
+
+
+def plan_route(views, pose, grid, spec, return_home=False):
+    """Optimize safe-grid travel first, then group and order the yaw goals at each stop."""
+    world, safe, dist = _distances_from_pose(pose, grid, spec)
     origin = -1  # Station indices in anchor plans are zero-based.
     positions = {origin: (pose["x"], pose["y"])}
     groups = defaultdict(dict)
@@ -60,9 +73,6 @@ def plan_route(views, pose, grid, spec, return_home=False):
             raise ValueError(f"Inconsistent positions at station {s}")
         groups[s][v["yaw_index"]] = v["yaw_rad"]
     cells = {s: world.world_to_cell(*p) for s, p in positions.items()}
-    if not safe[cells[origin]]:
-        raise ValueError("Current pose outside the traversable area. Check localization and clearance.")
-    dist, _ = dijkstra_from_cell(world, safe, cells[origin])
     reachable = [s for s in groups if math.isfinite(dist[cells[s]])]
     skipped = [{"station_index": s, "yaw_indices": list(groups[s])}
                for s in groups if s not in reachable]
@@ -100,6 +110,49 @@ def plan_route(views, pose, grid, spec, return_home=False):
             "estimated_distance_m": round(sum(s["leg_m"] for s in route) + home_m, 3)}
 
 
+def _check_plan_geometry(plan, grid: GridData):
+    if "grid_geometry" in plan:
+        if plan["grid_geometry"] != grid.geometry():
+            raise ValueError("Grid geometry changed since anchor planning")
+        return
+    # Earlier plans recorded the original cell and world coordinates at each station.
+    world = GridMap.from_scene({"grid": grid.to_scene_grid()})
+    for anchor in plan["anchors"]:
+        if "cell" not in anchor:
+            raise ValueError("Cannot verify grid geometry. Run falhv2 plan-anchors.")
+        if math.dist(world.cell_to_world(anchor["cell"]), anchor["position"]) > 1e-5:
+            raise ValueError("Grid geometry changed since anchor planning")
+
+
+def _read_grid(client) -> GridData:
+    raw = client.get_occupancy_grid()
+    if not raw or not raw.get("map_id") or not raw.get("content_sha256"):
+        raise RuntimeError("Live grid or map identity unavailable")
+    try:
+        grid = GridData(**raw)
+        world = GridMap.from_scene({"grid": raw})
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid live occupancy grid") from exc
+    if (world.width, world.height) != (grid.width, grid.height):
+        raise ValueError("Live grid dimensions do not match the data")
+    if grid.content_digest(world.rows, world.resolution, world.origin) != grid.content_sha256:
+        raise ValueError("Occupancy grid changed or incomplete: checksum mismatch")
+    return grid
+
+
+def _recheck_paths(reg, grid, stops, yaw_offset, home):
+    # The safe grid is undirected. One search proves connectivity between
+    # every remaining stop, even if the original shortest paths are gone.
+    world, _, dist = _distances_from_pose(reg.get_robot_pose(), vars(grid), reg.robot_client.get_robot_spec())
+    blocked = []
+    for i, stop in enumerate(stops):
+        if not math.isfinite(dist[world.world_to_cell(*stop["position"])]):
+            yaws = stop["yaw_indices"][yaw_offset:] if i == 0 else stop["yaw_indices"]
+            blocked.append({"station_index": stop["station_index"], "yaw_indices": yaws})
+    home_blocked = home is not None and not math.isfinite(dist[world.world_to_cell(home["x"], home["y"])])
+    return blocked, home_blocked
+
+
 def _check_writer(reg):
     """A live map-daemon holds an exclusive flock on this particular map."""
     path = reg.db_path.with_name(reg.db_path.name + ".writer.lock")
@@ -121,16 +174,38 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
     client = reg.robot_client
     token = db.anchor_plan_change_token()
 
-    def check_map():
+    def check_plan():
         if token != db.anchor_plan_change_token():
             raise RuntimeError("Anchor plan changed. Preview the new route before continuing.")
-        grid = client.get_occupancy_grid()
-        if not grid or not grid.get("map_id") or not grid.get("content_sha256"):
-            raise RuntimeError("Live grid or map identity unavailable")
-        db.validate_active_plan(live_map_id=grid["map_id"], live_grid_sha256=grid["content_sha256"])
         if not dry_run and isinstance(client, RobotAdapterClient):
             _check_writer(reg)
-        return grid
+
+    def record_check(live, remaining, blocked, home_blocked=False):
+        event = {"grid_revision": live.revision, "remaining_views": remaining,
+                 "unreachable": list(blocked), "home_unreachable": home_blocked}
+        report.setdefault("grid_revalidations", []).append(event)
+        if blocked or home_blocked:
+            report["status"] = "unreachable"
+            targets = [f"station {stop['station_index']}" for stop in blocked]
+            if home_blocked:
+                targets.append("start pose")
+            raise RuntimeError(f"Grid changed. No safe path to {', '.join(targets)}.")
+        print(f"Grid {live.revision} revalidated, {remaining} views remaining", file=sys.stderr, flush=True)
+
+    def check_remaining(stop_index, yaw_offset=0):
+        nonlocal verified_sha
+        live = _read_grid(client)
+        if db.validate_active_plan(live_map_id=live.map_id) != planned_grid_sha:
+            raise RuntimeError("Anchor plan changed during patrol")
+        if live.geometry() != grid.geometry():
+            raise ValueError("Grid geometry changed during patrol")
+        if live.content_sha256 != verified_sha:
+            blocked, home_blocked = _recheck_paths(
+                reg, live, route[stop_index:], yaw_offset, pose if return_home else None)
+            report["unreachable"].extend(blocked)
+            record_check(live, count - report["refreshed"], blocked, home_blocked)
+            verified_sha = live.content_sha256
+        check_plan()
 
     try:
         if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0):
@@ -156,15 +231,23 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
                 if dry_run:
                     report["offline_views"] = [[v["station_index"], v["yaw_index"]] for v in views]
                 raise RuntimeError("L2 grid/RGB-D not ready. Check bash robot.sh status. No route without live pose.")
-        grid = check_map()
+        check_plan()
+        grid = _read_grid(client)
+        planned_grid_sha = db.validate_active_plan(live_map_id=grid.map_id)
+        if not planned_grid_sha:
+            raise ValueError("Anchor plan has no grid checksum")
+        if planned_grid_sha != grid.content_sha256:
+            _check_plan_geometry(db.read_anchor_plan(), grid)
         pose = reg.get_robot_pose()
-        if not all(math.isfinite(pose[k]) for k in ("x", "y", "yaw_rad")):
-            raise ValueError("Cannot patrol with an invalid robot pose")
         report["start_pose"] = {k: pose[k] for k in ("x", "y", "yaw_rad")}
-        report.update(plan_route(views, pose, grid, client.get_robot_spec(), return_home))
+        report.update(plan_route(views, pose, vars(grid), client.get_robot_spec(), return_home))
         route = report["route"]
         count = sum(len(stop["yaw_indices"]) for stop in route)
         report.update(reachable_views=count, station_count=len(route))
+        check_plan()
+        verified_sha = grid.content_sha256
+        if planned_grid_sha != verified_sha:
+            record_check(grid, len(views), report["unreachable"])
         if dry_run:
             report["status"] = "dry_run" if route else "unreachable"
             return report
@@ -173,10 +256,10 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
             return report
         print(f"Patrol: {count}/{len(views)} views, {len(route)} stations, "
               f"{report['estimated_distance_m']:.2f} m, skipped {report['unreachable']}", file=sys.stderr)
-        for stop in route:
+        for i, stop in enumerate(route):
             s = stop["station_index"]
-            for y in stop["yaw_indices"]:
-                check_map()
+            for j, y in enumerate(stop["yaw_indices"]):
+                check_remaining(i, j)
                 print(f"[{report['refreshed']+1}/{count}] station={s} yaw={y}", file=sys.stderr, flush=True)
                 visit = {"station_index": s, "yaw_index": y}
                 report["visits"].append(visit)
@@ -193,7 +276,7 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
                 report["refreshed"] += 1
                 print(f"  snapshot refreshed ({report['refreshed']}/{count})", file=sys.stderr, flush=True)
         if return_home:
-            check_map()
+            check_remaining(len(route))
             print("Returning to start pose", file=sys.stderr, flush=True)
             res = reg.navigate_to(x=pose["x"], y=pose["y"], yaw_deg=math.degrees(pose["yaw_rad"]),
                                   timeout_s=timeout_s, wait_for_snapshot=False)

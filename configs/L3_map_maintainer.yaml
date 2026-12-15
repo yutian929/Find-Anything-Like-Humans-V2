@@ -148,7 +148,7 @@ object_map:
     checkpoint_interval_s: 0.5  # Seconds between SQLite commits.
 
   rerun:
-    mode: "connect"  # spawn, connect, save, or "off"
+    mode: "off"  # spawn, connect, save, or "off"
     spawn_port: 9876
     connect_url: rerun+http://127.0.0.1:9876/proxy
     memory_limit: 75%
