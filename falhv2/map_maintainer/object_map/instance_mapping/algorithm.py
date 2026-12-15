@@ -21,7 +21,7 @@ from falhv2.robot_adapter.models import GridData, RGBDFrame
 from falhv2.search_artifacts import export_vector_result
 
 from .config import AppConfig, load_config
-from .frontend.observations import collect_observations, mask_cells, select_measured_plane
+from .frontend.observations import collect_observations, mask_cells, select_measured_plane, trim_range_tail
 from .frontend.fusion import fuse_observation
 from .frontend.rgbd import Camera, Capture
 from .mapping.shape import axes, box_corners
@@ -114,6 +114,12 @@ class InstanceMapAlgorithm:
             if search.viser_enabled or search.http_enabled or vector_api_enabled:
                 self.search = LiveSearch(self.encoder, verify_matches=search.verify_matches,
                                          use_label_vectors=search.use_label_vectors)
+                if (self.store and self.encoder and search.bilingual_check
+                        and (search.verify_bottle_crops or search.verify_object_crops) and self.search.verification):
+                    from .semantics.crop_check import CropCheck
+                    self.search.crop_check = CropCheck(self.encoder, self.store.read_evidence,
+                                                       verify_bottles=search.verify_bottle_crops,
+                                                       verify_objects=search.verify_object_crops)
                 self.search.publish(self.tracker, load_geometry=search.viser_enabled)
             if search.http_enabled or vector_api_enabled:
                 from .debug.http import serve_api
@@ -176,6 +182,8 @@ class InstanceMapAlgorithm:
             origin = capture.camera.target_from_camera[:3, 3]
             observations = [select_measured_plane(obs, origin) for obs in observations]
         if hint is not None:
+            observations = [trim_range_tail(obs, capture.camera.target_from_camera[:3, 3], capture.raw_depth_m, hint)
+                            for obs in observations]
             observations = [
                 fuse_observation(obs, capture.raw_depth_m, hint, result.masks[obs.local_id-1],
                                  result.person_mask, result.rgb, capture.camera.K, capture.camera.target_from_camera,

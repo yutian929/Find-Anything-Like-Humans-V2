@@ -102,6 +102,8 @@ def track_arrays(track):
     if track.features:
         arrays.update(features=np.stack(track.features), feature_priorities=track.feature_priorities,
                       feature_confidences=track.feature_confidences, feature_sum=track.feature_sum)
+        if track.reference_views:
+            arrays["reference_views"] = np.asarray(track.reference_views, dtype=np.float64)
     if track.detail_features:
         slots = sorted(track.detail_features)
         arrays.update(detail_slots=slots, detail_features=np.stack([track.detail_features[i] for i in slots]))
@@ -152,6 +154,8 @@ def restore_track(local_id, global_id, record, arrays):
     if "features" in arrays:
         track.features = list(arrays["features"])
         track.feature_priorities = arrays["feature_priorities"].tolist()
+        if "reference_views" in arrays:
+            track.reference_views = [tuple(row) for row in arrays["reference_views"].tolist()]
         track.feature_confidences = arrays["feature_confidences"].tolist()
         track.feature_sum = arrays["feature_sum"].copy()
         track.semantic_feature = _normalized(track.feature_sum)

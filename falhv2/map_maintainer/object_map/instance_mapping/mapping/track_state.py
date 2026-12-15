@@ -245,6 +245,8 @@ class Track:
     revisit_wait_ns: int | None = None
     replacement: "Track | None" = field(default=None, repr=False)
     resume_pending: bool = False
+    # Per reference slot: azimuth, elevation, camera heading, range bin, quality.
+    reference_views: list[tuple] = field(default_factory=list, repr=False)
 
     @property
     def key(self):

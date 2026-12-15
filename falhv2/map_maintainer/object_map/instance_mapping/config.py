@@ -66,6 +66,8 @@ class SearchOptions:
     complete_search: bool = False
     evidence_check: bool = False
     bilingual_check: bool = False
+    verify_bottle_crops: bool = False
+    verify_object_crops: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,10 @@ class AppConfig:
             raise ValueError("semantic_search.evidence_check must be boolean")
         if type(self.search.bilingual_check) is not bool:
             raise ValueError("semantic_search.bilingual_check must be boolean")
+        if type(self.search.verify_bottle_crops) is not bool:
+            raise ValueError("semantic_search.verify_bottle_crops must be boolean")
+        if type(self.search.verify_object_crops) is not bool:
+            raise ValueError("semantic_search.verify_object_crops must be boolean")
         port = self.search.vector_api_port
         if port is not None and (type(port) is not int or not 1 <= port <= 65535):
             raise ValueError("semantic_search.vector_api_port must be a TCP port or null")

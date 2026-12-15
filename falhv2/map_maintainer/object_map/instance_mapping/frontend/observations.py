@@ -8,6 +8,63 @@ import numpy as np
 from ..models import Box, Observation
 
 
+def trim_range_tail(obs, origin, raw, guide):
+    """Trim long, poorly supported depth tails without substituting predicted points."""
+    box = obs.box
+    if guide is None or len(obs.xyz) < 24 or box.partial or max(box.size[:2]) < .32:
+        return obs
+    ray = box.center - origin
+    distance = np.linalg.norm(ray)
+    if distance < 3.:
+        return obs
+    ray = ray / distance
+    side = np.array([-ray[1], ray[0], 0.])
+    side /= max(np.linalg.norm(side), 1e-6)
+    basis = np.stack([side, np.cross(ray, side), ray], axis=1)
+    local = (obs.xyz - origin) @ basis
+    width, height, length = np.ptp(local, axis=0)
+    extent = max(width, height)
+    if length < max(.40, 1.35 * extent):
+        return obs
+    # A slanted surface has real depth variation across its silhouette.
+    centered = local - local.mean(axis=0)
+    z = centered[:, 2]
+    slope = np.linalg.lstsq(centered[:, :2], z, rcond=None)[0]
+    residual = np.std(z - centered[:, :2] @ slope)
+    if residual < min(.52 * np.std(z), .02 + .002 * distance**2):
+        return obs
+    predicted = guide.ravel()[obs.pixels]
+    valid = np.isfinite(predicted) & (predicted > 0)
+    if valid.sum() < .8 * len(predicted):
+        return obs
+    lo, hi = np.quantile(predicted[valid], [.1, .9])
+    if hi - lo > .65 * length:
+        return obs
+    # Keep only measured returns near a populated range mode. Require most
+    # of the silhouette to survive, including both transverse dimensions.
+    depth = local[:, 2]
+    radius = min(.32, max(.09, .52 * extent))
+    ordered = np.sort(depth)
+    counts = np.searchsorted(ordered, ordered + 2 * radius, 'right') - np.arange(len(depth))
+    start = int(counts.argmax())
+    end = start + int(counts[start])
+    keep = (depth >= ordered[start]) & (depth <= ordered[end-1])
+    if keep.mean() < .50 or keep.all() or np.any(np.ptp(local[keep, :2], axis=0) < .72 * np.array([width, height])):
+        return obs
+    sensor = raw.ravel()[obs.pixels]
+    consistent = valid & (np.abs(predicted - sensor) < .06 + .04 * sensor)
+    if consistent[keep].mean() < .6 or consistent[keep].mean() < consistent[~keep].mean():
+        return obs
+    c, s = np.cos(box.yaw), np.sin(box.yaw)
+    rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    points = obs.xyz[keep]
+    coords = points @ rotation
+    low, high = coords.min(axis=0), coords.max(axis=0)
+    fitted = replace(box, center=(((low + high) / 2) @ rotation.T).astype('f'),
+                     size=np.maximum(high - low, .01).astype('f'))
+    return replace(obs, xyz=points, colors=obs.colors[keep], pixels=obs.pixels[keep], box=fitted)
+
+
 def select_measured_plane(obs, camera_origin):
     """Reject scattered returns on a distant upright plane. Never move or synthesize a point."""
     box = obs.box

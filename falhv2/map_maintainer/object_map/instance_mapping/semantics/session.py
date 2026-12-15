@@ -51,6 +51,11 @@ class EncoderSession:
         with self._lock:
             return self._load().encode(rgb, masks)
 
+    def encode_crops(self, crops):
+        # Share the vision tower with mapping. Never run concurrent forwards.
+        with self._lock:
+            return self._load().encode_crops(crops)
+
     def encode_text(self, texts):
         if not self.prepare_queries:
             with self._lock:

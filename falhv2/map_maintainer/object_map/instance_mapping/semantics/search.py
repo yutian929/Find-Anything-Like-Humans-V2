@@ -88,10 +88,14 @@ class SearchIndex:
         return result
 
 
-def _view_score(values, best):
-    """Same float32 top-two mean without a general reduction for two scalars."""
+def _view_score(values, best, *, robust=False):
+    """Discount a pair of isolated peaks only in well-sampled histories."""
     if best == 1:
         value = float(values.max())
+    elif robust and len(values) >= 8:
+        top = np.partition(values, -4)[-4:]
+        top.sort()
+        value = float(top.mean()) if top[-2] - top[-3] > .020 else float(top[-1] + top[-2]) * .5
     else:
         top = values if len(values) == 2 else np.partition(values, -2)
         value = float(top[-1] + top[-2]) * .5
@@ -133,6 +137,7 @@ class RankedSearch:
         self.verification = False
         self.text_method = CONFIDENCE_ADJUSTED_TOP_TWO
         self.index = SearchIndex((), {}, {}, {})
+        self.crop_check = None
 
     def resolve_settings(self, settings):
         """Apply the defaults calibrated for this map's stored references."""
@@ -193,7 +198,7 @@ class RankedSearch:
                 # A second supporting view reduces single-mask outliers.
                 # One-view instances can still participate immediately.
                 best = 1 if self.text_method == RAW_COSINE else min(2, len(similarities))
-                value = _view_score(similarities, best)
+                value = _view_score(similarities, best, robust=collect_mean)
                 if collect_mean:
                     view_mean = float(similarities.sum()) / len(similarities)
                 if adjusted:
@@ -201,7 +206,7 @@ class RankedSearch:
                     weak = weak_views.get(gid)
                     if weak is not None:
                         similarities[weak] -= 0.005
-                        value = _view_score(similarities, best)
+                        value = _view_score(similarities, best, robust=collect_mean)
                 if detail_query is not None:
                     primary_score = value
                     detail = index.detail_features.get(gid)
@@ -258,18 +263,27 @@ class RankedSearch:
             detail_query = self._text_vector(text, use_templates, detail=True)
         keep_context = intent is not None and intent.on_table
         generic = generic and query is not None and query.shape[1] == 768
-        rows = self._rank(instances, index, query, include_unscored or keep_context, detail_query=detail_query,
-                          collect_mean=generic)
         if generic:
             labels = self.use_label_vectors and use_label_vectors
-            rows = general.rerank(rows, query[0], index.features, labels=labels)
-            if complete_search:
-                rows = consistency.check(rows, index, labels=labels)
-                if (evidence_check or bilingual_check) and labels and not use_templates:
-                    rows = evidence.adjust(rows, index)
+            use_evidence = complete_search and (evidence_check or bilingual_check) and labels and not use_templates
+
+            def score_form(form):
+                vector = query if form == text else self._text_vector(form, False)
+                ranked = self._rank(instances, index, vector, include_unscored, collect_mean=True)
+                ranked = general.rerank(ranked, vector[0], index.features, labels=labels)
+                if complete_search:
+                    ranked = consistency.check(ranked, index, labels=labels)
+                if use_evidence:
+                    ranked = evidence.adjust(ranked, index)
                     if bilingual_check:
-                        rows = bilingual.adjust(rows, index, text, query[0])
+                        ranked = bilingual.adjust(ranked, index, form, vector[0])
+                return ranked
+
+            rows = score_form(text)
+            if use_evidence and bilingual_check and self.crop_check is not None and not include_absent:
+                return self.crop_check.rerank(rows, text, query[0], index, score_form)
             return rows
+        rows = self._rank(instances, index, query, include_unscored or keep_context, detail_query=detail_query)
         if intent is not None and query is not None and query.shape[1] == 768:
             verify.rerank(rows, query[0], index.samples, intent, views=index.features,
                           labels=self.use_label_vectors and use_label_vectors)
@@ -392,6 +406,8 @@ class LiveSearch(RankedSearch):
         tracks = sorted((track for track in tracker.tracks.values() if track.global_id is not None),
                         key=lambda track: track.global_id)
         for track in tracks:
+            if getattr(track, "box_review_reason", None) and tracker.config.review_large_boxes:
+                continue
             gid = track.global_id
             box = track.box
             record = {

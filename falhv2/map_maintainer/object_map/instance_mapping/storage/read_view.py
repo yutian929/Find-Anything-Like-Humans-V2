@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 
@@ -21,15 +22,17 @@ def read_live_points(path: Path, *, max_points: int = 12000) -> dict:
         try:
             meta = db.execute("SELECT committed_ns, pose_map_id FROM map_meta WHERE singleton=1").fetchone()
             rows = db.execute(
-                """SELECT b.id, a.arrays FROM instance_boxes AS b
+                """SELECT s.record_json, a.arrays FROM instance_boxes AS b
                    JOIN track_arrays AS a ON a.id=b.id
+                   JOIN track_state AS s ON s.id=b.id
                    WHERE b.state != 'absent' ORDER BY b.id"""
             ).fetchall()
         finally:
             db.execute("COMMIT")
-    per_object = max(1, min(400, max_points // max(1, len(rows))))
+    rows = [blob for record, blob in rows if not json.loads(record).get("box_review_reason")]
     points = []
-    for _, blob in rows:
+    clouds = []
+    for blob in rows:
         arrays = decode_arrays(blob)
         xyz, rgb = arrays.get("xyz"), arrays.get("rgb")
         if xyz is None or rgb is None or xyz.ndim != 2 or xyz.shape[1] != 3 or rgb.shape != xyz.shape:
@@ -37,7 +40,14 @@ def read_live_points(path: Path, *, max_points: int = 12000) -> dict:
         if 'interior_xyz' in arrays and 'interior_rgb' in arrays:
             xyz = np.vstack((xyz, arrays['interior_xyz']))
             rgb = np.vstack((rgb, arrays['interior_rgb']))
-        indices = np.linspace(0, len(xyz) - 1, min(per_object, len(xyz)), dtype=np.int32)
+        if len(xyz):
+            clouds.append((xyz, rgb))
+    # Keep small objects legible, then divide unused budget across larger surfaces.
+    remaining = max_points
+    for i, (xyz, rgb) in enumerate(sorted(clouds, key=lambda c: len(c[0]))):
+        count = min(len(xyz), max(0, remaining // (len(clouds) - i)))
+        remaining -= count
+        indices = np.linspace(0, len(xyz) - 1, count, dtype=np.int32)
         for position, color in zip(xyz[indices], rgb[indices]):
             if np.isfinite(position).all():
                 points.append([round(float(v), 3) for v in position] + [int(v) for v in color])

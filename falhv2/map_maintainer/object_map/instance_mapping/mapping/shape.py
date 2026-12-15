@@ -13,6 +13,34 @@ def axes(yaw):
     return np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)))
 
 
+def split_depth_layers(surface, observer):
+    """Detect two measured patches separated along a narrow line of sight."""
+    if len(surface.xyz) < 16:
+        return False
+    xyz = surface.xyz - observer
+    ray = xyz.mean(axis=0)
+    distance = np.linalg.norm(ray)
+    if distance < 1e-6:
+        return False
+    ray /= distance
+    depth = xyz @ ray
+    span = np.ptp(depth)
+    if span < .80:
+        return False
+    # Wide objects may have an occluded center, even across a large depth gap.
+    offset = xyz - depth[:, None] * ray
+    if np.max(np.einsum("ij,ij->i", offset, offset)) > (span / 6.) ** 2:
+        return False
+    order = np.argsort(depth)
+    gaps = np.diff(depth[order])
+    cut = int(gaps.argmax()) + 1
+    if gaps[cut - 1] < max(.60, .60 * span):
+        return False
+    # Count distinct measured voxels, not repeated pixels or repaired depth.
+    measured = surface.measured[order]
+    return min(measured[:cut].sum(), measured[cut:].sum()) >= max(4, .05 * len(depth))
+
+
 def connected_horizontal_extent(xyz, measured, box):
     """Reject distinct measured surfaces or trim detached unsupported points."""
     major = int(np.argmax(box.size[:2]))

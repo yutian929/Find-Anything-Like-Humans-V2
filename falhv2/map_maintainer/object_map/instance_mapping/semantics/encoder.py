@@ -245,6 +245,15 @@ class SemanticEncoder:
             coverage *= self._without_global_patches(tokens, coverage > 0)
         return self._pool_regions(tokens, coverage).cpu().numpy()
 
+    @torch.inference_mode()
+    def encode_crops(self, crops):
+        """Score small RGB evidence crops using the existing SigLIP image tower."""
+        images = np.stack([cv2.resize(rgb, (self.crop_size, self.crop_size),
+                                      interpolation=cv2.INTER_CUBIC) for rgb in crops])
+        batch = torch.as_tensor(images, device=self.device).permute(0, 3, 1, 2)
+        batch = (batch.float() / 127.5 - 1).to(self.dtype)
+        return self.clip.encode_image(batch, normalize=True).float().cpu().numpy()
+
     def prepare_tokenizer(self):
         """Load local tokenization resources without running text inference."""
         if self._tokenizer is None:

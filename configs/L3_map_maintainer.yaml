@@ -171,6 +171,8 @@ object_map:
 
   semantic_search:
     bilingual_check: true  # Chinese query checks include evidence_check.
+    verify_bottle_crops: true  # Recheck ambiguous bottle matches against saved RGB evidence on demand.
+    verify_object_crops: true  # Verify small subtypes and weak detector labels using local RGB crops.
     evidence_check: false  # Enable evidence checks alone when bilingual_check is off.
     complete_search: true  # Check the set and return all matches above the threshold by default.
     general_search: true  # Full text, no object-specific attribute or packaging rules.

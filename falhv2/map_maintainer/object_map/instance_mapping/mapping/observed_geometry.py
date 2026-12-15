@@ -7,7 +7,7 @@ import numpy as np
 from ..models import Box
 from .outline import outline_height
 from .reference_features import _normalized
-from .shape import axes, connected_horizontal_extent
+from .shape import axes, connected_horizontal_extent, split_depth_layers
 from .track_state import _Projected, _Surface, _View
 
 
@@ -122,6 +122,8 @@ def _views(frame, config):
             if max(np.ptp(x), np.ptp(y)) < 0.22 * max(x1 - x0, y1 - y0):
                 continue
         surface = _Surface(xyz[selected], colors[selected], measured[selected])
+        if max(box.size) >= .80 and split_depth_layers(surface, camera[:3, 3]):
+            continue
         if trimmed or trimmed_extent:
             box = _fit_box(surface, box.yaw, box.partial)
             observation = replace(observation, box=box, xyz=xyz, colors=colors, pixels=pixels)
