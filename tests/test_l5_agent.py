@@ -215,8 +215,8 @@ class L5ActiveAgentTests(unittest.TestCase):
 
         # Explicit checkpoint string DeepSeek-V4.1-Flash-1214 normalizes to deepseek-flash on api.deepseek.com
         dotenv_file = self.root_dir / ".env"
-        dotenv_file.write_text("DEEPSEEK_API_KEY='sk-test-deepseek'\n", encoding="utf-8")
-        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "FALHV2_LLM_API_KEY": "", "OPENAI_API_KEY": ""}):
+        dotenv_file.write_text("FALHV2_LLM_API_KEY='sk-test-deepseek'\n", encoding="utf-8")
+        with patch.dict("os.environ", {"FALHV2_LLM_API_KEY": "", "OPENAI_BASE_URL": "https://wrong.example.com/v1"}):
             ds_client = OpenAICompatibleClient(
                 {"base_url": "https://api.deepseek.com/v1", "model": "DeepSeek-V4.1-Flash-1214", "vision": True},
                 dotenv_path=dotenv_file,

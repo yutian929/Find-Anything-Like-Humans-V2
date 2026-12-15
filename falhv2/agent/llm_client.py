@@ -76,21 +76,16 @@ class OpenAICompatibleClient:
         self.enabled = bool(cfg.get("enabled", True))
         self.base_url = str(
             _env("FALHV2_LLM_BASE_URL")
-            or _env("DEEPSEEK_BASE_URL")
-            or _env("OPENAI_BASE_URL")
             or cfg.get("base_url")
             or "https://api.deepseek.com/v1"
         ).rstrip("/")
         self.api_key = str(
             _env("FALHV2_LLM_API_KEY")
-            or _env("DEEPSEEK_API_KEY")
-            or _env("OPENAI_API_KEY")
             or cfg.get("api_key")
             or ""
         ).strip()
         self.model = str(
             _env("FALHV2_LLM_MODEL")
-            or _env("DEEPSEEK_MODEL")
             or cfg.get("model")
             or "deepseek-flash"
         ).strip()
@@ -113,7 +108,7 @@ class OpenAICompatibleClient:
             return True
         host = (urlparse(self.base_url).hostname or "").lower()
         return host in ("127.0.0.1", "localhost") and bool(
-            os.environ.get("FALHV2_LLM_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL")
+            os.environ.get("FALHV2_LLM_BASE_URL")
         )
 
     def status_summary(self) -> dict[str, Any]:
