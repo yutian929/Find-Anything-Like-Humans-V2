@@ -44,7 +44,12 @@ def latest_rgbd_pose(l2: dict, *, timeout_s: float = 2.0) -> RGBDFrame:
     raise TimeoutError("No fresh L2 rgbd.pose frame with synchronized depth and pose")
 
 
-def decode_rgbd_pose(parts: Sequence[bytes]) -> RGBDFrame:
+def receive_stream_parts(socket: zmq.Socket) -> tuple[memoryview, ...]:
+    """Retain ZMQ buffers until decoded or superseded, without copying discarded images."""
+    return tuple(part.buffer for part in socket.recv_multipart(copy=False))
+
+
+def decode_rgbd_pose(parts: Sequence[bytes | memoryview]) -> RGBDFrame:
     if len(parts) != 4 or parts[0] != b"rgbd.pose":
         raise ValueError("Expected rgbd.pose metadata, RGB, and depth payloads")
     meta = msgpack.unpackb(parts[1], raw=False)
@@ -87,7 +92,7 @@ def decode_rgbd_pose(parts: Sequence[bytes]) -> RGBDFrame:
     )
 
 
-def decode_slam_grid(parts: Sequence[bytes]) -> GridData:
+def decode_slam_grid(parts: Sequence[bytes | memoryview]) -> GridData:
     if len(parts) != 2 or parts[0] != b"slam.grid":
         raise ValueError("Expected slam.grid metadata payload")
     meta = msgpack.unpackb(parts[1], raw=False)

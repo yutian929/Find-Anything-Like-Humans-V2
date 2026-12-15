@@ -5,7 +5,7 @@ import math
 from typing import Any
 import uuid
 
-from falhv2.robot_adapter.models import RGBDFrame, as_rigid_transform, base_xy_yaw_from_transform
+from falhv2.robot_adapter.models import RGBDFrame, base_xy_yaw_from_transform
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 
 
@@ -26,13 +26,17 @@ class SnapshotMaintainer:
         self._plan_token = token
         self._plan_loaded = True
 
+    def has_views(self) -> bool:
+        """Check for newly published plans even while capture is idle."""
+        self._maybe_reload_views()
+        return bool(self._views)
+
     def on_frame(self, frame: RGBDFrame) -> None:
         """Capture a planned view whenever the measured base pose matches."""
-        self._maybe_reload_views()
-        if not self._views or frame.T_map_base is None:
+        if not self.has_views() or frame.T_map_base is None:
             return
         try:
-            bx, by, byaw = base_xy_yaw_from_transform(as_rigid_transform(frame.T_map_base, "T_map_base"))
+            bx, by, byaw = base_xy_yaw_from_transform(frame.T_map_base)
         except ValueError:
             return
         for view in self._views:

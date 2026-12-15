@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from falhv2.robot_adapter.models import GridData
+from falhv2.robot_adapter.models import GridData, camera_in_base
 from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
 
 
@@ -225,7 +225,8 @@ class L2RgbdSlamBridge(Node):
             self.pending.popleft()
             self.stats["expired"] += 1
 
-        for pair in reversed(self.pending):
+        # Expired frames are removed while scanning for the newest usable pair.
+        for pair in reversed(tuple(self.pending)):
             if time.time_ns() - pair.stamp.nanoseconds > int(self.options.max_frame_age_ms * 1e6):
                 self.stats["expired"] += 1
                 self.pending.remove(pair)
@@ -283,7 +284,7 @@ class L2RgbdSlamBridge(Node):
         stamp_ns = pair.stamp.nanoseconds
         T_map_cam = transform_to_matrix(tf_cam)
         T_map_base = transform_to_matrix(tf_base)
-        T_base_cam = np.linalg.inv(T_map_base) @ T_map_cam
+        T_base_cam = camera_in_base(T_map_base, T_map_cam)
 
         metadata = {
             "version": 2,

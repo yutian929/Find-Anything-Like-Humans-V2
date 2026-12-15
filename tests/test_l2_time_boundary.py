@@ -2,16 +2,63 @@
 
 import time
 import unittest
+import os
 from types import SimpleNamespace
+from unittest.mock import patch
 import msgpack
+import numpy as np
+from scipy.spatial.transform import Rotation
+import zmq
 
 from falhv2.capabilities.navigation.service import get_robot_pose, navigate_to
 from falhv2.robot_adapter.adapters.realman import RealManAdapter
+from falhv2.robot_adapter.models import camera_in_base
+from falhv2.robot_adapter.ros2.bridge_process import Ros2BridgeProcess
+from falhv2.robot_adapter.stream import decode_rgbd_pose, receive_stream_parts
 from falhv2.robot_adapter.telemetry import AdapterTelemetry
 from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
 
 
 class L2TimeBoundaryTests(unittest.TestCase):
+    def test_camera_in_base_matches_general_inverse(self):
+        rng = np.random.default_rng(214)
+        poses = np.tile(np.eye(4), (64, 1, 1))
+        poses[:, :3, :3] = Rotation.random(len(poses), random_state=rng).as_matrix()
+        poses[:, :3, 3] = rng.uniform(-10, 10, (len(poses), 3))
+        for base, camera in zip(poses[::2], poses[1::2]):
+            relative = camera_in_base(base, camera)
+            np.testing.assert_allclose(relative, np.linalg.inv(base) @ camera, atol=1e-12)
+            np.testing.assert_allclose(base @ relative, camera, atol=1e-12)
+
+    def test_bridge_limits_only_its_own_blas_pool(self):
+        bridge = Ros2BridgeProcess({"launch": True, "setup_scripts": [__file__]},
+                                   {"rgbd_endpoint": "ipc://@bridge-test"})
+        with patch.dict(os.environ, OPENBLAS_NUM_THREADS="8"), patch("subprocess.Popen") as spawn:
+            bridge.start()
+            self.assertEqual(spawn.call_args.kwargs["env"]["OPENBLAS_NUM_THREADS"], "1")
+            self.assertEqual(os.environ["OPENBLAS_NUM_THREADS"], "8")
+
+    def test_stream_views_keep_their_message_alive_until_decoding(self):
+        meta = dict(type="rgbd_pose", version=2, pose_valid=True, width=2, height=1,
+                    timestamp_ns=time.time_ns(), frame_id=1, depth_scale_m=.001,
+                    color_intr=dict(fx=1, fy=1, ppx=0, ppy=0),
+                    T_map_camera=np.eye(4).tolist(), T_map_base=np.eye(4).tolist())
+        packet = [b"rgbd.pose", msgpack.packb(meta), bytes(range(6)), b"\xe8\x03\xd0\x07"]
+        with zmq.Context() as ctx, ctx.socket(zmq.PAIR) as tx, ctx.socket(zmq.PAIR) as rx:
+            tx.bind("inproc://test-borrowed")
+            rx.connect("inproc://test-borrowed")
+            tx.send_multipart(packet)
+            saved = receive_stream_parts(rx)
+            tx.send_multipart([*packet[:2], b"\0" * 6, packet[3]])
+            receive_stream_parts(rx)
+        self.assertIsInstance(saved[2], memoryview)
+        receiver = AdapterTelemetry("ipc://@unused")
+        receiver._ingest(saved)
+        self.assertEqual(receiver.latest_frame_meta["frame_id"], 1)
+        decoded = decode_rgbd_pose(saved)
+        np.testing.assert_array_equal(decoded.rgb.ravel(), np.arange(6))
+        np.testing.assert_allclose(decoded.depth_m, [[1., 2.]])
+
     def test_rgbd_clock_and_pair_alignment(self):
         now = 1_000_000_000
         limits = dict(max_pair_skew_ns=15_000_000, max_age_ns=500_000_000,

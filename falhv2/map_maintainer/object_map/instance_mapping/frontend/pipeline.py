@@ -16,7 +16,7 @@ from .instance_geometry import CleanInstance, GeometrySettings, clean_instances
 from .instance_refinement import RefinementSettings, check_large_boxes, refine_masks
 from .mask_overlap import audit_mask_overlaps
 from .metric_depth import verified_depth
-from .person_filter import PersonMask, person_overlap
+from .person_filter import PersonMask, pad_people, person_overlap, person_proposals
 from .rgbd import Capture, DepthCloud, project_depth
 from .segmenter import Sam2BoxSegmenter, instance_id_image
 
@@ -75,6 +75,7 @@ class InstancePipeline:
         self.person = None
         person = config["person"]
         self.overlap_threshold = person["overlap_threshold"]
+        self.person_padding = person.get("padding_px", 0)
         if person["enabled"]:
             self.person = PersonMask(str(person["weights"]), {
                 **person["yolo"], "device": str(self.detector.device),
@@ -120,20 +121,33 @@ class InstancePipeline:
         detections = [{**proposal, "proposal_id": index} for index, proposal in enumerate(proposals, start=1)]
         if self.person is not None:
             started = perf_counter()
-            person_mask = self.person.predict(rgb)
+            human = person_proposals(proposals)
+            seed = masks[human].any(axis=0) if human.any() else None
+            person_mask = self.person.predict(rgb, seed=seed)
             timings["person_yolo"] = (perf_counter() - started) * 1000
             started = perf_counter()
+            person_mask = pad_people(person_mask, self.person_padding, capture.raw_depth_m,
+                                     self.depth_limits, self.geometry_settings.depth_jump_m)
             reject, fractions, intersections = person_overlap(masks, person_mask, self.overlap_threshold)
+            # A threshold of 1 still must not leave an empty object after clipping.
+            reject |= human | (fractions == 1.0)
             detections = []
             for index, (proposal, drop) in enumerate(zip(proposals, reject)):
                 details = {"proposal_id": index + 1, "person_overlap_fraction": float(fractions[index]),
                            "person_overlap_pixels": int(intersections[index])}
                 if drop:
-                    rejected.append({**details, "xyxy": proposal["xyxy"], "detection_score": proposal["score"]})
+                    rejected.append({**details, "xyxy": proposal["xyxy"], "detection_score": proposal["score"],
+                                     "label": proposal["label"], "reason": "person_label" if human[index] else "overlap"})
                 else:
                     detections.append({**proposal, **details})
             if reject.any():
                 masks, scores = masks[~reject], scores[~reject]
+            if intersections[~reject].any():
+                # Keep the raw SAM2 masks for diagnostics. Only the clipped masks may enter
+                # geometry, semantic features or the tracker.
+                if masks is sam2_masks:
+                    masks = masks.copy()
+                masks &= ~person_mask
             timings["person_filter"] = (perf_counter() - started) * 1000
         values = {}
         if self.depth_config["raw"]:
@@ -166,7 +180,7 @@ class InstancePipeline:
         ids, areas = instance_id_image(masks)
         timings["instance_refinement"] = (perf_counter() - started) * 1000
         started = perf_counter()
-        clouds = {key: project_depth(depth, rgb, ids, capture.camera, self.depth_limits)
+        clouds = {key: project_depth(depth, rgb, ids, capture.camera, self.depth_limits, exclude=person_mask)
                   for key, depth in values.items()}
         timings["projection"] = (perf_counter() - started) * 1000
 

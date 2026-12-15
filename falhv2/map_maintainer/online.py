@@ -21,7 +21,7 @@ from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.map_maintainer.storage.fast_writer import reset_dual_map_storage
 from falhv2.paths import resolve_path
-from falhv2.robot_adapter.stream import decode_rgbd_pose, decode_slam_grid
+from falhv2.robot_adapter.stream import decode_rgbd_pose, decode_slam_grid, receive_stream_parts
 
 
 def _subscribe(endpoint: str, topics: tuple[bytes, ...]) -> zmq.Socket:
@@ -53,7 +53,7 @@ def _object_loop(
                 while not stop.is_set() and not receiver_stop.is_set():
                     if not socket.poll(100):
                         continue
-                    parts = socket.recv_multipart()
+                    parts = receive_stream_parts(socket)
                     if parts[0] == b"slam.grid":
                         try:
                             new_grid = decode_slam_grid(parts)
@@ -117,8 +117,13 @@ def _snapshot_loop(
         while not stop.is_set() and (max_frames is None or processed < max_frames):
             if not socket.poll(200):
                 continue
+            parts = receive_stream_parts(socket)
+            # Drain the stream, but avoid converting full images for an empty plan.
+            # Bounded runs still count only successfully decoded frames.
+            if max_frames is None and not maintainer.has_views():
+                continue
             try:
-                frame = decode_rgbd_pose(socket.recv_multipart())
+                frame = decode_rgbd_pose(parts)
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
             maintainer.on_frame(frame)

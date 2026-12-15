@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import threading
 import time
 import msgpack
 import zmq
+
+from .stream import receive_stream_parts
 
 
 class AdapterTelemetry:
@@ -26,7 +29,7 @@ class AdapterTelemetry:
         self._stop.set()
         self._thread.join(timeout=2.0)
 
-    def _ingest(self, parts: list[bytes]) -> None:
+    def _ingest(self, parts: Sequence[bytes | memoryview]) -> None:
         if len(parts) < 2:
             return
         try:
@@ -60,4 +63,4 @@ class AdapterTelemetry:
             while not self._stop.is_set():
                 if not socket.poll(200):
                     continue
-                self._ingest(socket.recv_multipart())
+                self._ingest(receive_stream_parts(socket))

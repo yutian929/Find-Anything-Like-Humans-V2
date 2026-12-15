@@ -28,6 +28,7 @@ class DepthCloud:
     rgb: np.ndarray
     instance_ids: np.ndarray
     pixel_indices: np.ndarray
+    valid_depth: np.ndarray
 
 
 @lru_cache(maxsize=8)
@@ -72,18 +73,23 @@ def _world_points(depth, valid_pixels, camera):
     return xyz
 
 
-def project_depth(depth_m, rgb, ids, camera: Camera, limits_m) -> DepthCloud:
+def project_depth(depth_m, rgb, ids, camera: Camera, limits_m, *, exclude=None) -> DepthCloud:
     """Use the same valid pixels to sample XYZ, RGB and instance IDs."""
     if depth_m.shape != ids.shape or depth_m.shape != rgb.shape[:2]:
         raise ValueError("Depth, RGB and mask dimensions must match")
     lo, hi = limits_m
     depth = depth_m.ravel()
     valid = np.isfinite(depth) & (depth >= lo) & (depth <= hi)
-    pixels = np.flatnonzero(valid)
+    if exclude is not None:
+        # Exclude people from the scene cloud as well as the instance points.
+        # Preserve the original depth for occlusion checks and the raw image panel.
+        if exclude.shape != ids.shape or exclude.dtype != np.bool_:
+            raise ValueError("Point exclusion requires a boolean mask aligned to the depth image")
+    pixels = np.flatnonzero(valid if exclude is None else valid & ~exclude.ravel())
     xyz = _world_points(depth_m, pixels, camera)
     colors, labels = rgb.reshape(-1, 3), ids.ravel()
     if len(pixels) == depth.size:
         colors, labels = colors.copy(), labels.copy()
     else:
         colors, labels = colors[pixels], labels[pixels]
-    return DepthCloud(depth_m, xyz, colors, labels, pixels)
+    return DepthCloud(depth_m, xyz, colors, labels, pixels, valid.reshape(depth_m.shape))

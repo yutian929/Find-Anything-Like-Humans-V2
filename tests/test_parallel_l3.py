@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.maintainer import run_daemon
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
-from falhv2.map_maintainer.online import run_parallel_map_daemon
+from falhv2.map_maintainer.online import _snapshot_loop, run_parallel_map_daemon
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.robot_adapter.adapters.mock import MockRobotAdapter
@@ -125,6 +126,24 @@ class ParallelL3Tests(unittest.TestCase):
         self.assertEqual(len(ObjectMapStore(self.object_path).read_boxes()["boxes"]), 1)
         with sqlite3.connect(self.snapshot_path) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
+
+    def test_idle_snapshot_worker_decodes_only_after_a_plan_appears(self):
+        stop = threading.Event()
+        store = Mock()
+        store.anchor_plan_change_token.side_effect = [None, (1, 2, 3), (1, 2, 3)]
+        store.list_anchor_views.side_effect = [[], [{"position": [0., 0.], "yaw_rad": 0.,
+                                                    "station_index": 0, "yaw_index": 0}]]
+        def receive(_socket):
+            if store.list_anchor_views.call_count:
+                stop.set()
+            return [b"rgbd.pose"]
+        with patch("falhv2.map_maintainer.online._subscribe"), \
+                patch("falhv2.map_maintainer.online.receive_stream_parts", side_effect=receive), \
+                patch("falhv2.map_maintainer.online.decode_rgbd_pose") as decode:
+            decode.return_value.T_map_base = np.eye(4)
+            _snapshot_loop(self.endpoint, store, {}, stop, None)
+        decode.assert_called_once()
+        store.record_snapshot.assert_called_once()
 
     def test_matching_moving_frame_refreshes_snapshot(self):
         objects = ObjectMapStore(self.object_path)

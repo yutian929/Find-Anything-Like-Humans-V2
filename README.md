@@ -162,6 +162,8 @@ curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/
 即时检索只取当前一帧，命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，未命中时 `results` 为空。回放会话拒绝即时检索。HTTP 默认不保存图片，CLI 默认导出。
 
 > 实例建图配置位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
+
+在 `object_map.frontend.person` 中调整人体过滤。默认合并 YOLOE 人体及头、手、脚等部位的 SAM2 轮廓与独立分割器置信度达到 0.30 的人体掩码。置信度达到 0.05 的碎片，只有自身面积至少 5% 与已确认区域重合时才用于补全轮廓。碎片之间不能相互确认。轮廓向外扩展 1 像素。若新增边缘像素比相邻人体远，且实测深度差超过 `frontend.instance_geometry.depth_jump_m`（默认 0.12 米），该像素仍作为背景保留。丢弃人体候选和重叠面积超过自身 20% 的物体，其他物体仅扣除重叠像素。场景点云也排除这些像素。原始图像和分割调试视图仍可显示人，既有实例不会被追溯清除。
 >
 > **常用启动选项**：
 > - `bash falhv2.sh up --no-api` 本次关闭检索 API，`--api` 可强制启动。也可以在独立终端运行 `falhv2 api-serve`。

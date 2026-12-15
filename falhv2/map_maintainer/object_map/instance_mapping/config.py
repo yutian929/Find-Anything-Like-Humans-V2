@@ -162,6 +162,18 @@ def load_config(values: dict, *, models_dir=None):
     frontend["yolo"]["weights"] = weight("yoloe")
     frontend["sam2"]["model_path"] = weight("sam2")
     frontend["person"]["weights"] = weight("person")
+    person = frontend["person"]
+    if person["enabled"]:
+        padding = person.get("padding_px", 0)
+        if type(padding) is not int or padding < 0:
+            raise ValueError("frontend.person.padding_px must be a nonnegative integer")
+        yolo = person["yolo"]
+        for key in ("confidence", "fragment_confidence", "fragment_min_overlap"):
+            if key in yolo and (type(yolo[key]) not in (float, int) or not 0 < yolo[key] <= 1):
+                raise ValueError(f"frontend.person.yolo.{key} must be in (0, 1]")
+        threshold = person["overlap_threshold"]
+        if type(threshold) not in (float, int) or not 0 <= threshold <= 1:
+            raise ValueError("frontend.person.overlap_threshold must be in [0, 1]")
     depth["lingbot_engines"] = {
         size: resolve_model_path(engine, models_dir=models_dir) for size, engine in engines.items()
     }

@@ -370,8 +370,8 @@ def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettin
                     raw_depth_m: np.ndarray | None = None,
                     depth_agreement_limits: tuple[float, float] | None = None) -> list[CleanInstance]:
     """Filter on the image grid and reuse the projected XYZ of the surviving pixels."""
-    valid = np.zeros(ids.shape, dtype=bool)
-    valid.ravel()[cloud.pixel_indices] = True
+    # People may occlude a nearby object even though their own XYZ is excluded.
+    valid = cloud.valid_depth
     keep = _supported_pixels(cloud.depth_m, ids, valid, settings)
     rows = np.flatnonzero(keep.ravel()[cloud.pixel_indices])
     if not rows.size:

@@ -35,6 +35,15 @@ def as_rigid_transform(matrix: Any, name: str = "transform") -> np.ndarray:
     return out
 
 
+def camera_in_base(T_map_base: np.ndarray, T_map_camera: np.ndarray) -> np.ndarray:
+    """Express two rigid TF poses in the base frame without a general matrix solve."""
+    base_from_map = T_map_base[:3, :3].T
+    relative = np.eye(4, dtype=np.float64)
+    relative[:3, :3] = base_from_map @ T_map_camera[:3, :3]
+    relative[:3, 3] = base_from_map @ (T_map_camera[:3, 3] - T_map_base[:3, 3])
+    return relative
+
+
 def base_xy_yaw_from_transform(T_map_base: np.ndarray) -> tuple[float, float, float]:
     T = as_rigid_transform(T_map_base, "T_map_base")
     x, y = float(T[0, 3]), float(T[1, 3])

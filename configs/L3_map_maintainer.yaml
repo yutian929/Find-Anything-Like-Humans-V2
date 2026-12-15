@@ -38,9 +38,13 @@ object_map:
     person:
       enabled: true
       overlap_threshold: 0.20
+      padding_px: 1  # Leave deeper background beyond instance_geometry.depth_jump_m intact.
       yolo:
         image_size: 640
         confidence: 0.30
+        # A weaker mask may extend a confirmed person, never start one.
+        fragment_confidence: 0.05
+        fragment_min_overlap: 0.05
         iou_threshold: 0.70
         max_people: 10
     depth:

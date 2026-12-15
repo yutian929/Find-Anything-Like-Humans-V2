@@ -1,6 +1,7 @@
 """Subprocess lifecycle manager for the L2 ROS2 RGB-D + SLAM OccupancyGrid bridge."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -62,7 +63,11 @@ class Ros2BridgeProcess:
             rmw_implementation=str(self.cfg.get("rmw_implementation", "rmw_fastrtps_cpp")),
             fastdds_profile=self.cfg.get("fastdds_profile", DEFAULT_FASTDDS_PROFILE),
         )
-        self.process = subprocess.Popen(cmd, start_new_session=True)
+        # Tiny per-frame transforms do not warrant a BLAS worker pool on the L2.
+        # Keep the limit local to this process, independent of model import order.
+        self.process = subprocess.Popen(
+            cmd, start_new_session=True, env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
+        )
 
     def check(self) -> None:
         if self.process is not None and self.process.poll() is not None:
