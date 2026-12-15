@@ -133,18 +133,20 @@ def load_config(values: dict, *, models_dir=None):
     def weight(key):
         return resolve_model_path(weights[key], models_dir=models_dir)
 
-    engines = weights["lingbot_depth"]
-    if not engines or any(not re.fullmatch(r"[1-9]\d*x[1-9]\d*", size) for size in engines):
+    depth = frontend["depth"]
+    if type(depth.get("fuse_observations", False)) is not bool:
+        raise ValueError("frontend.depth.fuse_observations must be boolean")
+    if not all(type(depth.get(k)) is bool for k in ("raw", "repaired")) or not (depth["raw"] or depth["repaired"]):
+        raise ValueError("Enable frontend.depth.raw or frontend.depth.repaired with boolean flags")
+    engines = weights.get("lingbot_depth") if depth["repaired"] else {}
+    if depth["repaired"] and (not engines or any(not re.fullmatch(r"[1-9]\d*x[1-9]\d*", size) for size in engines)):
         raise ValueError("weights.lingbot_depth must map WIDTHxHEIGHT to engine paths")
     frontend["yolo"]["weights"] = weight("yoloe")
     frontend["sam2"]["model_path"] = weight("sam2")
     frontend["person"]["weights"] = weight("person")
-    depth = frontend["depth"]
     depth["lingbot_engines"] = {
         size: resolve_model_path(engine, models_dir=models_dir) for size, engine in engines.items()
     }
-    if depth["repaired"] is not True:
-        raise ValueError("The instance map requires frontend.depth.repaired")
 
     for key in ("textregion", "textregion_detail"):
         options = config[key]

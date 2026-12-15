@@ -3,10 +3,12 @@
 from collections import deque
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from ..frontend.rgbd import camera_rays
 from ..models import Frame, Observation
+from .planar_motion import depth_residual
 from .shape import axes
 
 
@@ -35,6 +37,173 @@ def body_cleared(xyz, measured, rows, box):
 class ClearanceHistory:
     revision: int
     samples: deque = field(default_factory=deque)
+
+
+def comparable_view(track, frame, config):
+    horizon = config.removal_evidence_window_s or config.absence_reset_s
+    reference = track.first_negative_ns or frame.stamp_ns
+    if frame.stamp_ns - reference > horizon * 1e9:
+        reference = frame.stamp_ns
+    forward = track.last_view.forward
+    return (0 < reference - track.last_seen_ns <= 2 * horizon * 1e9
+            and forward is not None and forward @ frame.T_map_camera[:3, 2] > .9998
+            and np.linalg.norm(frame.T_map_camera[:3, 3] - track.last_view.observer) <= .10)
+
+
+def clear_after_turn(track, projected, frame, far, count, config):
+    """Require free space around projected samples after a large camera turn.
+
+    At opposite image edges a small pose or depth registration error can put an entire
+    thin silhouette on the background. Holes and person pixels cannot certify clearance.
+    """
+    forward = track.last_view.forward
+    if (not config.protect_distinct_views or forward is None
+            or (forward @ frame.T_map_camera[:3, 2] >= .94
+                and np.linalg.norm(track.last_view.observer-frame.T_map_camera[:3, 3]) < .45)):
+        return True
+    depth = frame.raw_depth
+    radius = max(2, int(round(.018 * frame.K[0, 0])))
+    y, x = np.divmod(projected.pixels[far], depth.shape[1])
+    x0, y0 = max(0, x.min() - radius), max(0, y.min() - radius)
+    roi = np.s_[y0:y.max()+radius+1, x0:x.max()+radius+1]
+    raw = depth[roi]
+    usable = np.isfinite(raw) & (raw > .1)
+    if frame.person_mask is not None:
+        usable &= ~frame.person_mask[roi].astype(bool)
+    kernel = np.ones((2*radius+1, 2*radius+1), np.uint8)
+    nearest = cv2.erode(np.where(usable, raw, 0).astype(np.float32), kernel,
+                        borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    z = projected.depth[far]
+    clear = nearest[y-y0, x-x0] - z > .065 + .016 * z**2
+    return clear.sum() >= max(config.min_depth_samples, .45 * count)
+
+
+def confirmed_background(track, projected, frame, previous, backed, delta, evidence, config):
+    """Corroborate a full RGB-D vacancy with raw rays from a preceding partial view."""
+    hint = getattr(frame, "depth_hint", None)
+    # Rotation exposes the original background too. Leave possible rotating
+    # planes to the pose verifier even before their first pivot is resolved.
+    if (hint is None or track.articulation is not None or previous is None
+            or track.last_seen_ns >= previous.stamp_ns
+            or not config.absence_interval_s <= (frame.stamp_ns-previous.stamp_ns)*1e-9
+            <= (config.removal_evidence_window_s or config.absence_reset_s)/2):
+        return False
+    prior = track.presence.get('evidence')
+    compact = max(track.box.size) < .25
+    if prior != evidence['evidence'] and not ((compact or config.refresh_surfaces) and prior == 'insufficient_depth'):
+        return False
+    count = evidence['valid']
+    # A nearly complete change of appearance with no retained surface can
+    # compensate for a few quantized edge rays on a small instance. Still
+    # require both depth sources and consistent background in another frame.
+    changed = evidence['changed']
+    strong_color = evidence.get('retained') == 0 and changed >= .82 * count
+    required = .75 if strong_color else .80
+    if compact and (evidence['passed'] < required * count or evidence['changed'] < .55*count):
+        return False
+    margin = .036 + .009*projected.depth
+    z = hint.ravel()[projected.pixels]
+    agree = backed & (delta > margin) & np.isfinite(z) & (z > projected.depth+margin)
+    if agree.sum() < .80*evidence['passed']:
+        return False
+    rows = np.flatnonzero(agree)
+    prior_gap = depth_residual(track.xyz[projected.rows[rows]], previous)
+    repeated = prior_gap > margin[rows]
+    if repeated.sum() < (max(10, .35*count) if compact else .48*count):
+        return False
+    stable = repeated & (np.abs(prior_gap-delta[rows]) < .04+.008*projected.depth[rows]**2)
+    rows = rows[stable]
+    current = frame.rgb.reshape(-1, 3)[projected.pixels[rows]].astype(np.int16)
+    changed = np.max(np.abs(current-track.colors[projected.rows[rows]]), axis=1) > 35
+    return bool(changed.sum() >= max(6, .15*count if compact else .10*count)
+                and len(np.unique(projected.cells[rows[changed]])) >= (3 if compact else 8))
+
+
+def decisive_clearance(track, projected, frame, previous, observed, config):
+    """Retire an unmatched body when its new pose or the exposed background is decisive."""
+    ev = track.presence
+    kind = ev.get('evidence')
+    if (kind not in ('translated_body_cleared', 'visible_behind', 'insufficient_depth')
+            or frame.rgb is None or track.box.partial or track.articulation is not None
+            or not comparable_view(track, frame, config)):
+        return False
+    n = track.surface.measured_count
+    if kind == 'translated_body_cleared':
+        # relocated_surface_clearance has verified both extents, colour and the exposed face.
+        new = observed.get(ev['destination'])
+        return (new is not None and new.hits >= max(3, config.confirm_hits) and ev['surface_overlap'] >= .86
+                and (frame.person_mask is None or np.mean(frame.person_mask.flat[projected.pixels] != 0) < .15)
+                and ev['face_clear'] >= max(64, .20*n) and ev['retained_samples'] <= .035*n)
+    hint = getattr(frame, 'depth_hint', None)
+    if (max(track.box.size) >= .25 or track.support is not None or hint is None
+            or ev['valid'] < max(20, .85*n) or ev['nearer'] or ev['farther'] < .55*ev['valid']
+            or (frame.person_mask is not None and frame.person_mask.flat[projected.pixels].any())):
+        return False
+    z = projected.depth
+    raw = frame.raw_depth.flat[projected.pixels]
+    gap = raw-z
+    margin = .036+.009*z
+    fixed = hint.flat[projected.pixels]
+    valid = projected.measured & np.isfinite(raw) & (raw > .1)
+    free = valid & np.isfinite(fixed) & (gap > margin) & (fixed > z+margin)
+    rgb = frame.rgb.reshape(-1, 3)[projected.pixels].astype(np.int16)
+    changed = np.abs(rgb-track.colors[projected.rows].astype(np.int16)).max(axis=1) > 35
+    if (np.any(projected.measured & ~changed & (np.abs(gap) < .04))
+            or len(np.unique(projected.cells[free & changed])) < 4):
+        return False
+    return bool((free.sum() >= .88*n and (free & changed).sum() >= .50*n)
+                or (previous.get('evidence') == 'nearer_surface' and previous.get('valid') == 0
+                    and free.sum() >= .70*n and (free & changed).sum() >= .55*n
+                    and (valid & changed).sum() >= .80*n))
+
+
+def repeated_background(track, projected, frame, previous, backed, delta):
+    """Confirm that the same rays now see the same newly exposed background."""
+    rows = np.flatnonzero(backed & (delta > .036 + .009 * projected.depth))
+    if len(rows) < 100 or frame.rgb is None:
+        return False
+    prior = depth_residual(track.xyz[projected.rows[rows]], previous)
+    repeated = (prior > .036 + .009 * projected.depth[rows]) & (np.abs(prior - delta[rows]) < .055)
+    if repeated.sum() < .43 * backed.sum():
+        return False
+    rows = rows[repeated]
+    current = frame.rgb.reshape(-1, 3)[projected.pixels[rows]].astype(np.int16)
+    changes = np.max(np.abs(current - track.colors[projected.rows[rows]].astype(np.int16)), axis=1) > 35
+    return (changes.sum() >= .10 * backed.sum()
+            and len(np.unique(projected.cells[rows[changes]])) >= 8)
+
+
+def appearance_clearance(track, projected, frame, backed, far, delta, config):
+    count = int(backed.sum())
+    compact = config.fast_clearance and max(track.box.size) < .25
+    minimum = max(24, .75 * track.surface.measured_count) if compact else max(48, .48 * track.surface.measured_count)
+    if (frame.rgb is None or track.box.partial or track.support is not None
+            or (track.articulation is not None and track.articulation.side)
+            or count < max(config.min_depth_samples, minimum)
+            or far.sum() < .25 * count or not comparable_view(track, frame, config)):
+        return None
+    tolerance = .036 + .009 * projected.depth
+    passed = backed & (delta > tolerance)
+    if passed.sum() < .58 * count or (backed & (delta < -tolerance)).sum() > .23 * count:
+        return None
+    current = frame.rgb.reshape(-1, 3)[projected.pixels].astype(np.int16)
+    change = np.abs(current - track.colors[projected.rows].astype(np.int16)).max(axis=1)
+    changed = backed & (delta >= -.025) & (change > 35)
+    retained = backed & (np.abs(delta) < .04) & (change <= 25)
+    if compact and (changed.sum() < .50 * count or passed.sum() < .75 * count or far.sum() < .50 * count):
+        return None
+    if (changed.sum() < .16 * count or (passed & changed).sum() < .05 * count
+            or retained.sum() > .08 * count):
+        return None
+    if far.sum() < .33 * count and (passed.sum() < .80 * count or changed.sum() < .55 * count):
+        return None
+    pixels = np.column_stack(np.divmod(projected.pixels, frame.raw_depth.shape[1]))
+    low, high = np.quantile(pixels[backed], (.05, .95), axis=0)
+    across = np.ptp(np.quantile(pixels[changed], (.10, .90), axis=0), axis=0)
+    if np.any(across < .35 * (high - low)) or len(np.unique(projected.cells[changed])) < 4:
+        return None
+    return dict(evidence='color_depth_clearance', valid=count, farther=int(far.sum()),
+                passed=int(passed.sum()), changed=int(changed.sum()), retained=int(retained.sum()))
 
 
 def surface_clearance(track, projected, frame, delta, valid, person, config):

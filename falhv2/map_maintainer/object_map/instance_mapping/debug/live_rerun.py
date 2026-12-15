@@ -84,9 +84,16 @@ class LiveRerun(RerunVisualizer):
                                                               colormap=views.depth_colormap,
                                                               depth_range=views.depth_range_m))
         if views.repaired_depth:
-            self.stream.log("/camera/repaired_depth", rr.DepthImage(result.clouds["repaired"].depth_m, meter=1.0,
-                                                                   colormap=views.depth_colormap,
-                                                                   depth_range=views.depth_range_m))
+            cloud = result.clouds.get("repaired")
+            depth = cloud.depth_m if cloud is not None else getattr(result, "depth_hint", None)
+            if depth is None:
+                depth = getattr(frame, "depth_hint", None)
+            if depth is None or getattr(result, "summary", {}).get("depth_sensor_fallback", False):
+                # Rerun retains the last value across frames unless explicitly cleared.
+                self.stream.log("/camera/repaired_depth", rr.Clear(recursive=False))
+            else:
+                self.stream.log("/camera/repaired_depth", rr.DepthImage(
+                    depth, meter=1.0, colormap=views.depth_colormap, depth_range=views.depth_range_m))
         if views.yoloe:
             self._image("/camera/yoloe", result.rgb)
             proposals = result.proposals
@@ -111,12 +118,16 @@ class LiveRerun(RerunVisualizer):
                         rr.Pinhole(image_from_camera=frame.K, resolution=[width, height],
                                    camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.22))
         if self.frame_count % self.options.scene_every == 0:
-            cloud = result.clouds["repaired"]
-            samples = cloud.pixel_indices
-            stride = self.options.scene_stride
-            keep = ((samples % width) % stride == 0) & ((samples // width) % stride == 0)
-            rgb = (cloud.rgb[keep].astype(np.uint16) * 3 // 5).astype(np.uint8)
-            self.stream.log("/map/context", rr.Points3D(cloud.xyz[keep], colors=rgb, radii=self.point_radius_m * 0.55))
+            cloud = result.clouds.get("repaired", result.clouds.get("raw"))
+            if cloud is None:
+                self.stream.log("/map/context", rr.Clear(recursive=False))
+            else:
+                samples = cloud.pixel_indices
+                stride = self.options.scene_stride
+                keep = ((samples % width) % stride == 0) & ((samples // width) % stride == 0)
+                rgb = (cloud.rgb[keep].astype(np.uint16) * 3 // 5).astype(np.uint8)
+                self.stream.log("/map/context", rr.Points3D(
+                    cloud.xyz[keep], colors=rgb, radii=self.point_radius_m * 0.55))
         observations = frame.observations
         if not observations:
             self.stream.log("/map/observed", rr.Clear(recursive=True))

@@ -166,6 +166,7 @@ class Reading(NamedTuple):
     angle: float
     bands: tuple[int, int]
     score: float
+    stable_remainder: bool = True
 
 
 @dataclass
@@ -174,7 +175,7 @@ class DepthReference:
     K: np.ndarray
     T_map_camera: np.ndarray
     stamp_ns: int
-    person_mask: None = None
+    person_mask: np.ndarray | None = None
 
     @classmethod
     def capture(cls, frame, face):
@@ -220,6 +221,10 @@ def measure(face, frame, prior_side=0, prior_angle=0., reference=None):
     # A few noisy cells or a missing image border cannot establish a body.
     static = supported & ~displaced
     partial = max(static[:lo].sum(), static[hi:].sum()) >= 3
+    # Keep the angle even when a partial turn is ambiguous. A later full-height
+    # measurement may corroborate the angle without corroborating the split.
+    stable = supported & (same.sum(axis=1) >= .70 * known.sum(axis=1))
+    stable_remainder = not partial or max(stable[:lo].sum(), stable[hi:].sum()) >= 3
     lower, upper = (-.5, .5) if not partial else ((lo - .15) / _ROWS - .5, (hi + .15) / _ROWS - .5)
     center = face.origin.copy()
     center[2] += .5 * (lower + upper) * face.height
@@ -246,11 +251,19 @@ def measure(face, frame, prior_side=0, prior_angle=0., reference=None):
     score, side, angle, ref = max(options)
     if score < .47 or score < ref + .08 or abs(angle) < np.deg2rad(8):
         return None
-    return Reading(side, angle, (lo, hi) if partial else (0, _ROWS), score)
+    return Reading(side, angle, (lo, hi) if partial else (0, _ROWS), score, stable_remainder)
 
 
 def _rotate(points, pivot, angle):
     return (points - pivot) @ axes(angle).T + pivot
+
+
+def published_cloud(track):
+    motion = getattr(track, 'articulation', None)
+    interior = getattr(motion, 'interior', None)
+    if interior is None or not motion.angle:
+        return track.xyz, track.colors
+    return np.vstack((track.xyz, interior[0])), np.vstack((track.colors, interior[1]))
 
 
 @dataclass
@@ -266,6 +279,202 @@ class FaceMotion:
     reference: DepthReference | None = field(default=None, repr=False)
     moving_points: np.ndarray | None = field(default=None, repr=False)
     point_surface: object = field(default=None, repr=False)
+    interior: tuple | None = field(default=None, repr=False)
+    interior_reference: tuple | None = field(default=None, repr=False)
+
+    def returned_to_reference(self, frame):
+        lower, upper = self.bands
+        rest = self.face.samples[lower:upper]
+        moved = _rotate(rest, self.pivot, self.angle)
+        separated = np.linalg.norm(moved - rest, axis=2) > .14
+        residual = depth_residual(rest, frame)
+        old = depth_residual(moved, frame)
+        distance = np.linalg.norm(self.face.origin - frame.T_map_camera[:3, 3])
+        tolerance = .025 + .005 * distance**2
+        known = separated & np.isfinite(residual)
+        same = known & (np.abs(residual) < tolerance)
+        through = separated & (old > tolerance + .04)
+        return (same.sum() >= max(12, .70 * known.sum(), .35 * separated.sum())
+                and through.sum() >= max(10, .40 * separated.sum())
+                and (same.sum(axis=1) >= 2).sum() >= 3
+                and (through.sum(axis=1) >= 2).sum() >= 3)
+
+    def closing_pose(self, frame):
+        """Resolve small angles at a known pivot, including short partial panels."""
+        samples = self.face.samples[slice(*self.bands)]
+        distance = np.linalg.norm(self.face.origin - frame.T_map_camera[:3, 3])
+        tolerance = min(.085, .025 + .005 * distance**2)
+        previous = _rotate(samples, self.pivot, self.angle)
+        at_old = depth_residual(previous, frame)
+        rest = depth_residual(samples, frame)
+        same = np.abs(rest) < tolerance
+        separated = np.linalg.norm(previous - samples, axis=2) > 1.6 * tolerance
+        beyond = separated & (at_old > 1.4 * tolerance)
+        if (same.mean() >= .85 and beyond.sum() >= max(8, .50 * separated.sum())
+                and (beyond.sum(axis=1) >= 2).sum() >= 3):
+            return Reading(0, 0., (0, _ROWS), 1.)
+        if not self.whole or abs(self.angle) < np.deg2rad(12.):
+            return None
+        # Compare measured support across the entire face. Use one denominator
+        # for all poses, so an edge-on or occluded pose gets no free votes.
+        baseline = (np.abs(at_old) < tolerance).sum()
+        if same.mean() >= .45 and same.sum() >= baseline + .18 * same.size and beyond.sum() >= 10:
+            closed = Reading(0, 0., (0, _ROWS), 1.)
+        else:
+            closed = None
+        if baseline > .48 * same.size:
+            return None
+        angles = np.sign(self.angle) * np.deg2rad(np.arange(12, 29, 4))
+        poses = np.stack([_rotate(samples, self.pivot, angle) for angle in angles])
+        depth = depth_residual(poses, frame)
+        support = np.abs(depth) < tolerance
+        counts = support.sum(axis=(1, 2))
+        idx = counts.argmax()
+        if (counts[idx] >= max(.28 * same.size, same.sum() + .15 * same.size, baseline + .15 * same.size)
+                and (support[idx].sum(axis=1) >= 2).sum() >= 4
+                and (support[idx].sum(axis=0) >= 2).sum() >= 5
+                and (rest < -1.4 * tolerance).sum() >= .20 * same.size):
+            return Reading(self.side, angles[idx], self.bands, counts[idx] / same.size)
+        return closed
+
+    def mixed_reference_view(self, view, frame):
+        """Defer a deep, unresolved mask spanning a known panel and its background."""
+        face = self.face
+        box = view.observation.box
+        if (min(box.size[:2]) < .35 * face.width or box.size[2] < .70 * face.height
+                or box.size[2] > 1.30 * face.height):
+            return False
+        half = .5 * face.width * np.abs(face.tangent)
+        half[2] = .5 * face.height
+        bounds = _pixel_bounds(frame, face.origin-half, face.origin+half)
+        if bounds is None:
+            return False
+        x0,y0,x1,y1 = bounds
+        left,top,right,bottom = view.observation.mask_bbox
+        overlap = max(0,min(x1,right)-max(x0,left)) * max(0,min(y1,bottom)-max(y0,top))
+        if overlap < .65 * max((x1-x0)*(y1-y0), (right-left)*(bottom-top)):
+            return False
+        pts = view.surface.measured_xyz - face.origin
+        normal = np.array([-face.tangent[1], face.tangent[0], 0.])
+        depth = np.abs(pts @ normal)
+        along = np.abs(pts @ face.tangent)
+        edge = (depth < .18) & (along > .25 * face.width) & (along < .65 * face.width)
+        return (edge.sum() >= 12 and np.ptp(pts[edge, 2]) > .45 * face.height
+                and (depth > .24 * face.width).sum() > .12 * len(pts))
+
+    def explains_panel(self, view):
+        if not self.side or not self.verified:
+            return False
+        points = view.surface.measured_xyz
+        face = self.face
+        if not self.whole:
+            return self._covers_opening_and_leaf(points, view.observation.box)
+        if len(points) < 30 or view.observation.box.diagonal < .65 * face.box.diagonal:
+            return False
+        relative = points - face.origin
+        normal = np.array([-face.tangent[1], face.tangent[0], 0.])
+        along = relative @ face.tangent
+        fits = ((np.abs(relative @ normal) < .095) & (np.abs(along) < .56 * face.width)
+                & (np.abs(relative[:, 2]) < .55 * face.height))
+        box = view.observation.box
+        if (self.angle and np.linalg.norm(box.center - face.origin) < .24 * face.width
+                and .85 < box.size[2] / face.height < 1.15
+                and .80 < max(box.size[:2]) / face.width < 1.2
+                and np.mean(np.abs(along) < .58 * face.width) > .8):
+            return True
+        return (fits.mean() > .55 and np.ptp(along[fits]) > .48 * face.width
+                and np.ptp(relative[fits, 2]) > .48 * face.height)
+
+    def _covers_opening_and_leaf(self, points, box):
+        """A single mask spanning the moving panel and the exposed recess is a composite view."""
+        if abs(self.angle) < np.deg2rad(25) or len(points) < 60:
+            return False
+        part = self.part_box()
+        width, _, height = part.size
+        if box.size[2] < .6 * height or max(box.size[:2]) < .75 * width:
+            return False
+        # Require separated, vertically distributed measurements on both sides of the
+        # reference face. An object seen through the opening alone must stay independent.
+        face = self.face
+        normal = np.array([-face.tangent[1], face.tangent[0], 0.])
+        if (part.center - face.origin) @ normal < 0:
+            normal *= -1
+        depth = (points - face.origin) @ normal
+        along = (points - face.origin) @ face.tangent
+        at_height = np.abs(points[:, 2] - part.center[2]) < .65 * height
+        local = (points - part.center) @ axes(part.yaw)
+        leaf = (at_height & (depth > .10) & (np.abs(local[:, 0]) < .65 * width)
+                & (np.abs(local[:, 1]) < min(.15, .26 * width)))
+        inside = (at_height & (depth < -.08) & (depth > -min(.9, 1.3 * width))
+                  & (np.abs(along) < .62 * width))
+        if leaf.sum() < .12 * len(points) or inside.sum() < .12 * len(points):
+            return False
+        return ((leaf | inside).mean() >= .58 and np.ptp(along[inside]) > .45 * width
+                and np.ptp(points[inside, 2]) > .45 * height
+                and np.ptp(points[leaf, 2]) > .45 * height)
+
+    def update_interior(self, frame, voxel, max_gap_s):
+        if self.whole or not self.angle:
+            self.interior_reference = self.interior = None
+            return False
+        if frame.rgb is None or abs(self.angle) < np.deg2rad(25):
+            return False
+        face = self.face
+        lower, upper = self.bands
+        samples = face.samples[lower:upper]
+        roi = _pixel_bounds(frame, samples.min(axis=(0, 1)), samples.max(axis=(0, 1)))
+        if roi is None:
+            return False
+        left, top, right, bottom = roi
+        depth = frame.raw_depth[top:bottom, left:right]
+        valid = np.isfinite(depth) & (depth > .1)
+        if frame.person_mask is not None:
+            valid &= ~frame.person_mask[top:bottom, left:right].astype(bool)
+        for observation in frame.observations:
+            if observation.box is not None and observation.box.diagonal < .60 * face.box.diagonal:
+                x0, y0, x1, y1 = observation.mask_bbox
+                valid[max(0, y0-top):max(0, y1-top), max(0, x0-left):max(0, x1-left)] = False
+        rows, cols = np.nonzero(valid)
+        pose = frame.T_map_camera
+        rays = camera_rays(cols + left, rows + top, frame.K) @ pose[:3, :3].T
+        relative = pose[:3, 3] - face.origin
+        normal = np.array([-face.tangent[1], face.tangent[0], 0.])
+        if relative @ normal > 0:
+            normal *= -1
+        if relative @ normal >= -.15:
+            return False
+        crossing = relative - rays * ((relative @ normal) / np.maximum(rays @ normal, .001))[:, None]
+        points = relative + rays * depth[rows, cols, None]
+        behind = points @ normal
+        inside = (behind > .09) & (behind < min(.85, 1.2 * face.width))
+        for locations in (crossing, points):
+            heights = locations[:, 2] / face.height + .5
+            inside &= ((np.abs(locations @ face.tangent) < .47 * face.width)
+                       & (heights > lower / _ROWS) & (heights < upper / _ROWS))
+        xyz = (points[inside] + face.origin).astype(np.float32)
+        colors = frame.rgb[rows[inside] + top, cols[inside] + left]
+        cells, indices = np.unique(np.floor(xyz / voxel).astype(np.int32), axis=0, return_index=True)
+        previous = self.interior_reference
+        self.interior_reference = frame.stamp_ns, set(map(tuple, cells))
+        if previous is None or frame.stamp_ns - previous[0] > max_gap_s * 1e9:
+            # At low frame rates there may be a single unobstructed exposure.
+            # Export only measured returns supported by a second range estimate.
+            if getattr(frame, "depth_hint", None) is None or len(indices) < 80:
+                return False
+            yy, xx = rows[inside][indices], cols[inside][indices]
+            estimate = frame.depth_hint[yy+top, xx+left]
+            z = depth[yy, xx]
+            good = np.isfinite(estimate) & (np.abs(z-estimate) < .022+.012*z)
+            if good.sum() < max(60, .45*len(indices)):
+                return False
+            stable = indices[good]
+        else:
+            stable = indices[[tuple(cell) in previous[1] for cell in cells]]
+        if len(stable) < 12:
+            return False
+        selected = stable[::max(1, int(np.ceil(len(stable) / 512)))]
+        self.interior = xyz[selected], colors[selected]
+        return True
 
     @property
     def whole(self):
@@ -347,8 +556,45 @@ class FaceMotion:
         error = .025 + .005 * max(distance, current_range)**2
         return np.count_nonzero(np.abs(residual[seen]) > error) >= .55 * seen.sum()
 
-    def observe(self, frame, track, result, *, max_gap_s=1.8):
+    def verified_swing(self, frame, reading):
+        """Check both poses against both depth images before accepting a brief turn."""
+        ref = self.reference
+        if (not self.verified or self.angle or ref is None or not reading.side
+                or reading.score < .72 or not 0 < frame.stamp_ns - ref.stamp_ns <= 8_500_000_000
+                or (self.side and (not self.whole or reading.side != self.side))
+                or (reading.bands != (0, _ROWS) and reading.stable_remainder)):
+            return False
+        face = self.face
+        pivot = face.origin + .5 * reading.side * face.width * face.tangent
+        rest = face.samples
+        moved = _rotate(rest, pivot, reading.angle)
+        distance = np.linalg.norm(face.origin - frame.T_map_camera[:3, 3])
+        tolerance = min(.10, .025 + .005 * distance**2)
+        # A newly visible plane must occupy previously empty space. Across
+        # the old face, look for loss of the original surface as well.
+        at_target = depth_residual(moved, frame)
+        agrees = np.abs(at_target) < tolerance
+        appeared = agrees & (depth_residual(moved, ref) > tolerance + .02)
+        changed = ((np.abs(depth_residual(rest, ref)) < tolerance + .04)
+                   & (depth_residual(rest, frame) < -tolerance - .02))
+        return (agrees.sum() >= max(.58 * rest.shape[0] * rest.shape[1], .68 * np.isfinite(at_target).sum())
+                and changed.sum() >= 30 and appeared.sum() >= 30
+                and (appeared.sum(axis=1) >= 2).sum() >= 7
+                and (appeared.sum(axis=0) >= 3).sum() >= 4)
+
+    def observe(self, frame, track, result, *, max_gap_s=1.8, verify_pose_changes=False):
         reading = measure(self.face, frame, self.side, self.angle, self.reference)
+        returned = self.angle != 0 and self.returned_to_reference(frame)
+        corroborated = False
+        if (verify_pose_changes and self.angle and (returned or reading is None or not reading.side or
+                (abs(self.angle) > np.deg2rad(30) and abs(reading.angle) < np.deg2rad(26)))):
+            pose = self.closing_pose(frame)
+            if pose is not None:
+                reading = pose
+                returned = not pose.side
+                corroborated = True
+        if returned:
+            reading = Reading(0, 0., (0, _ROWS), 1.)
         if reading is None:
             return False
         stamp = frame.stamp_ns
@@ -356,12 +602,28 @@ class FaceMotion:
         gap, self.pending_ns = stamp - self.pending_ns, stamp
         if not self.verified and reading.side:
             return False
-        if (previous is None or gap > max_gap_s * 1e9 or previous.side != reading.side
-                or abs(previous.angle - reading.angle) > np.deg2rad(8.) + 0.8 * gap * 1e-9):
+        if verify_pose_changes and not self.side and reading.side and self.reference is not None:
+            # Lateral depth registration bias near the image edge can look
+            # like a rotating face after a camera turn. Wait for a comparable
+            # reference before declaring an object's first mechanical pivot.
+            prior, now = self.reference.T_map_camera, frame.T_map_camera
+            if (prior[:3, 2] @ now[:3, 2] < .9994
+                    or np.linalg.norm(prior[:3, 3] - now[:3, 3]) > .10):
+                self.pending = None
+                return False
+        swing = verify_pose_changes and self.verified_swing(frame, reading)
+        if swing:
+            self.side = reading.side
+            self.bands = (0, _ROWS)
+        consistent = (previous is not None and gap <= max_gap_s * 1e9 and previous.side == reading.side
+                      and abs(previous.angle - reading.angle) <= np.deg2rad(8.) + .8 * gap * 1e-9)
+        if not (returned or swing or corroborated or consistent):
             return False
         if (reading.side == 0 and (self.reference is None or
                 frame.stamp_ns - self.reference.stamp_ns > 1_000_000_000)):
-            self.reference = DepthReference.capture(frame, self.face)
+            if (not verify_pose_changes or self.reference is None or self.side
+                    or np.isfinite(depth_residual(self.face.samples, frame)).mean() >= .75):
+                self.reference = DepthReference.capture(frame, self.face)
         if not self.verified:
             self.verified = True
             result.changed_tracks.add(track.local_track_id)
@@ -372,10 +634,13 @@ class FaceMotion:
         if not self.side:
             if min(reading.score, previous.score) < .60 or not self.changed_since_reference(frame, reading.bands):
                 return False
-            self.side = reading.side
             # Both views must support the same stationary remainder. The
             # union keeps brief occlusion from shrinking the moving face.
-            self.bands = min(previous.bands[0], reading.bands[0]), max(previous.bands[1], reading.bands[1])
+            bands = min(previous.bands[0], reading.bands[0]), max(previous.bands[1], reading.bands[1])
+            if bands != (0, _ROWS) and not reading.stable_remainder:
+                return False
+            self.side = reading.side
+            self.bands = bands
         delta = reading.angle - self.angle
         self.angle = reading.angle
         old = track.surface
@@ -423,8 +688,14 @@ def update_faces(tracks, projections, frame, result, config, project, motion_gap
                 continue
             motion = track.articulation = FaceMotion(face)
         revision = track.geometry_revision
-        if motion.observe(frame, track, result, max_gap_s=max(config.absence_reset_s, motion_gap_s)):
+        gap = max(config.absence_reset_s, motion_gap_s)
+        if motion.observe(frame, track, result, max_gap_s=gap, verify_pose_changes=config.verify_pose_changes):
             managed.add(local_id)
+        if motion.update_interior(frame, config.voxel_m, gap):
+            track.geometry_revision += 1
+            track.box_fitted_revision = track.geometry_revision
+            result.changed_tracks.add(local_id)
+            result.events.append(dict(type='interior_updated', track=track.key, points=len(motion.interior[0])))
         if track.geometry_revision != revision:
             projections[local_id] = project(track.surface, frame)
     return managed

@@ -6,7 +6,7 @@ from .observed_geometry import _different_surface_color, _mutual_overlap
 from .shape import covers_extent
 
 
-def _broad_face_cleared(points, far, available, noise):
+def _broad_face_cleared(points, far, available, noise, *, confirmed_translation=False):
     """Fit the face seen through by the sensor and check its entire visible footprint."""
     cleared = points[far]
     if len(cleared) < 24:
@@ -22,7 +22,10 @@ def _broad_face_cleared(points, far, available, noise):
         center = np.median(cleared, axis=0)
     face = np.abs((points - center) @ axes[:, 0]) <= noise
     passed = face & far
-    if passed.sum() < max(24, .75 * far.sum(), .80 * (face & available).sum(), .28 * available.sum()):
+    # A repeated landing can cover some of the original body. Still demand a broad,
+    # mostly vacated face and independent measurements at the destination.
+    fraction = .25 if confirmed_translation else .28
+    if passed.sum() < max(24, .75 * far.sum(), .80 * (face & available).sum(), fraction * available.sum()):
         return None
     tangents = (points - center) @ axes[:, 1:]
     occupied = np.quantile(tangents[face], (.05, .95), axis=0)
@@ -61,7 +64,10 @@ def relocated_surface_clearance(track, projected, frame, arrivals, available, fa
         overlap = _mutual_overlap(track.surface, new.surface, .055, offset, measured=True)
         if overlap < .78:
             continue
-        face = _broad_face_cleared(track.xyz[projected.rows], far, available, .040)
+        repeated = (config.fast_clearance and overlap >= .84 and track.negative_hits > 0
+                    and track.presence.get("destination") == new.key)
+        face = _broad_face_cleared(track.xyz[projected.rows], far, available, .040,
+                                   confirmed_translation=repeated)
         if face is None:
             continue
         # Reject a component still visible outside the foreground. Near a floor

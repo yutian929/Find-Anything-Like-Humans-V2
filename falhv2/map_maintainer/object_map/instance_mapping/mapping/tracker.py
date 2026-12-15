@@ -1,6 +1,7 @@
 """Coordinate instance identity, presence, motion and publication across frames."""
 
-from collections import deque
+from collections import Counter, deque
+from dataclasses import replace
 from math import sqrt
 
 import numpy as np
@@ -17,10 +18,13 @@ from .observed_geometry import (
     _different_surface_color, _fit_box, _free_space, _mutual_overlap, _order_depth_pixels, _project,
     _projections, _subset, _translated, _views, _visible_outside_mask, _voxel_indices, _voxel_rows,
 )
-from .planar_motion import update_faces
+from .motion_pair import confirmed_landings, paired_moves
+from .outline import extend_outline
+from .planar_motion import DepthReference, update_faces
 from .presence import (
-    body_cleared, exposed_support_clearance, remember_thin_observation, repaired_surface_clearance,
-    surface_clearance, thin_removal_evidence,
+    appearance_clearance, body_cleared, clear_after_turn, comparable_view, exposed_support_clearance,
+    remember_thin_observation, repaired_surface_clearance, repeated_background,
+    surface_clearance, thin_removal_evidence, confirmed_background, decisive_clearance,
 )
 from .reference_features import (
     _MAX_SEMANTIC_VIEWS, _keep_reference, _merge_features, _normalized, _reference_confidences,
@@ -36,6 +40,7 @@ from .surface_fusion import (
 from .surface_updates import MeasuredSurfaceMap
 from .track_state import Track, TrackerConfig, Update, _Pair, _Projected, _Surface, _View
 from .view_surface import AdaptiveSurfaceMap, ViewSurfaceMap
+from .view_consistency import shared_motion, recover_compact, already_supported, refit_compact
 
 
 class MapTracker:
@@ -46,6 +51,8 @@ class MapTracker:
         self._matcher = ObservationMatcher(self.config)
         self._fusion = SurfaceFusion(self.config)
         self._frame_intervals = deque(maxlen=7)
+        self._depth_history = deque(maxlen=4 if self.config.semantic_relocation_m else 1)
+        self._recent_departures = set()
         self._motion_gap_s = .90 if self.config.move_max_gap_s is None else self.config.move_max_gap_s
         self.tracks: dict[int, Track] = {}
         self._next_track_id = 1
@@ -53,7 +60,7 @@ class MapTracker:
         self._previous_frame_ns = None
         self._last_stamp_ns = None
         self.aliases: dict[str, str] = {}
-        self._consolidation = Consolidator(self.config.voxel_m) if self.config.consolidate_instances else None
+        self._consolidation = Consolidator(self.config.voxel_m, self.config.refresh_surfaces) if self.config.consolidate_instances else None
         self._held_candidates: set[int] = set()
         mode = self.config.measured_surface_mode
         builders = {"world": MeasuredSurfaceMap, "view": ViewSurfaceMap, "auto": AdaptiveSurfaceMap}
@@ -200,6 +207,31 @@ class MapTracker:
         previous = None if moved else track.thin_reference
         track.thin_reference = remember_thin_observation(previous, observation, frame)
 
+    def _verified_return(self, view, stamp):
+        config = self.config
+        if (not config.fast_clearance or self._previous_frame_ns is None or config.confirm_deadline_s is None
+                or (stamp - self._previous_frame_ns) * 1e-9 < config.confirm_deadline_s
+                or not _clear_view(view) or view.surface.measured_fraction < .75
+                or view.surface.measured_count < max(48, config.min_depth_samples)):
+            return False
+        box = view.observation.box
+        horizon = 3 * (config.removal_evidence_window_s or config.absence_reset_s)
+        for old in self.tracks.values():
+            if (old.state != 'absent' or old.last_negative_ns is None or old.box.partial
+                    or not 0 < stamp - old.last_negative_ns <= horizon * 1e9
+                    or np.linalg.norm(box.center - old.box.center) > min(.10, .12 * old.box.diagonal)
+                    or not .8 < box.diagonal / max(.01, old.box.diagonal) < 1.2
+                    or _appearance_evidence(old, view) != 'agree' or _different_surface_color(old.surface, view.surface)
+                    or _mutual_overlap(old.surface, view.surface, .06, measured=True) < .20):
+                continue
+            for prior in self.tracks.values():
+                if (prior.global_id is None and prior.last_seen_ns == self._previous_frame_ns
+                        and _clear_view(prior.last_view) and _appearance_evidence(prior, view) == 'agree'
+                        and np.linalg.norm(prior.box.center - box.center) < min(config.move_max_m, .5 * box.diagonal)
+                        and .7 * box.diagonal < prior.box.diagonal < 1.35 * box.diagonal):
+                    return True
+        return False
+
     def _promote(self, track, stamp, result):
         config = self.config
         elapsed = (stamp - track.first_seen_ns) * 1e-9
@@ -219,12 +251,17 @@ class MapTracker:
             radius = min(config.surface_distance_m, 2 * config.voxel_m)
             if _mutual_overlap(views[0].surface, views[1].surface, radius, measured=True) < .75:
                 return
+        self._confirm(track, stamp, result)
+
+    def _confirm(self, track, stamp, result):
         candidate = track.key
         track.global_id = self._next_global_id
         self._next_global_id += 1
         track.state = "present"
         representative = _representative(track.geometry_views)
         self._fusion.seed_surface(track, representative)
+        if self.config.complement_views:
+            self._fusion.complement_seed(track, representative, track.geometry_views)
         track.geometry_views.clear()
         track.last_fusion_ns = stamp
         result.changed_tracks.add(track.local_track_id)
@@ -254,12 +291,16 @@ class MapTracker:
             del track.geometry_views[:-5]
         elif (not hold_geometry and not self._recent_motion(track, stamp)
               and stamp - track.last_fusion_ns >= 180_000_000):
+            revision = track.geometry_revision
             change = self._fusion.fuse_surface(track, view, frame)
+            if self.config.refine_compact and revision != track.geometry_revision:
+                refit_compact(track, view, frame)
             if change is not None:
                 result.events.append(dict(type=change, track=track.key, local_id=obs.local_id))
             track.last_fusion_ns = stamp
         elif hold_geometry:
             track.free_cells.clear()
+        last_top = track.last_view.outline_top
         track.hits += 1
         track.labels[obs.label] += 1
         track.last_seen_ns = stamp
@@ -277,6 +318,13 @@ class MapTracker:
         if track.global_id is not None:
             self._state(track, "moving" if moved else "present", result)
         self._promote(track, stamp, result)
+        if (self.config.silhouette_bounds and track.global_id is not None and not moved and not hold_geometry
+                and not (track.articulation and track.articulation.side)):
+            bounded = extend_outline(track.box, last_top, view.outline_top)
+            if bounded is not track.box:
+                track.box = bounded
+                track.geometry_revision += 1
+                result.events.append(dict(type="outline_extended", track=track.key))
         self._remember_presence(track, obs, frame, moved=moved)
         if track.global_id is not None:
             result.changed_tracks.add(track.local_track_id)
@@ -341,7 +389,10 @@ class MapTracker:
                     n_far / count >= config.absence_fraction and occlusion < 0.25)
         partial_clearance = False
         if verified:
-            if track.support is not None:
+            if not clear_after_turn(track, projected, frame, far, count, config):
+                verified = False
+                partial_clearance = True
+            elif track.support is not None:
                 verified = (count >= 0.45 * track.surface.measured_count
                             and support_cleared(track.xyz, track.surface.measured, projected.rows, far, track.support))
                 partial_clearance = not verified
@@ -391,9 +442,30 @@ class MapTracker:
                     and body_cleared(track.xyz, np.ones(len(track.xyz), dtype=bool), projected.rows[rows], track.box)):
                 repaired_clear = len(rows)
         stamp = frame.stamp_ns
-        if verified or repaired_clear:
+        appearance = None
+        if (not partial_clearance and not shallow and not repaired_clear
+                and (not verified or (config.fast_clearance and max(track.box.size) < .25 and n_far < .85 * count))):
+            appearance = appearance_clearance(track, projected, frame, backed, far, delta, config)
+        if (verified or repaired_clear) and appearance is None:
             state = self._negative_presence(track, stamp)
             evidence = "repaired_surface_cleared" if repaired_clear else "visible_behind"
+        elif appearance is not None:
+            if config.fast_clearance and self._depth_history and confirmed_background(
+                    track, projected, frame, self._depth_history[-1], backed, delta, appearance, config):
+                appearance['dual_background'] = True
+            if (config.fast_clearance and track.presence.get('evidence') == appearance['evidence']
+                    and track.negative_hits and track.last_negative_ns == self._previous_frame_ns):
+                prior = next((p for p in self._depth_history if p.stamp_ns == self._previous_frame_ns), None)
+                if prior is not None and repeated_background(track, projected, frame, prior, backed, delta):
+                    appearance['repeated_background'] = True
+            if track.presence.get('evidence') not in (appearance['evidence'], 'insufficient_depth', 'visible_behind'):
+                self._reset_negative_presence(track)
+            state = self._negative_presence(track, stamp)
+            track.presence = dict(appearance, absence_checks=track.negative_hits)
+            if state == 'absent':
+                result.events.append(dict(type='removed', track=track.key, **track.presence))
+            self._state(track, state, result)
+            return
         elif partial_clearance:
             track.clearance_history = None
             self._reset_negative_presence(track)
@@ -415,6 +487,22 @@ class MapTracker:
         if state == "absent":
             result.events.append(dict(type="removed", track=track.key, **track.presence))
         self._state(track, state, result)
+
+    @staticmethod
+    def _strong_clearance(track):
+        evidence = track.presence
+        count = evidence.get('valid', 0)
+        if track.box.partial or (track.articulation and track.articulation.side):
+            return False
+        if evidence.get("evidence") == "translated_body_cleared":
+            return evidence["surface_overlap"] >= .84 and evidence["face_clear"] >= 64
+        if not count:
+            return False
+        if evidence.get('evidence') == 'visible_behind':
+            return (count >= .5 * track.surface.measured_count and evidence['farther'] >= .85 * count
+                    and evidence['nearer'] < .10 * count)
+        return (evidence.get('evidence') == 'color_depth_clearance' and evidence['changed'] >= .50 * count
+                and evidence['passed'] >= .75 * count and evidence['retained'] <= .08 * count)
 
     def _recent_motion(self, track, stamp):
         return (track.last_motion_ns is not None and
@@ -518,6 +606,9 @@ class MapTracker:
                     moved = track.motion_origin is not None and stable
                     hold = not moved
                     origin = reference if hold else None
+                    if moved and config.check_shared_motion and already_supported(track, view, frame):
+                        moved = hold = False
+                        step = None
         self._integrate(track, view, frame, result, moved=moved, hold_geometry=hold)
         track.motion_step = step
         track.motion_origin = origin
@@ -545,6 +636,18 @@ class MapTracker:
     def _moves(self, views, tracks, matches, deferred, frame, result):
         if self.config.move_max_m <= 0:
             return set()
+        unresolved = [t.articulation for t in tracks if t.articulation and t.articulation.whole
+                      and t.articulation.verified and (t.articulation.angle or t.state in ("unknown", "occluded"))]
+        if unresolved:
+            for row, view in enumerate(views):
+                target = matches.get(row)
+                if target is not None and target.global_id is not None:
+                    continue
+                if any(part.mixed_reference_view(view, frame) for part in unresolved):
+                    if target is None:
+                        deferred.add(row)
+                    else:
+                        self._held_candidates.add(target.local_track_id)
         taken = {track.local_track_id for track in matches.values()}
         choices = []
         for row, view in enumerate(views):
@@ -574,7 +677,15 @@ class MapTracker:
             stamp = frame.stamp_ns
             taken.add(track.local_track_id)
             retained.add(row)
-            if track.pending_move is not None or track.motion_step is not None or self._recent_motion(track, stamp):
+            # A single-view confirmation can catch an object still in transit.
+            # Its old site has already cleared, and the candidate above has
+            # passed the bidirectional translation and uniqueness checks.
+            in_transit = (self.config.verify_new_positions and track.hits == 1
+                          and track.presence.get("evidence") == "visible_behind"
+                          and track.last_seen_ns == self._previous_frame_ns and score >= .72
+                          and _clear_view(views[row]) and _appearance_evidence(track, views[row]) != "conflict")
+            if (track.pending_move is not None or track.motion_step is not None
+                    or self._recent_motion(track, stamp) or in_transit):
                 self._integrate(track, views[row], frame, result, moved=True)
                 result.assignments[views[row].observation.local_id] = track.key
                 track.motion_step = None
@@ -638,6 +749,9 @@ class MapTracker:
 
     def update(self, frame: Frame) -> Update:
         stamp = frame.stamp_ns
+        if frame.person_mask is not None and not frame.person_mask.any():
+            # Avoid projecting each observation back onto an empty exclusion mask.
+            frame = replace(frame, person_mask=None)
         if self._last_stamp_ns is not None and stamp <= self._last_stamp_ns:
             raise ValueError("Map frames must have strictly increasing capture timestamps")
         if self.config.move_max_gap_s is None and self._last_stamp_ns is not None:
@@ -669,6 +783,12 @@ class MapTracker:
         projections = _projections(tracks, frame)
         measured_faces = (update_faces(tracks, projections, frame, result, self.config, _project, self._motion_gap_s)
                           if self.config.track_planar_motion else set())
+        # A candidate may have appeared while the rotation was still pending. Once verified,
+        # exclude composite masks before association so they cannot promote that candidate.
+        open_parts = [t.articulation for t in tracks if t.local_track_id in measured_faces
+                      and t.articulation.angle and not t.articulation.whole]
+        if open_parts:
+            views = [v for v in views if not any(p.explains_panel(v) for p in open_parts)]
         thin_evidence = {}
         if self.config.check_thin_removal:
             thin_evidence = {track.local_track_id: evidence for track in tracks if track.global_id is not None
@@ -679,6 +799,11 @@ class MapTracker:
                                    if item["evidence"] == "thin_surface_replaced"}
         assignable = [track for track in tracks if track.local_track_id not in confirmed_thin_evidence]
         matches, deferred = self._matcher.match(views, assignable, projections, result)
+        if self.config.refine_compact and self.config.check_replacement:
+            for row, old in recover_compact(assignable, matches, deferred, views, frame):
+                matches[row] = old
+                result.events.append(dict(type="compact_revisit", track=old.key,
+                                          local_id=views[row].observation.local_id))
         if self.config.check_replacement:
             held = {row for row, track in matches.items()
                     if self._check_revisit(track, views[row], projections[track.local_track_id], frame, result)}
@@ -725,14 +850,38 @@ class MapTracker:
             for pair in result.associations:
                 if pair["selected"] and selected.get(pair["local_id"]) != pair["track"]:
                     pair["selected"] = False
+        paired = set()
+        if self.config.semantic_relocation_m and self.config.move_max_m > 0:
+            for row, track, proof in paired_moves(assignable, views, matches, deferred, measured_faces,
+                                                   self._depth_history, frame, self.config):
+                if row in matches:
+                    candidate = matches[row]
+                    self.tracks.pop(candidate.local_track_id)
+                    redirected.discard(row)
+                    for pair in result.associations:
+                        if pair["track"] == candidate.key:
+                            pair["selected"] = False
+                    proof["candidate"] = candidate.key
+                matches[row] = track
+                paired.add(row)
+                result.events.append(dict(type="paired_motion", track=track.key,
+                                          local_id=views[row].observation.local_id, **proof))
         taken = {track.local_track_id for track in matches.values()}
+        shared = (shared_motion(matches, views, self._previous_frame_ns)
+                  if self.config.check_shared_motion else set())
         for row, track in matches.items():
-            if row in redirected:
+            if row in paired:
+                self._integrate(track, views[row], frame, result, moved=True)
+                track.motion_step = None
+            elif row in redirected:
                 if row in reconciliation.stationary_reobservations:
                     track.motion_step = None
                 self._integrate(track, views[row], frame, result, hold_geometry=True)
             elif track.local_track_id in measured_faces:
                 self._integrate(track, views[row], frame, result, hold_geometry=True)
+            elif row in shared and not self._recent_motion(track, stamp):
+                track.motion_step = None
+                self._integrate(track, views[row], frame, result)
             else:
                 self._match_motion(track, views[row], frame, result)
             result.assignments[views[row].observation.local_id] = track.key
@@ -741,6 +890,7 @@ class MapTracker:
         observed = {other.key: other for other in matches.values() if other.global_id is not None
                     and not other.box.partial and not (self.config.review_large_boxes and other.box_review_reason)}
         arrivals = tuple(other for other in observed.values() if stamp - other.first_seen_ns <= horizon)
+        early_removals = []
         for track in tracks:
             if (track.global_id is not None and track.local_track_id in self.tracks
                     and track.local_track_id not in taken):
@@ -769,17 +919,76 @@ class MapTracker:
                     landing = observed.get(track.presence.get("destination"))
                     if landing is not None:
                         destinations = (landing,)
+                strong = (self.config.fast_clearance and (self._strong_clearance(track)
+                          or (presence.get('evidence') == 'insufficient_depth'
+                              and track.negative_hits and max(track.box.size) < .25))
+                          and comparable_view(track, frame, self.config))
                 self._presence(track, projections[track.local_track_id], frame, result,
                                thin_evidence.get(track.local_track_id), destinations)
+                if (self.config.refresh_surfaces and self.config.fast_clearance and track.state == 'unknown'
+                        and decisive_clearance(track, projections[track.local_track_id], frame, presence,
+                                               observed, self.config)):
+                    track.presence['decisive_clearance'] = True
+                    early_removals.append(track)
+                    result.changed_tracks.add(track.local_track_id)
+                    continue
+                corroborated = (strong and self._strong_clearance(track)) or track.presence.get('repeated_background')
+                if ((track.presence.get('dual_background') or (corroborated and track.negative_hits >= 2))
+                        and track.state == 'unknown'
+                        and track.last_negative_ns == stamp):
+                    early_removals.append(track)
                 if track.presence != presence:
                     result.changed_tracks.add(track.local_track_id)
+        panels = [track.articulation for track in tracks if track.articulation and track.articulation.side
+                  and track.articulation.whole and track.state != 'absent']
+        for row, view in enumerate(views):
+            if row not in matches and any(panel.explains_panel(view) for panel in panels):
+                deferred.add(row)
         moved = self._moves(views, assignable, matches, deferred, frame, result)
+        for track in early_removals:
+            if track.state == 'unknown' and track.pending_move is None and track.last_seen_ns != stamp:
+                result.events.append(dict(type='removed', track=track.key, **track.presence))
+                self._state(track, 'absent', result)
+        landings = {}
+        if (self.config.verify_new_positions and self._depth_history and self.config.confirm_deadline_s is not None
+                and stamp-self._depth_history[-1].stamp_ns >= self.config.confirm_deadline_s*1e9):
+            # A removal can be confirmed one update before the destination becomes visible.
+            removed = {e["track"] for e in result.events if e["type"] == "removed"}
+            eligible = removed | self._recent_departures
+            departed = [t for t in self.tracks.values() if t.global_id is not None and t.state == "absent"
+                        and t.key in eligible
+                        and t.presence.get("evidence") in ("repeated_surface_clearance",
+                                                         "color_depth_clearance", "visible_behind")]
+            candidates = ((row, view) for row, view in enumerate(views)
+                          if row not in matches and row not in deferred and row not in moved)
+            landings = confirmed_landings(departed, candidates, self._depth_history, frame, self.config)
+            self._recent_departures = removed.difference(old.key for old, _ in landings.values())
+        else:
+            self._recent_departures.clear()
         for row, view in enumerate(views):
             if row not in matches and row not in deferred and row not in moved:
                 track = self._new_track(view, stamp, result)
-                self._promote(track, stamp, result)
+                if row in landings:
+                    old, proof = landings[row]
+                    # Give one independent vote to a reliable prior when the detection is weak.
+                    item = view.observation
+                    if (item.confidence < .65 and item.label != old.label and old.labels[old.label] >= 3
+                            and old.labels[old.label] >= .65 * sum(old.labels.values())):
+                        track.labels = Counter([old.label, item.label])
+                        proof["prior_label_vote"] = True
+                    self._confirm(track, stamp, result)
+                    result.events.append(dict(type='verified_landing', track=track.key, **proof))
+                elif self._verified_return(view, stamp):
+                    self._confirm(track, stamp, result)
+                    result.events.append(dict(type='verified_return', track=track.key))
+                else:
+                    self._promote(track, stamp, result)
                 self._remember_presence(track, view.observation, frame)
                 result.assignments[view.observation.local_id] = track.key
         if self.measured_surface is not None:
             self.measured_surface_delta = self.measured_surface.update(frame)
+        if self.config.semantic_relocation_m or self.config.fast_clearance:
+            self._depth_history.append(DepthReference(frame.raw_depth.copy(), frame.K.copy(),
+                                                      frame.T_map_camera.copy(), stamp,
+                                                      None if frame.person_mask is None else frame.person_mask.copy()))
         return result

@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..models import Box
+from .outline import outline_height
 from .reference_features import _normalized
 from .shape import axes, connected_horizontal_extent
 from .track_state import _Projected, _Surface, _View
@@ -130,7 +131,9 @@ def _views(frame, config):
             y, x = np.divmod(pixels, width)
             bounds = (int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1)
             observation = replace(observation, mask_bbox=bounds, mask_cells=cell_support)
-        result.append(_View(observation, surface, cell_support, _normalized(observation.feature), camera[:3, 3]))
+        outline = outline_height(observation, frame) if config.silhouette_bounds else None
+        result.append(_View(observation, surface, cell_support, _normalized(observation.feature),
+                            camera[:3, 3], camera[:3, 2].copy(), outline))
     return result
 
 
@@ -257,14 +260,23 @@ def _free_space(surface, observation, frame, *, measured_only=True):
     x, y = xy.T
     inside = (x > 0) & (y > 0) & (x + 1 < width) & (y + 1 < height)
     rows, x, y = rows[inside], x[inside], y[inside]
+    # The centre is part of the minimum. Skip the eight other reads for
+    # locations where this one sample already rules out free space.
+    threshold = depth[rows] + 0.055 + 0.020 * depth[rows]
+    candidate = frame.raw_depth[y, x] > threshold
+    if frame.person_mask is not None:
+        candidate &= ~frame.person_mask[y, x]
+    if not candidate.any():
+        return rows[:0]
+    rows, x, y = rows[candidate], x[candidate], y[candidate]
     # A whole pixel neighborhood needs to see behind the model. Depth holes
     # and nearer surfaces at silhouettes then supply no negative evidence.
     background = np.minimum.reduce([frame.raw_depth[y + dy, x + dx]
                                     for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
-    free = np.isfinite(background) & (background > depth[rows] + 0.055 + 0.020 * depth[rows])
-    if frame.person_mask is not None:
-        free &= ~frame.person_mask[y, x]
+    free = np.isfinite(background) & (background > threshold[candidate])
     rows = rows[free]
+    if not len(rows):
+        return rows
     supported = observation.tree.query(surface.xyz[rows], distance_upper_bound=0.046)[0]
     return rows[~np.isfinite(supported)]
 

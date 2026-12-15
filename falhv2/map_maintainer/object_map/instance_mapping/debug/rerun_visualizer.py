@@ -2,6 +2,7 @@
 
 from collections import Counter
 import colorsys
+import logging
 from pathlib import Path
 from shutil import which
 from sysconfig import get_path
@@ -9,6 +10,7 @@ from sysconfig import get_path
 import numpy as np
 
 from ..config import RerunOptions
+from ..mapping.planar_motion import published_cloud
 from .geometry import box_dashes
 
 
@@ -66,7 +68,15 @@ class RerunVisualizer:
     def __exit__(self, exc_type, exc_value, traceback):
         try:
             if self.options.mode == "connect":
-                self.stream.flush(timeout_sec=2)
+                try:
+                    self.stream.flush(timeout_sec=2)
+                except RuntimeError as error:
+                    # A lost viewer can surface only at the final gRPC flush.
+                    # Do not mask other SDK errors or errors in save mode.
+                    if "disconnected" not in str(error).lower():
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "Rerun disconnected before final flush, some frames may be missing: %s", error)
             else:
                 self.stream.flush()
         finally:
@@ -78,7 +88,7 @@ class RerunVisualizer:
         if previous is not None and previous[1] == signature:
             return previous
 
-        xyz = track.xyz
+        xyz, surface_colors = published_cloud(track)
         box = track.box
         color = _HISTORY_COLOR if track.state == "absent" else _color(track.key)
         if previous is None or previous[0] is not xyz:
@@ -86,8 +96,8 @@ class RerunVisualizer:
                 colors = np.tile(np.asarray([*color, 100], dtype=np.uint8), (len(xyz), 1))
             else:
                 colors = np.tile(np.asarray(color, dtype=np.uint8), (len(xyz), 1))
-                if len(track.colors) == len(xyz):
-                    colors = ((colors.astype(np.uint16) * 3 + track.colors) // 4).astype(np.uint8)
+                if len(surface_colors) == len(xyz):
+                    colors = ((colors.astype(np.uint16) * 3 + surface_colors) // 4).astype(np.uint8)
             self.stream.log(f"{path}/surface", rr.Points3D(xyz, colors=colors, radii=self.point_radius_m))
 
         radius = rr.Radius.ui_points(1.25)

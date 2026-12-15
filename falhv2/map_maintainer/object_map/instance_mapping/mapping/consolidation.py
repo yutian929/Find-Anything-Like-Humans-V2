@@ -172,7 +172,8 @@ def _flat_duplicate(parent, parent_box, child, child_box, view, approximate):
 class Consolidator:
     """Find repeated whole-object evidence without blending old partial geometry."""
 
-    def __init__(self, voxel_m=0.025):
+    def __init__(self, voxel_m=0.025, verify_patches=False):
+        self.verify_patches = verify_patches
         self.voxel_m = voxel_m
         self._votes: dict[tuple[int, int], _Vote] = {}
         self._separate: dict[tuple[int, int], int] = {}
@@ -763,6 +764,9 @@ class Consolidator:
                     exact_overlap = (exact_containment if child is not None
                                      else _mask_overlap(masks[row], p.cells))
                     flush = current_flush or _surface_patch(owner_ref, owner.box, other.surface, other.box, exact_overlap)
+                    if self.verify_patches and flush and not current_flush:
+                        # Require the current view to explain a subpart before discarding its own track.
+                        flush = _surface_patch(view.surface, view.observation.box, other.surface, other.box, exact_overlap)
                     same_scale = min(size[i], view_size) >= 0.53 * max(size[i], view_size)
                     # Truly separate full detections veto the part relation,
                     # even if they overlap after projection is expanded.

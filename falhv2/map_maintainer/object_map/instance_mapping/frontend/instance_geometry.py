@@ -88,13 +88,15 @@ def _supported_pixels(depth, ids, valid, settings):
     return keep
 
 
-def _remove_small_components(pixel_indices, width, minimum):
-    y, x = np.divmod(pixel_indices, width)
+def _remove_small_components(y, x, minimum):
     y, x = y - y.min(), x - x.min()
     mask = np.zeros((y.max() + 1, x.max() + 1), dtype=np.uint8)
-    mask[y, x] = 1
+    offsets = y * mask.shape[1] + x
+    mask.ravel()[offsets] = 1
     count, labels = cv2.connectedComponents(mask, connectivity=8)
-    pixel_labels = labels[y, x]
+    if count == 2:
+        return None  # Only one foreground component, always kept.
+    pixel_labels = labels.ravel()[offsets]
     areas = np.bincount(pixel_labels, minlength=count)
     return areas[pixel_labels] >= min(minimum, areas.max())
 
@@ -129,6 +131,10 @@ def _occlusion_maps(depth, ids, valid, camera, raw, settings):
     farther = cv2.dilate(working, kernel)
     boundary = cv2.erode(ids, kernel) != cv2.dilate(ids, kernel)
     discontinuity = (farther - nearer) > settings.depth_jump_m + 0.020 * working
+    if raw is depth:
+        # The two slopes cannot disagree when the organized cloud uses
+        # the same measurement. No need to differentiate two full images.
+        return boundary.ravel(), discontinuity.ravel(), None, working.ravel(), None
     slope = _range_slope(working, ids, camera.K)
     if raw is None:
         raw = np.zeros_like(working)
@@ -149,16 +155,34 @@ def _keep_occlusion_support(depth, raw, slope, raw_slope, boundary, discontinuit
     curtain = risk & (slope > settings.grazing_slope) & ~agrees
     contradicted = risk & reliable & (slope > 1.7) & (error > 0.085 + 0.025 * depth)
     keep = ~(curtain | contradicted)
+    return _tail_support(depth, (boundary & discontinuity) | (raw_present & ~agrees), angular_span, keep)
 
-    supported_depth = depth[keep]
+
+def _linear_quantiles(values, fractions):
+    """Linear quantiles along the last axis of finite, nonempty sensor samples."""
+    positions = np.asarray(fractions) * (values.shape[-1] - 1)
+    left = positions.astype(np.intp)
+    right = np.minimum(left + 1, values.shape[-1] - 1)
+    selected = np.partition(values, np.concatenate((left, right)), axis=-1)
+    a, b = selected[..., left], selected[..., right]
+    weight = positions - left
+    # Interpolate from the nearer endpoint, matching numpy's rounding.
+    delta = b - a
+    return np.where(weight < .5, a + weight * delta, b - (1 - weight) * delta).T
+
+
+def _tail_support(depth, risk, angular_span, keep=None):
+    supported_depth = depth if keep is None else depth[keep]
+    if keep is None:
+        keep = np.ones(len(depth), dtype=bool)
     if len(supported_depth) >= 25:
-        lo, median, hi = np.quantile(supported_depth, [0.2, 0.5, 0.8])
+        lo, median, hi = _linear_quantiles(supported_depth, (0.2, 0.5, 0.8))
         spread = hi - lo
         compact = angular_span * median < 0.24 and spread < 0.15
         margin = (max(0.025 + 0.012 * median, 0.62 * spread) if compact
                   else max(0.060 + 0.019 * median, 0.8 * spread))
         tail = (depth < lo - margin) | (depth > hi + margin)
-        keep &= ~(tail & ((boundary & discontinuity) | (raw_present & ~agrees) | compact))
+        keep &= ~(tail & (risk | compact))
     return keep
 
 
@@ -179,7 +203,7 @@ def _trim_tails(xyz, settings):
     if not q or len(xyz) * q < 1:
         return np.ones(len(xyz), dtype=bool)
     local = _box_coordinates(xyz, _principal_yaw(xyz))
-    lower, upper = np.quantile(local, [q, 1 - q], axis=1)
+    lower, upper = _linear_quantiles(local, (q, 1 - q))
     margin = np.maximum(settings.tail_margin_m, 0.05 * (upper - lower))
     inliers = np.all((local >= (lower - margin)[:, None]) & (local <= (upper + margin)[:, None]), axis=0)
     return inliers if np.count_nonzero(inliers) >= settings.min_box_points else np.ones(len(xyz), dtype=bool)
@@ -369,13 +393,21 @@ def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettin
         pixels = cloud.pixel_indices[group]
         y, x = np.divmod(pixels, width)
         angular_span = max(np.ptp(x) / camera.K[0, 0], np.ptp(y) / camera.K[1, 1])
-        supported = _keep_occlusion_support(depth[pixels], raw[pixels], slope[pixels], raw_slope[pixels],
-                                            boundary[pixels], discontinuity[pixels], angular_span, settings)
-        group, pixels = group[supported], pixels[supported]
-        if not len(group):
-            continue
-        connected = _remove_small_components(pixels, width, settings.min_component_pixels)
-        group = group[connected]
+        if slope is None:
+            # All retained pixels have valid positive raw depth. With zero
+            # discrepancy only the final depth tail check can reject a pixel.
+            supported = _tail_support(depth[pixels], boundary[pixels] & discontinuity[pixels], angular_span)
+        else:
+            supported = _keep_occlusion_support(depth[pixels], raw[pixels], slope[pixels], raw_slope[pixels],
+                                                boundary[pixels], discontinuity[pixels], angular_span, settings)
+        if not supported.all():
+            group = group[supported]
+            if not len(group):
+                continue
+            y, x = y[supported], x[supported]
+        connected = _remove_small_components(y, x, settings.min_component_pixels)
+        if connected is not None:
+            group = group[connected]
         xyz = cloud.xyz[group]
         tail_keep = _trim_tails(xyz, settings)
         if not tail_keep.all():

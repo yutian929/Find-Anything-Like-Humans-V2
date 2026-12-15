@@ -37,6 +37,17 @@ def _normal_sample_positions(shape, stride, guard):
     return (rows[:, None] & cols).ravel()
 
 
+def _cross_rows(a, b):
+    """Cross products for the fixed N x 3 geometry batches."""
+    out = np.empty_like(a)
+    ax, ay, az = a.T
+    bx, by, bz = b.T
+    out[:, 0] = ay * bz - az * by
+    out[:, 1] = az * bx - ax * bz
+    out[:, 2] = ax * by - ay * bx
+    return out
+
+
 def surface_axis(xyz, pixel_indices, row_image, camera_position, border):
     """Vote with locally planar, near-vertical patches sampled from the organized cloud."""
     width = row_image.shape[1]
@@ -52,7 +63,7 @@ def surface_axis(xyz, pixel_indices, row_image, camera_position, border):
     center, left, right, top, bottom = xyz[rows]
     horizontal = right - left
     vertical = bottom - top
-    normals = np.cross(horizontal, vertical)
+    normals = _cross_rows(horizontal, vertical)
     norm = np.linalg.norm(normals, axis=1)
     direction = normals / np.maximum(norm[:, None], 1e-9)
     ray = center - camera_position
@@ -101,7 +112,7 @@ def contour_axis(xyz, pixel_indices, row_image, ids, depth, border):
         a, m, b = xyz[row_image[y, x]][:, visible]
         edge = b - a
         length = np.linalg.norm(edge, axis=1)
-        deviation = np.linalg.norm(np.cross(m - a, edge), axis=1) / np.maximum(length, 1e-9)
+        deviation = np.linalg.norm(_cross_rows(m - a, edge), axis=1) / np.maximum(length, 1e-9)
         good = (length >= 0.018) & (np.abs(edge[:, 2]) <= 0.22 * length) & (deviation <= 0.006 + 0.06 * length)
         vectors.append(edge[good, :2])
         weights.append(np.minimum(length[good], 0.15))

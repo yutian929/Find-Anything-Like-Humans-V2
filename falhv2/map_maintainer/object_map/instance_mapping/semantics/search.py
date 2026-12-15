@@ -10,6 +10,7 @@ from threading import Lock
 import numpy as np
 
 from ..storage.snapshot import REFERENCE_SAMPLING
+from ..mapping.planar_motion import published_cloud
 
 TEXT_THRESHOLD = 0.12
 IMAGE_THRESHOLD = 0.70
@@ -300,7 +301,8 @@ class LiveSearch(RankedSearch):
                 record["articulation"] = track.articulation.as_dict()
             instances.append(record)
             if load_geometry:
-                geometry[gid] = (track.xyz.copy(), track.colors.copy())
+                xyz, colors = published_cloud(track)
+                geometry[gid] = (xyz.copy(), colors.copy())
             if track.features:
                 views, confidence = _normalized_views(track.features, track.key, getattr(track, "feature_confidences", None))
                 if views is not None:

@@ -42,3 +42,4 @@ class Frame:
     raw_depth: np.ndarray
     person_mask: np.ndarray | None
     observations: list[Observation]
+    depth_hint: np.ndarray | None = None

@@ -33,6 +33,7 @@ class FrameResult:
     summary: dict
     proposals: list[dict]
     sam2_masks: np.ndarray
+    depth_hint: np.ndarray | None = None
 
 
 class InstancePipeline:
@@ -62,8 +63,10 @@ class InstancePipeline:
     def __init__(self, config):
         self.depth_config = config["depth"]
         self.depth_limits = (self.depth_config["min_m"], self.depth_config["max_m"])
-        self.geometry_settings = (GeometrySettings(**config.get("instance_geometry", {}))
-                                  if self.depth_config["repaired"] else None)
+        self.fuse = (self.depth_config.get("fuse_observations", False)
+                     and self.depth_config["raw"] and self.depth_config["repaired"])
+        self.geometry_key = "repaired" if self.depth_config["repaired"] and not self.fuse else "raw"
+        self.geometry_settings = GeometrySettings(**config.get("instance_geometry", {}))
         self.refinement_settings = RefinementSettings(**config.get("instance_refinement", {}))
         self.detector = YOLOEPFDetector(**config["yolo"], **config["runtime"])
         self.segmenter = Sam2BoxSegmenter(config["sam2"]["model_path"], self.detector.device, self.detector.precision,
@@ -106,7 +109,7 @@ class InstancePipeline:
         proposals, _ = self.detector.predict(capture.bgr)
         yolo_ms = (perf_counter() - started) * 1000
         depth_job = None
-        if self.geometry_settings is not None and self.depth_config.get("overlap_inference", True):
+        if self.depth_config["repaired"] and self.depth_config.get("overlap_inference", True):
             depth_job = self._submit_refinement(capture, rgb)
         masks, scores, sam_ms = self.segmenter.predict(capture.bgr, proposals)
         sam2_masks = masks
@@ -136,7 +139,7 @@ class InstancePipeline:
         if self.depth_config["raw"]:
             values["raw"] = capture.raw_depth_m
         sensor_fallback = False
-        if self.geometry_settings is not None:
+        if self.depth_config["repaired"]:
             refiner, job = depth_job or self._submit_refinement(capture, rgb)
             started = perf_counter()
             values["repaired"], timings["lingbot"] = refiner.finish(job)
@@ -145,9 +148,14 @@ class InstancePipeline:
             values["repaired"], sensor_fallback = verified_depth(values["repaired"], capture.raw_depth_m,
                                                                   self.depth_limits)
             timings["depth_validation"] = (perf_counter() - started) * 1000
+        # In fusion mode the sensor owns mask selection and point provenance. The
+        # dense completion is a guide, so avoid projecting a second full cloud.
+        hint = values.pop("repaired") if self.fuse else None
+        if sensor_fallback:
+            hint = None
         started = perf_counter()
         detections, masks, scores, refinement = refine_masks(
-            detections, masks, scores, rgb=rgb, depth=values.get("repaired", values.get("raw")),
+            detections, masks, scores, rgb=rgb, depth=values[self.geometry_key],
             raw_depth=capture.raw_depth_m, camera=capture.camera, limits=self.depth_limits,
             settings=self.refinement_settings,
         )
@@ -160,26 +168,23 @@ class InstancePipeline:
         started = perf_counter()
         clouds = {key: project_depth(depth, rgb, ids, capture.camera, self.depth_limits)
                   for key, depth in values.items()}
-        if clouds:
-            timings["projection"] = (perf_counter() - started) * 1000
+        timings["projection"] = (perf_counter() - started) * 1000
 
-        cleaned = []
-        suppressed = {}
         per_id = {key: np.bincount(cloud.instance_ids, minlength=len(detections) + 1)
                   for key, cloud in clouds.items()}
-        if self.geometry_settings is not None:
-            started = perf_counter()
-            depth_agreement = self.refinement_settings.enabled and self.refinement_settings.check_depth_agreement
-            cleaned = clean_instances(clouds["repaired"], ids, self.geometry_settings,
-                                      camera=capture.camera, raw_depth_m=capture.raw_depth_m,
-                                      depth_agreement_limits=self.depth_limits if depth_agreement else None)
-            timings["instance_geometry"] = (perf_counter() - started) * 1000
-            started = perf_counter()
-            cleaned, suppressed = check_large_boxes(cleaned, per_id["repaired"], self.refinement_settings)
-            depth_suppression = {item.instance_id: item.bbox_suppression for item in cleaned
-                                 if item.bbox_suppression is not None}
-            suppressed.update(depth_suppression)
-            timings["bbox_quality"] = (perf_counter() - started) * 1000
+        started = perf_counter()
+        depth_agreement = (self.geometry_key == "repaired" and self.refinement_settings.enabled
+                           and self.refinement_settings.check_depth_agreement)
+        cleaned = clean_instances(clouds[self.geometry_key], ids, self.geometry_settings,
+                                  camera=capture.camera, raw_depth_m=capture.raw_depth_m,
+                                  depth_agreement_limits=self.depth_limits if depth_agreement else None)
+        timings["instance_geometry"] = (perf_counter() - started) * 1000
+        started = perf_counter()
+        cleaned, suppressed = check_large_boxes(cleaned, per_id[self.geometry_key], self.refinement_settings)
+        depth_suppression = {item.instance_id: item.bbox_suppression for item in cleaned
+                             if item.bbox_suppression is not None}
+        suppressed.update(depth_suppression)
+        timings["bbox_quality"] = (perf_counter() - started) * 1000
         timings["compute_total"] = (perf_counter() - compute_start) * 1000
 
         visible_areas = np.bincount(ids.ravel(), minlength=len(detections) + 1)[1:]
@@ -210,6 +215,8 @@ class InstancePipeline:
                               "rejected_instances": rejected},
             "instance_refinement": refinement,
             "depth_sensor_fallback": sensor_fallback,
+            "geometry_depth": self.geometry_key,
+            "fusion_enabled": self.fuse, "fusion_hint": hint is not None,
             "mask_overlaps": overlaps,
             "depth_enabled": {key: self.depth_config[key] for key in ("raw", "repaired")},
             "depth_range_m": self.depth_limits if clouds else None, "projection_frame": None,
@@ -218,24 +225,24 @@ class InstancePipeline:
         if capture.camera is not None:
             summary.update(projection_frame=capture.camera.target_frame, K=capture.camera.K.tolist(),
                            T_target_camera=capture.camera.target_from_camera.tolist())
-        if self.geometry_settings is not None:
-            cleaned_by_id = {item.instance_id: item for item in cleaned}
-            for entry in instances:
-                item = cleaned_by_id.get(entry["id"])
-                kept = len(item.xyz) if item is not None else 0
-                entry["cleaned_repaired_points"] = kept
-                entry["removed_repaired_points"] = entry["projected_points"]["repaired"] - kept
-                entry["truncated_image_edges"] = list(item.truncated_image_edges) if item is not None else []
-                entry["bbox_3d"] = asdict(item.box) if item is not None and item.box is not None else None
-                if entry["id"] in suppressed:
-                    entry["bbox_suppression"] = suppressed[entry["id"]]
-            kept = sum(len(item.xyz) for item in cleaned)
-            summary["instance_geometry"] = {
-                "kept_points": kept, "removed_points": depth_stats["repaired"]["instance_points"] - kept,
-                "boxes": sum(item.box is not None for item in cleaned),
-                "suppressed_boxes": len(suppressed),
-                "depth_suppressed_boxes": len(depth_suppression),
-                "partial_boxes": sum(bool(item.truncated_image_edges) and item.box is not None for item in cleaned),
-                "settings": asdict(self.geometry_settings),
-            }
-        return FrameResult(rgb, detections, masks, ids, person_mask, clouds, cleaned, summary, proposals, sam2_masks)
+        cleaned_by_id = {item.instance_id: item for item in cleaned}
+        for entry in instances:
+            item = cleaned_by_id.get(entry["id"])
+            kept = len(item.xyz) if item is not None else 0
+            entry[f"cleaned_{self.geometry_key}_points"] = kept
+            entry[f"removed_{self.geometry_key}_points"] = entry["projected_points"][self.geometry_key] - kept
+            entry["truncated_image_edges"] = list(item.truncated_image_edges) if item is not None else []
+            entry["bbox_3d"] = asdict(item.box) if item is not None and item.box is not None else None
+            if entry["id"] in suppressed:
+                entry["bbox_suppression"] = suppressed[entry["id"]]
+        kept = sum(len(item.xyz) for item in cleaned)
+        summary["instance_geometry"] = {
+            "kept_points": kept, "removed_points": depth_stats[self.geometry_key]["instance_points"] - kept,
+            "boxes": sum(item.box is not None for item in cleaned),
+            "suppressed_boxes": len(suppressed),
+            "depth_suppressed_boxes": len(depth_suppression),
+            "partial_boxes": sum(bool(item.truncated_image_edges) and item.box is not None for item in cleaned),
+            "settings": asdict(self.geometry_settings),
+        }
+        return FrameResult(rgb, detections, masks, ids, person_mask, clouds, cleaned, summary,
+                           proposals, sam2_masks, hint)

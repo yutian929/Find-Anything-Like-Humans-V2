@@ -52,6 +52,13 @@ python -m falhv2.map_maintainer.object_map.instance_mapping.cli query <导出目
 python -m falhv2.map_maintainer.object_map.instance_mapping.cli serve <导出目录>
 ```
 
+### 深度融合与动态更新
+
+- 默认同时开启 `frontend.depth.raw`、`repaired` 和 `fuse_observations`。前端以原始深度投影点云，在局部实测支持下使用修复深度补全表面。修复结果不可用或未通过校验时继续使用实测值。修复深度不能单独证明旧位置已清空。
+- `frontend.overlap_observations` 允许 CPU 几何计算与同一帧的 CUDA 语义编码并行。跟踪前等两项完成，保持掩码、特征和观测一一对应。
+- `tracking.refresh_surfaces` 与 `complement_views` 控制旧表面修剪和多视角补全。`verify_new_positions` 和 `check_shared_motion` 用于区分搬动、遮挡和视角变化。确认开合时保留主体，在打开时显示可见内部点，关闭后移除内部显示。
+- Rerun 的融合模式只复制一份场景点云。修复深度不可用时清空对应面板。全局实例使用与地图发布一致的表面。
+
 ### 预热与深度分辨率
 
 启动时，语义编码器与 YOLOE、SAM2、人体分割模型并行加载和预热。只运行已开启的模型。预热用的合成 RGB、提示框和掩码不进入跟踪、存储或可视化。CUDA 上的 ViT-B-16-SigLIP2-256 使用本地 safetensors 直接绑定到 meta 模型，遇到不兼容的参数或接口时回退到 OpenCLIP 标准加载。其他模型继续走标准加载。

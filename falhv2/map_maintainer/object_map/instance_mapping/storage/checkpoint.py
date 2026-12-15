@@ -80,8 +80,12 @@ def track_arrays(track):
         "last_yaw": view.observation.box.yaw, "last_partial": view.observation.box.partial,
         "observer": view.observer,
     }
+    if view.forward is not None:
+        arrays['observer_forward'] = view.forward
     motion = track.articulation
     if motion is not None and motion.side:
+        if motion.angle and motion.interior is not None:
+            arrays['interior_xyz'], arrays['interior_rgb'] = motion.interior
         if motion.point_surface is track.surface and motion.moving_points is not None:
             arrays["face_points"] = motion.moving_points
         ref = motion.reference
@@ -120,7 +124,8 @@ def restore_track(local_id, global_id, record, arrays):
     label = record["labels"][0][0] if record["labels"] else ""
     observation = Observation(0, label, 0.0, previous_box, previous.xyz, previous.colors,
                               np.empty(0, dtype=int), (0, 0, 0, 0))
-    view = _View(observation, previous, np.empty(0, dtype=bool), arrays.get("last_feature"), arrays["observer"])
+    view = _View(observation, previous, np.empty(0, dtype=bool), arrays.get("last_feature"),
+                 arrays["observer"], arrays.get('observer_forward'))
     fields = dict(record)
     del fields["box"]
     del fields["anchor"]
@@ -132,6 +137,8 @@ def restore_track(local_id, global_id, record, arrays):
     track = Track(articulation=FaceMotion.restore(face) if face else None, local_track_id=local_id, global_id=global_id, box=box, anchor=anchor, surface=surface,
                   last_view=view, resume_pending=record["state"] != "absent", **fields)
     if track.articulation is not None:
+        if 'interior_xyz' in arrays and 'interior_rgb' in arrays:
+            track.articulation.interior = arrays['interior_xyz'], arrays['interior_rgb']
         if "face_depth" in arrays:
             track.articulation.reference = DepthReference(arrays["face_depth"], arrays["face_K"],
                                                          arrays["face_pose"], int(arrays["face_stamp_ns"]))

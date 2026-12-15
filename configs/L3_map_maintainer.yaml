@@ -21,6 +21,7 @@ object_map:
       848x480: lingbot-depth-trt/848x480/lingbot_depth_nt1200_fp16.engine
 
   frontend:
+    overlap_observations: true  # Run CPU geometry and GPU semantic encoding for the same frame together.
     runtime:
       device: auto
       precision: auto
@@ -43,8 +44,9 @@ object_map:
         iou_threshold: 0.70
         max_people: 10
     depth:
-      raw: false  # Also compute raw 3D projection. Raw 2D depth is always available.
+      raw: true
       repaired: true
+      fuse_observations: true  # Fuse only when both inputs are enabled. Keep raw visibility rays.
       overlap_inference: true
       min_m: 0.1
       max_m: 7.0
@@ -101,9 +103,18 @@ object_map:
     confirm_deadline_s: 0.75  # Two complete, independently measured views may confirm after this latency.
     candidate_timeout_s: 4.0
     absence_checks: 3
+    fast_clearance: true
+    verify_pose_changes: true
+    semantic_relocation_m: 0.85
+    silhouette_bounds: true
+    refresh_surfaces: true  # Complement measured views and retire strongly contradicted geometry.
+    complement_views: true  # Preserve measured samples across changes of viewpoint.
+    verify_new_positions: true  # Cross-check sparse arrivals against confirmed departures.
+    refine_compact: true  # Refit compact surfaces using camera motion or repeated clear measurements.
+    check_shared_motion: true  # Disambiguate local motion from shifts shared across the scene.
     absence_interval_s: 0.18
     absence_reset_s: 1.8
-    removal_evidence_window_s: 6.0  # Time allowed for three distinct clearance checks at the live mapping rate.
+    removal_evidence_window_s: 6.5  # Allow capture jitter over three two-second intervals.
     min_depth_samples: 10
     absence_fraction: 0.72
     move_max_m: 0.60

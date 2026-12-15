@@ -29,7 +29,9 @@ def _plausible_pairs(views, tracks, radius):
     panels_b = np.array([track.global_id is not None and panel_normal(box) is not None
                          for track, box in zip(tracks, boxes_b)])
     plane_pair = panels_a[:, None] & panels_b[None, :]
-    gap_limit = np.where(plane_pair, max(radius * 1.65, 0.18), radius * 1.65)
+    # With disjoint envelopes even a single nearest neighbour is impossible.
+    # Retain the original allowance for planar alignment and extent growth.
+    gap_limit = np.where(plane_pair, max(radius * 1.65, 0.18), min(radius * 1.65, max(radius, .055)))
     # A broad observation may extend much farther than the visible fragment
     # used to register the instance. Surface and mask evidence still decide the match.
     center_limit = np.maximum(np.maximum(0.30, scale * 0.85 + 0.16), 0.54 * largest + 0.08)
@@ -121,7 +123,8 @@ class ObservationMatcher:
 
     def _pair(self, view, track, projected, delta, scale):
         current, previous = view.surface, track.surface
-        mask_support = float(np.mean(view.cell_support[projected.cells])) if len(projected.cells) else 0.0
+        cells = projected.cells
+        mask_support = np.count_nonzero(view.cell_support[cells]) / len(cells) if len(cells) else 0.0
         anchor = track.anchor
         box = view.observation.box
         if (self.config.guard_part_identity and anchor is not None and not anchor.partial
@@ -131,7 +134,7 @@ class ObservationMatcher:
             return None
         radius = self.config.surface_distance_m
         distance = previous.tree.query(current.association_xyz, distance_upper_bound=radius)[0]
-        cover = float(np.mean(np.isfinite(distance)))
+        cover = np.count_nonzero(np.isfinite(distance)) / len(distance)
         panel_offset = None
         if anchor is not None and mask_support >= 0.17:
             panel = panel_alignment(previous, anchor, current, box)
@@ -140,7 +143,7 @@ class ObservationMatcher:
                 if np.mean(aligned <= 0.045) >= np.mean(distance <= 0.045):
                     distance = aligned
                     cover = float(np.mean(np.isfinite(distance)))
-        near_cover = float(np.mean(distance <= 0.038))
+        near_cover = np.count_nonzero(distance <= 0.038) / len(distance)
         enclosing = False
         expanding = False
         if anchor is not None and (anchor.partial or anchor.size.max() >= 0.34 or anchor.size.min() >= 0.085):
@@ -182,7 +185,7 @@ class ObservationMatcher:
         reverse_radius = min(radius, 0.050) if fragment else radius
         points = reference.association_xyz if panel_offset is None else reference.association_xyz + panel_offset
         reverse = current.tree.query(points, distance_upper_bound=reverse_radius)[0]
-        reverse_cover = float(np.mean(np.isfinite(reverse)))
+        reverse_cover = np.count_nonzero(np.isfinite(reverse)) / len(reverse)
         if (self.config.protect_distinct_views and not expanding and panel_offset is None and track.global_id is not None and
                 not view.observation.box.partial and len(current.xyz) >= 22 and
                 view.observation.box.diagonal >= 0.14 and

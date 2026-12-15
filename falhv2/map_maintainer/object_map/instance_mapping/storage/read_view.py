@@ -34,6 +34,9 @@ def read_live_points(path: Path, *, max_points: int = 12000) -> dict:
         xyz, rgb = arrays.get("xyz"), arrays.get("rgb")
         if xyz is None or rgb is None or xyz.ndim != 2 or xyz.shape[1] != 3 or rgb.shape != xyz.shape:
             continue
+        if 'interior_xyz' in arrays and 'interior_rgb' in arrays:
+            xyz = np.vstack((xyz, arrays['interior_xyz']))
+            rgb = np.vstack((rgb, arrays['interior_rgb']))
         indices = np.linspace(0, len(xyz) - 1, min(per_object, len(xyz)), dtype=np.int32)
         for position, color in zip(xyz[indices], rgb[indices]):
             if np.isfinite(position).all():

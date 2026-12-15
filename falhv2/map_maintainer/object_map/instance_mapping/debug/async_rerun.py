@@ -7,6 +7,7 @@ from threading import Condition, Thread
 from time import perf_counter
 from types import SimpleNamespace
 
+from ..mapping.planar_motion import published_cloud
 from ..mapping.track_state import Update
 from ..models import Frame
 from .rerun_visualizer import part_geometry
@@ -27,20 +28,30 @@ class _Snapshot:
 def _snapshot(frame, result, update, tracker, timings):
     # Project the mutable tracker before copying. Never retain reference views,
     # feature banks, spatial indices, or the tracker's growing history.
-    tracks = {
-        key: SimpleNamespace(
-            key=t.key, global_id=t.global_id, state=t.state, hits=t.hits,
-            geometry_revision=t.geometry_revision, box=t.box, xyz=t.xyz, colors=t.colors,
+    tracks = {}
+    for key, t in tracker.tracks.items():
+        # Flatten the currently published interior before dropping articulation
+        # and its mutable reference history. The writer sees each point once.
+        xyz, colors = published_cloud(t)
+        tracks[key] = SimpleNamespace(
+            key=t.key, global_id=t.global_id, state=t.state, hits=t.hits, label=getattr(t, "label", ""),
+            geometry_revision=t.geometry_revision, box=t.box, xyz=xyz, colors=colors,
             presence=t.presence, box_review_reason=t.box_review_reason, part=part_geometry(t),
         )
-        for key, t in tracker.tracks.items()
-    }
     surface = tracker.measured_surface
     if surface is not None:
         surface = SimpleNamespace(xyz=surface.xyz, rgb=surface.rgb)
     scene = SimpleNamespace(tracks=tracks, config=tracker.config, measured_surface=surface)
-    images = SimpleNamespace(rgb=result.rgb, proposals=result.proposals, sam2_masks=result.sam2_masks,
-                             clouds={"repaired": result.clouds["repaired"]})
+    # Fusion projects only the raw cloud. Keep one context cloud and the
+    # optional dense image, without materializing another full projection.
+    clouds = result.clouds
+    if "repaired" in clouds:
+        clouds = {"repaired": clouds["repaired"]}
+    images = SimpleNamespace(
+        rgb=result.rgb, proposals=result.proposals, sam2_masks=result.sam2_masks,
+        clouds=clouds, depth_hint=getattr(result, "depth_hint", None),
+        summary={"depth_sensor_fallback": getattr(result, "summary", {}).get("depth_sensor_fallback", False)},
+    )
     # A single copy preserves shared buffers within a frame (e.g. frame.rgb).
     return deepcopy(_Snapshot(frame, images, update, scene, timings))
 

@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from ..mapping.planar_motion import published_cloud
+
 
 REFERENCE_SAMPLING = "quality_weighted_reservoir_v1"
 
@@ -36,15 +38,16 @@ def write_snapshot(output, tracker):
         xyz_key = f"{track.key}_xyz"
         rgb_key = f"{track.key}_rgb"
         features_key = f"{track.key}_features" if len(track.features) else None
-        arrays[xyz_key] = np.asarray(track.xyz, dtype=np.float32)
-        arrays[rgb_key] = np.asarray(track.colors, dtype=np.uint8)
+        xyz, colors = published_cloud(track)
+        arrays[xyz_key] = np.asarray(xyz, dtype=np.float32)
+        arrays[rgb_key] = np.asarray(colors, dtype=np.uint8)
         record = {
             "id": track.global_id, "key": track.key, "state": track.state, "label": track.label,
             "hits": track.hits, "last_seen_ns": track.last_seen_ns,
             "box": {"center": track.box.center, "size": track.box.size,
                     "yaw": track.box.yaw, "partial": track.box.partial},
             "xyz": xyz_key, "rgb": rgb_key, "features": features_key,
-            "point_count": len(track.xyz), "feature_count": len(track.features),
+            "point_count": len(xyz), "feature_count": len(track.features),
             "presence": track.presence,
         }
         if getattr(track, "articulation", None) is not None and track.articulation.verified:

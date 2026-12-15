@@ -1,6 +1,7 @@
 """Frame-based integration of instance mapping with the L3 daemon."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -19,7 +20,8 @@ from falhv2.robot_adapter.models import GridData, RGBDFrame
 from falhv2.search_artifacts import export_vector_result
 
 from .config import AppConfig, load_config
-from .frontend.observations import collect_observations, mask_cells
+from .frontend.observations import collect_observations, mask_cells, select_measured_plane
+from .frontend.fusion import fuse_observation
 from .frontend.rgbd import Camera, Capture
 from .mapping.shape import axes, box_corners
 from .mapping.tracker import MapTracker, TrackerConfig
@@ -59,6 +61,7 @@ class InstanceMapAlgorithm:
         self.events = Counter()
         self.input_overwrites = 0
         self.replaying = False
+        self._geometry_worker = None
 
     def report_input_overwrites(self, count: int) -> None:
         self.input_overwrites = count
@@ -69,6 +72,10 @@ class InstanceMapAlgorithm:
         run_name = datetime.now().strftime("live_%Y%m%d_%H%M%S_%f")
         self.output = config.live.output_root / run_name
         with ExitStack() as stack:
+            if (self.encoder is not None and config.frontend.get("overlap_observations", False)
+                    and str(config.textregion.device).startswith("cuda")):
+                self._geometry_worker = stack.enter_context(
+                    ThreadPoolExecutor(max_workers=1, thread_name_prefix="instance-geometry"))
             if config.blas_threads is not None:
                 stack.enter_context(threadpool_limits(limits=config.blas_threads, user_api="blas"))
             if database.enabled and database.checkpoint_interval_s > 0:
@@ -153,21 +160,71 @@ class InstanceMapAlgorithm:
         if self.store is not None:
             self.store.save(self.tracker, self.progress, changed_tracks=())
 
-    def _observation_frame(self, frame, capture, result, index):
+    def _collect_geometry(self, capture, result):
         started = perf_counter()
         observations, packed = collect_observations(capture, result)
+        depth = self.config.frontend["depth"]
+        hint = getattr(result, "depth_hint", None)
+        if not depth["repaired"] or (depth.get("fuse_observations") and depth["raw"]):
+            origin = capture.camera.target_from_camera[:3, 3]
+            observations = [select_measured_plane(obs, origin) for obs in observations]
+        if hint is not None:
+            observations = [
+                fuse_observation(obs, capture.raw_depth_m, hint, result.masks[obs.local_id-1],
+                                 result.person_mask, result.rgb, capture.camera.K, capture.camera.target_from_camera,
+                                 (depth["min_m"], depth["max_m"]))
+                for obs in observations
+            ]
         tracking = self.tracker.config
         cells = None
         if tracking.consolidate_instances or tracking.prune_free_space:
             cells = mask_cells(packed, capture.raw_depth_m.shape)
-        timings = {"observations": (perf_counter() - started) * 1000}
-        features = detail_features = None
+        return observations, cells, (perf_counter() - started) * 1000
+
+    @staticmethod
+    def _selected_masks(masks, rows):
+        if rows == list(range(len(masks))):
+            return masks
+        return masks[rows]
+
+    def _observation_frame(self, frame, capture, result, index):
         config = self.config
-        if self.encoder is not None and observations and index % config.textregion.every == 0:
-            started = perf_counter()
-            masks = result.masks[[obs.local_id - 1 for obs in observations]]
-            features = self.encoder.encode(result.rgb, masks)
-            timings["textregion"] = (perf_counter() - started) * 1000
+        hint = getattr(result, "depth_hint", None)
+        encode = self.encoder is not None and index % config.textregion.every == 0
+        features = detail_features = None
+        started = perf_counter()
+        semantic_ms = 0.
+        proposed = None
+        if encode and self._geometry_worker is not None:
+            proposed = [item.instance_id - 1 for item in result.cleaned
+                        if item.box is not None and len(item.xyz) >= 4]
+        if proposed:
+            # All inputs remain read-only until this frame is joined. Keep device
+            # inference on the owning thread, with only one CPU task in flight.
+            task = self._geometry_worker.submit(self._collect_geometry, capture, result)
+            try:
+                launched = perf_counter()
+                masks = self._selected_masks(result.masks, proposed)
+                features = self.encoder.encode(result.rgb, masks)
+                semantic_ms = (perf_counter() - launched) * 1000
+            finally:
+                observations, cells, cpu_ms = task.result()
+        else:
+            observations, cells, cpu_ms = self._collect_geometry(capture, result)
+        # Charge only the non-overlapped time to observations.
+        timings = {"observations": (perf_counter() - started) * 1000 - semantic_ms,
+                   "observation_cpu_wall": cpu_ms}
+        if semantic_ms:
+            timings["textregion"] = semantic_ms
+        if encode and observations:
+            rows = [obs.local_id - 1 for obs in observations]
+            if proposed != rows:
+                # Invalid projections can remove a row. Pool the exact final
+                # mask set again, including for models using across-mask context.
+                started = perf_counter()
+                masks = self._selected_masks(result.masks, rows)
+                features = self.encoder.encode(result.rgb, masks)
+                timings["textregion"] = semantic_ms + (perf_counter() - started) * 1000
             detail = config.textregion_detail
             if detail.enabled and index // config.textregion.every % detail.every == 0:
                 started = perf_counter()
@@ -182,7 +239,7 @@ class InstanceMapAlgorithm:
         ]
         observation_frame = Frame(index, frame.frame_id, frame.timestamp_ns, capture.camera.K,
                                   capture.camera.target_from_camera, result.rgb, capture.raw_depth_m,
-                                  result.person_mask, observations)
+                                  result.person_mask, observations, hint)
         timings["observations"] += (perf_counter() - started) * 1000
         return observation_frame, timings
 
@@ -269,6 +326,8 @@ def published_corners(track):
         return box_corners(box)
     rotation = axes(box.yaw)
     local = (box_corners(part) - box.center) @ rotation
+    if motion.interior is not None:
+        local = np.vstack((local, (motion.interior[0] - box.center) @ rotation))
     low = np.minimum(-.5 * box.size, local.min(axis=0))
     high = np.maximum(.5 * box.size, local.max(axis=0))
     return box_corners(replace(box, center=box.center + (.5 * (low + high)) @ rotation.T, size=high - low))

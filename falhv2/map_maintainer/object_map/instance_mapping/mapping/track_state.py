@@ -48,8 +48,19 @@ class TrackerConfig:
     review_large_boxes: bool = True
     track_planar_motion: bool = False
     measured_surface_mode: str = "off"
+    fast_clearance: bool = False
+    verify_pose_changes: bool = False
+    semantic_relocation_m: float = 0.
+    silhouette_bounds: bool = False
+    refresh_surfaces: bool = False
+    complement_views: bool = False
+    verify_new_positions: bool = False
+    refine_compact: bool = False
+    check_shared_motion: bool = False
 
     def __post_init__(self):
+        if not np.isfinite(self.semantic_relocation_m) or self.semantic_relocation_m < 0:
+            raise ValueError("Invalid semantic relocation limit")
         if self.measured_surface_mode not in {"off", "world", "view", "auto"}:
             raise ValueError("Measured surface mode must be off, world, view or auto")
         if self.voxel_m <= 0 or self.surface_distance_m <= 0:
@@ -154,6 +165,8 @@ class _View:
     cell_support: np.ndarray
     feature: np.ndarray | None
     observer: np.ndarray
+    forward: np.ndarray | None = None
+    outline_top: float | None = None
 
     @cached_property
     def support(self):

@@ -15,6 +15,8 @@ from .shape import (
 )
 from .support import compatible_support, measured_support_patch, support_cleared, support_footprint
 from .track_state import _Surface
+from .refresh import changed_view, extra_samples, refresh_region, replace_patch
+from .view_consistency import compact_update
 
 
 def _extends_shape(track, view, margin):
@@ -63,12 +65,36 @@ def _merge_surface(previous, current, admit, config):
     rows = _voxel_rows(xyz, measured, voxel)
     # A dense close-up can otherwise use most of the point budget, repeatedly
     # thinning parts of the object that were only visible in earlier views.
-    while len(rows) > config.surface_points:
-        voxel *= 1.25
-        rows = _voxel_rows(xyz, measured, voxel)
+    if config.complement_views and len(rows) > config.surface_points:
+        rows = _balanced_rows(xyz, measured, rows, voxel, config.surface_points)
+    else:
+        while len(rows) > config.surface_points:
+            voxel *= 1.25
+            rows = _voxel_rows(xyz, measured, voxel)
     if len(rows) == len(previous.xyz) and np.all(rows < len(previous.xyz)):
         return previous
     return _Surface(xyz[rows], colors[rows], measured[rows])
+
+
+def _balanced_rows(xyz, measured, rows, voxel, limit):
+    """Reserve one sample per coarse cell, then spend the remaining slots on detail.
+
+    Coarse cells are aligned to the fine grid. Subsample in the existing spatial
+    order so that distant, previously visible faces keep samples too.
+    """
+    points, priority = xyz[rows], measured[rows]
+    size = voxel * 2
+    representatives = _voxel_rows(points, priority, size)
+    while len(representatives) > limit:
+        size *= 2
+        representatives = _voxel_rows(points, priority, size)
+    keep = np.zeros(len(rows), dtype=bool)
+    keep[representatives] = True
+    slots = limit - len(representatives)
+    if slots:
+        rest = np.flatnonzero(~keep)
+        keep[rest[np.arange(slots) * len(rest) // slots]] = True
+    return rows[keep]
 
 
 def _combine_faces(first, second, config):
@@ -147,6 +173,25 @@ class SurfaceFusion:
         track.recent_geometry = view
         track.free_cells.clear()
 
+    def complement_seed(self, track, representative, views):
+        """Keep measured detail from the other confirmation views, inside a fixed envelope."""
+        if track.support is not None:
+            return
+        for view in views:
+            if (view is representative or not changed_view(representative, view)
+                    or view.surface.measured_count < 30):
+                continue
+            current = view.surface
+            inside = current.measured & _box_support(current.xyz, track.anchor, .025)
+            if inside.sum() < .75 * current.measured_count:
+                continue
+            # Compare to the original seed. Do not let one addition justify a larger one.
+            distance = representative.surface.tree.query(current.xyz[inside], distance_upper_bound=.065)[0]
+            if np.mean(distance < .045) < .60:
+                continue
+            inside[inside] = np.isfinite(distance)
+            track.surface = _merge_surface(track.surface, current, inside, self.config)
+
     def store_support(self, track, merged):
         track.surface, track.box, track.support = merged
         track.anchor = track.box
@@ -220,6 +265,10 @@ class SurfaceFusion:
             track.free_cells.clear()
             return base, None
         free = _free_space(base, current, frame, measured_only=False)
+        if self.config.refresh_surfaces:
+            update = refresh_region(track, view, frame, free)
+            if update is not None:
+                return update
         edges = self._verify_foreshortened_extent(track, view, frame)
         free_rows = set(free)
         free = np.union1d(free, edges)
@@ -342,10 +391,14 @@ class SurfaceFusion:
         if previous is not None:
             if self._correct_panel_pose(track, view, previous):
                 return "panel_pose_corrected"
-            if not track.settling_geometry and self._settled_pose_supported(track, view, previous, frame):
+            aligned = (config.semantic_relocation_m and track.settling_geometry
+                       and view.feature is not None and previous.feature is not None
+                       and view.feature.shape == previous.feature.shape and view.feature @ previous.feature > .90)
+            if (not track.settling_geometry or aligned) and self._settled_pose_supported(track, view, previous, frame):
                 self.seed_surface(track, view)
                 track.combined_span = None
                 track.geometry_views.clear()
+                track.settling_geometry = False
                 return "object_pose_recovered"
         if track.settling_geometry:
             settled = self._settle_surface(track, view, frame)
@@ -366,6 +419,17 @@ class SurfaceFusion:
                 if merged is not None:
                     self.store_support(track, merged)
                     return
+        if config.refine_compact and config.prune_free_space:
+            refined = compact_update(track, previous, view, frame)
+            if refined is not None:
+                base, admit = refined
+                surface = _merge_surface(base, view.surface, admit, config)
+                track.surface = surface
+                track.box = _fit_box(surface, anchor.yaw, False)
+                track.anchor = track.box
+                track.free_cells.clear()
+                track.geometry_revision += 1
+                return "compact_refit"
         padding = np.minimum(0.16, config.fusion_margin_m + config.fusion_margin_fraction * anchor.size)
         current = view.surface
         if (anchor.size.max() < 0.50 and 0.12 <= anchor.size[2] <= 0.42
@@ -382,9 +446,14 @@ class SurfaceFusion:
                     and not shortens_end_on_axis(anchor, current.xyz, frame.T_map_camera[:3, 3])):
                 old = current.tree.query(track.surface.xyz, distance_upper_bound=0.065)[0]
                 if np.mean(np.isfinite(old)) >= 0.62:
-                    self.seed_surface(track, _representative([previous, view]))
-                    self.refit_heading(track, frame.stamp_ns, changed_extent=True)
-                    return "complete_view"
+                    # The most stable view may only see the front face. Check
+                    # the actual replacement before discarding the other sides.
+                    seed = _representative([previous, view])
+                    if (not config.complement_views or seed is view
+                            or covers_extent(anchor, seed.surface.xyz, 0.74)):
+                        self.seed_surface(track, seed)
+                        self.refit_heading(track, frame.stamp_ns, changed_extent=True)
+                        return "complete_view"
 
         growth = None
         if previous is not None and np.count_nonzero(~admit & current.measured) >= 10:
@@ -401,13 +470,18 @@ class SurfaceFusion:
         if previous is None or admit.mean() < 0.50:
             track.free_cells.clear()
             return
+        extra = extra_samples(track, view, previous, admit, frame) if config.refresh_surfaces else None
         if observed.partial and not anchor.partial:
-            # A clipped view can extend a known body with repeated measured
-            # points. Its overlapping fragment cannot change the existing shape.
+            # On a clipped view only remove points independently seen through.
             track.free_cells.clear()
-            if growth is None:
+            if growth is None and extra is None:
                 return
-            base, cleared, admit = track.surface, None, growth
+            base, cleared, admit = track.surface, None, growth if growth is not None else extra
+            if extra is not None and config.prune_free_space and current.measured_fraction >= .65:
+                free = _free_space(base, current, frame, measured_only=False)
+                change = refresh_region(track, view, frame, free)
+                if change is not None:
+                    base, cleared = change
         else:
             base, cleared = self._prune_surface(track, view, frame)
             keep_radius = max(0.026, 1.40 * config.voxel_m)
@@ -415,6 +489,10 @@ class SurfaceFusion:
             admit[admit] = np.isfinite(repeat)
             if growth is not None:
                 admit |= growth
+        if extra is not None:
+            admit |= extra
+        if cleared is not None and config.refresh_surfaces:
+            replace_patch(track, current, frame, cleared, admit)
         surface = _merge_surface(base, current, admit, config)
         if surface is not track.surface:
             track.surface = surface
