@@ -44,6 +44,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list-anchors", help="List planned anchor views and freshness status (unvisited/fresh/stale)")
     p_list.add_argument("--status", choices=("unvisited", "fresh", "stale"), default=None)
 
+    patrol = sub.add_parser("patrol-anchors", allow_abbrev=False,
+                            help="Visit all or pending planned views in grid-distance order",
+                            description="Drives the robot unless --dry-run is specified. Stops on navigation or snapshot failure.")
+    scope = patrol.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--all", action="store_true", help="Refresh every planned view, including fresh ones")
+    scope.add_argument("--pending", "--resume", action="store_true",
+                       help="Only visit unvisited and stale views")
+    patrol.add_argument("--dry-run", action="store_true", help="Preview route without sending navigation goals")
+    patrol.add_argument("--return-home", action="store_true", help="Finish at the starting pose")
+    patrol.add_argument("--timeout-s", type=float, help="Navigation timeout per goal, in seconds")
+
     p_valen = sub.add_parser("valen-search", help="Primary search: run two-stage Valen VLM search over snapshot.db images")
     p_instant = sub.add_parser("instant-search", help="Run Valen on a fresh L2 frame and return map coordinates")
     p_instant.add_argument("--frame-timeout-s", type=float, default=2.0, help="Wait up to 2 s by default (max 30)")
@@ -164,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif cmd == "list-anchors":
         _print_json(toolkit.list_anchors(status_filter=args.status))
+    elif cmd == "patrol-anchors":
+        from .patrol import patrol_anchors
+
+        result = patrol_anchors(toolkit, pending=args.pending, dry_run=args.dry_run,
+                                return_home=args.return_home, timeout_s=args.timeout_s)
+        _print_json(result)
+        return 0 if result["status"] in ("completed", "dry_run", "nothing_pending") else 1
     elif cmd == "instant-search":
         try:
             result = toolkit.instant_search(

@@ -28,6 +28,7 @@ Core services & maps:
 L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
   list-anchors              List planned anchor views and freshness status
+  patrol-anchors            Refresh planned views (--all or --pending, --dry-run previews)
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
   instant-search <query>    Locate a target with Valen on one fresh L2 RGB-D frame
   vector-search <query>     Query configured vector service when installed (alias: vector-query)
