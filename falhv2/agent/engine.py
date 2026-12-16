@@ -78,7 +78,7 @@ class ActiveSearchAgentEngine(AgentDecisionEngine):
                     "detail": inc,
                 }
 
-        # 3) Raw image multimodal VLM fallback (bypasses small Valen-0.8B false negatives)
+        # 3) Raw image multimodal VLM fallback (handles Valen false negatives)
         suggested_step = None
         if getattr(self.llm, "is_configured", False) and getattr(self.llm, "vision", False):
             obs = capabilities.capture_live_view(annotate_objects=True, include_base64=True)

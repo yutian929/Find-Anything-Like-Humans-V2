@@ -186,6 +186,18 @@ class LayerConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "AgentDecisionEngine"):
             load_config(self.root)
 
+    def test_snapshot_search_does_not_inherit_thresholds_from_old_configs(self):
+        path = self.configs / "L4_capabilities.yaml"
+        l4 = yaml.safe_load(path.read_text(encoding="utf-8"))
+        valen = l4["visual-search"]
+        del valen["instant_predicate_min"], valen["instant_bbox_min"]
+        valen.update(predicate_min=.83, bbox_min=.79)
+        path.write_text(yaml.safe_dump(l4), encoding="utf-8")
+        cfg = load_config(self.root).l4["visual-search"]
+        self.assertNotIn("predicate_min", cfg)
+        self.assertNotIn("bbox_min", cfg)
+        self.assertEqual((cfg["instant_predicate_min"], cfg["instant_bbox_min"]), (.83, .79))
+
     def test_valen_server_reads_selected_l4_and_shared_model_root(self):
         l4_path = self.configs / "L4_capabilities.yaml"
         l4 = yaml.safe_load(l4_path.read_text(encoding="utf-8"))
@@ -194,6 +206,8 @@ class LayerConfigTests(unittest.TestCase):
         with patch("falhv2.capabilities.visual_search.cuda_server.serve_valen_cuda", return_value=0) as serve:
             self.assertEqual(capability_cli_main(["--config", str(self.root), "valen-serve"]), 0)
         self.assertEqual(serve.call_args.kwargs["port"], 19995)
+        self.assertEqual(serve.call_args.kwargs["hf_model_id"], "Valen-Team/Valen-Decision-1.5-4B")
+        self.assertEqual(l4["visual-search"]["model_alias"], "valen-4b")
         self.assertEqual(serve.call_args.kwargs["batch_size"], 4)
         self.assertEqual(serve.call_args.kwargs["batch_max_tokens"], 32768)
         self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ssd/models_weights/huggingface").resolve()))

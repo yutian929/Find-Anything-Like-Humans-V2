@@ -55,14 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
     patrol.add_argument("--return-home", action="store_true", help="Finish at the starting pose")
     patrol.add_argument("--timeout-s", type=float, help="Navigation timeout per goal, in seconds")
 
-    p_valen = sub.add_parser("valen-search", help="Primary search: run two-stage Valen VLM search over snapshot.db images")
+    p_valen = sub.add_parser("valen-search", help="Check presence, locate and verify each marked snapshot and crop together")
     p_instant = sub.add_parser("instant-search", help="Run Valen on a fresh L2 frame and return map coordinates")
     p_instant.add_argument("--frame-timeout-s", type=float, default=2.0, help="Wait up to 2 s by default (max 30)")
     for p in (p_valen, p_instant):
         p.add_argument("--query", "-q", required=True, help="Target object description")
-        p.add_argument("--predicate-min", type=float, default=None)
-        p.add_argument("--bbox-min", type=float, default=None)
         p.add_argument("--no-export", action="store_true")
+    p_instant.add_argument("--predicate-min", type=float, default=None)
+    p_instant.add_argument("--bbox-min", type=float, default=None)
 
     p_vec = sub.add_parser("vector-query", help="Independent Fast-System search: query live SigLIP2 object embeddings")
     p_vec.add_argument("--query", "-q", required=True, help="Target object description")
@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         return serve_valen_cuda(
             host=args.host or endpoint.hostname or "127.0.0.1",
             port=args.port or endpoint.port or 18765,
-            hf_model_id=args.model_id or valen.get("hf_model_id", "Valen-Team/Valen-Decision-1.5-0.8B"),
+            hf_model_id=args.model_id or valen["hf_model_id"],
             hf_home=resolve_model_path(args.hf_home or valen.get("hf_home", "huggingface"),
                                        models_dir=effective.get("models_dir")),
             device=args.device or valen.get("device", "cuda"),
@@ -193,14 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(result)
         return 0 if result["status"] == "ok" else 1
     elif cmd == "valen-search":
-        _print_json(
-            toolkit.valen_search(
-                args.query,
-                predicate_min=args.predicate_min,
-                bbox_min=args.bbox_min,
-                export=not args.no_export,
-            )
-        )
+        _print_json(toolkit.valen_search(args.query, export=not args.no_export))
     elif cmd == "vector-query":
         _print_json(
             toolkit.vector_query(

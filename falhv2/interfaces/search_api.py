@@ -10,10 +10,9 @@ import logging
 import os
 from threading import Lock
 
-_VALEN = {"query", "export", "predicate_min", "bbox_min"}
 _FIELDS = {
-    "/v1/visual-search": _VALEN | {"only_views"},
-    "/v1/instant-search": _VALEN | {"frame_timeout_s"},
+    "/v1/visual-search": {"query", "export", "only_views"},
+    "/v1/instant-search": {"query", "export", "predicate_min", "bbox_min", "frame_timeout_s"},
     "/v1/vector-search": {"query", "export", "top_k", "threshold", "use_templates",
                           "include_absent", "include_candidates"},
 }

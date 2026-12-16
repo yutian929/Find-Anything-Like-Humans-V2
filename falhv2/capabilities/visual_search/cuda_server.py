@@ -9,13 +9,13 @@ import json
 import signal
 from typing import Any
 
-from .valen_client import NativeCudaValenClient
+from .valen_client import DEFAULT_MODEL_ID, NativeCudaValenClient
 
 
 def serve_valen_cuda(
     host: str = "127.0.0.1",
     port: int = 18765,
-    hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
+    hf_model_id: str = DEFAULT_MODEL_ID,
     hf_home: str = "huggingface",
     device: str = "cuda",
     batch_size: int = 4,
@@ -88,7 +88,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18765)
-    parser.add_argument("--model-id", default="Valen-Team/Valen-Decision-1.5-0.8B")
+    parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
     parser.add_argument("--hf-home", default="huggingface")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=4)
