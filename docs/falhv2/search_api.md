@@ -14,6 +14,8 @@ L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健�
 
 `configs/L5_agent.yaml` 中的 `http.enabled`、`http.host`、`http.port` 默认值分别为 `true`、`127.0.0.1`、`18767`。旧配置缺少 `http` 时沿用这些默认值。顶层 `enabled` 单独控制 Agent。
 
+默认使用 `Valen-Team/Valen-Decision-1.5-4B`（`valen-4b`），快照检索和即时检索共用 Valen 服务。离线加载时，如果默认模型的本地缓存缺少 `refs/main`，且只有一个包含 `config.json` 的快照，程序会直接加载该快照。若有多个版本，可用 `falhv2 valen-serve --model-id /path/to/snapshot` 明确指定。
+
 只需即时检索时，先保证 L2 和 `falhv2 valen-serve` 已运行，再单独运行 `falhv2 api-serve`。它允许用 `--host`、`--port` 覆盖配置。独立进程由启动它的终端管理，避免在同一端口重复启动。
 
 推荐开发电脑通过 SSH 转发访问机器人的回环地址。保持此终端开启。
@@ -42,7 +44,7 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | --- | --- | --- |
 | `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
 | `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时将结果写到服务端的 `outputs/searches/` 对应子目录，路径为服务端本地路径 |
-| `predicate_min`、`bbox_min` | visual、instant | 0 至 1，默认读取 L4 的 `visual-search` 配置，分别为 0.65 和 0.50 |
+| `predicate_min`、`bbox_min` | instant | 0 至 1。默认读取 L4 的 `instant_predicate_min` 和 `instant_bbox_min`，分别为 0.65 和 0.50，在裁图前判断 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
 | `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。Valen 推理另计 |
 | `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
@@ -93,7 +95,7 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 3. 若目标通过视觉复核，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
 4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`score` 和 `raw_score` 是 Valen 的存在概率，`threshold` 为对应下限，不能与向量分数直接比较。
 
-### 向量与快照检索
+### 向量检索
 
 项目的 L3 配置启用 `semantic_search.complete_search`、`general_search` 和 `bilingual_check`，L4 将 `default_top_k` 设为空。默认对所有可用实例评分，按 `score > threshold` 筛选，再按分数降序、ID 升序返回。无命中时 `matched_ids` 与 `results` 均为空。分数是排序依据，不能解释成概率。返回的 `box.center` 是地图坐标系中的实例框中心，单位为米。
 
@@ -123,7 +125,19 @@ L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例�
 
 命中可解析的句式时，会在原查询线程把整句或原有目标短语、新目标短语、参照物放进同一批次编码。在同一份索引上批量评分，依据方向框检验距离、接触和高度，使用 `adjustments.relation` 记录变化及 `anchor_ids` 标出采用的参照候选。实际应用空间核验时返回 `method=spatial_verified_top_two`。没有可信参照物时保留整句匹配。部分框、错标和多义参照可能导致漏检。
 
-快照检索保留原来的 `status`、`match`、`checked` 等字段。`found_latest` 或 `found_historical` 时读取 `match.map_xyz_m_estimate`，深度不可靠时可能为 `null`。`no_snapshots` 和 `not_found_in_snapshots` 均表示本次没有匹配。
+### 快照检索
+
+运行 `falhv2 visual-search "瓶装牛奶"` 或向 `POST /v1/visual-search` 发送 `{"query":"瓶装牛奶"}` 即可。快照检索不接受 `predicate_min` 和 `bbox_min`。旧配置中的这两项只用于兼容即时检索。
+
+1. **判断是否存在**。对每张快照单独询问 Valen “图中有「{query}」。”。如果判断为否，跳过该帧的定位和复核。
+2. **定位**。对第一步判断为是的原图请求 `bbox`。当前模型每个问题返回一个归一化矩形。保存框置信度，不据此过滤。空框不送复核。
+3. **双图复核**。每个有效框对应一条独立请求。第一张图是带彩虹框的整幅快照，第二张图从未画框的原图按同一矩形裁出，右下边界不包含在内。两图在同一条消息中，共用一个 `predicate` 问题，判断框内物体是否为查询目标。
+
+两次 `predicate` 都返回命题成立的概率。固定按二分类取概率较大的一项，恰好相等时判为是。结果的 `checked` 逐帧记录第一步的 `image_present` 和第三步的 `present`。跳过的步骤对应字段为 `null`，只有通过复核的帧才有 `matched=true`。先查最新快照，均未命中时再查历史快照。同一轮按复核概率降序排列，同分时按框置信度降序排列。
+
+开启导出后，首个命中的 `rgb.png`、`bbox.png` 和 `crop.png` 分别保存原图、彩虹框整图和未画框的裁图。后两张对应复核请求中 JPEG 编码前的输入。
+
+`status` 为 `found_latest` 或 `found_historical` 时读取 `match.map_xyz_m_estimate`，深度不可靠时可能为 `null`。框中包含多个物体时，框中心的深度可能来自其他物体。`no_snapshots` 和 `not_found_in_snapshots` 均表示本次没有匹配。
 
 ## CLI 和错误处理
 

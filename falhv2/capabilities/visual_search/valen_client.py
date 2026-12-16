@@ -1,6 +1,6 @@
 """Valen-Decision-1.5 clients:
 - HttpValenClient: talks to /v1/decisions server (CUDA server or CPU GGUF server)
-- NativeCudaValenClient: loads Valen-Team/Valen-Decision-1.5-0.8B in-process on Jetson Orin CUDA
+- NativeCudaValenClient: loads Valen-Decision-1.5 in-process on Jetson Orin CUDA
   using `attn_implementation="eager"` and offline HuggingFace cache.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import threading
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -19,6 +20,21 @@ from urllib.request import Request, urlopen
 import cv2
 
 from falhv2.paths import resolve_model_path
+
+
+DEFAULT_MODEL_ID = "Valen-Team/Valen-Decision-1.5-4B"
+DEFAULT_MODEL_ALIAS = "valen-4b"
+
+
+def _offline_model_source(model_id: str, cache_dir: str) -> str:
+    """An offline snapshot copied by revision can lack the Hub's refs/main pointer."""
+    if model_id != DEFAULT_MODEL_ID or Path(model_id).is_dir():
+        return model_id
+    repo = Path(cache_dir) / ("models--" + model_id.replace("/", "--"))
+    if (repo / "refs" / "main").is_file():
+        return model_id
+    configs = list((repo / "snapshots").glob("*/config.json"))
+    return str(configs[0].parent) if len(configs) == 1 else model_id
 
 
 def _bounded(value: Any, maximum: float = 1.0) -> float:
@@ -36,12 +52,18 @@ class _BaseValenMixin:
     def decisions_batch(self, jobs: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
         return [self.decisions(image, questions) for image, questions in jobs]
 
-    def _build_payload(self, bgr, questions: list[dict[str, Any]]) -> dict[str, Any]:
+    @staticmethod
+    def _image_part(bgr) -> dict[str, str]:
         ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
         if not ok:
             raise ValueError("Could not JPEG-encode image for Valen")
         image_url = "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
-        message = {"role": "user", "content": [{"type": "input_image", "image_url": image_url}]}
+        return {"type": "input_image", "image_url": image_url}
+
+    def _build_payload(self, bgr, questions: list[dict[str, Any]]) -> dict[str, Any]:
+        # A tuple is one multi-image request. The outer batch contains independent requests.
+        images = bgr if isinstance(bgr, tuple) else (bgr,)
+        message = {"role": "user", "content": [self._image_part(image) for image in images]}
         return {"model": self.model, "input": [message], "questions": questions}
 
     @staticmethod
@@ -53,7 +75,42 @@ class _BaseValenMixin:
         return answers
 
     @staticmethod
-    def _inspect_questions(target: str) -> list[dict[str, Any]]:
+    def _region_question(target: str) -> dict[str, Any]:
+        return {
+            "name": "region",
+            "type": "bbox",
+            "image": 0,
+            "instructions": f"Locate the object described in this request: {target}",
+        }
+
+    @staticmethod
+    def _region_answer(a: dict[str, Any]) -> dict[str, Any]:
+        box = [_bounded(n) for n in a["region"]["bbox"]]
+        if len(box) != 4 or box[0] > box[2] or box[1] > box[3]:
+            raise ValueError("Valen returned malformed xyxy bounds")
+        return {"bbox": box, "bbox_confidence": _bounded(a["region"]["confidence"])}
+
+    def _predicate_batch(self, inputs: list[Any], name: str, instructions: str) -> list[float]:
+        questions = [{"name": name, "type": "predicate", "instructions": instructions}]
+        jobs = [(images, questions) for images in inputs]
+        return [_bounded(a[name]["probability"]) for a in self.decisions_batch(jobs)]
+
+    def presence_batch(self, images_bgr: list[Any], target: str) -> list[float]:
+        return self._predicate_batch(images_bgr, "present", f"图中有「{target}」。")
+
+    def locate_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
+        questions = [self._region_question(target)]
+        jobs = [(image, questions) for image in images_bgr]
+        return [self._region_answer(a) for a in self.decisions_batch(jobs)]
+
+    def verify_pairs_batch(self, pairs: list[tuple[Any, Any]], target: str) -> list[float]:
+        return self._predicate_batch(
+            pairs, "identity",
+            f"第一张图用彩虹框标出候选区域，第二张图是该区域的原图裁剪。框内的物体是「{target}」。",
+        )
+
+    @classmethod
+    def _inspect_questions(cls, target: str) -> list[dict[str, Any]]:
         levels = [
             {"label": str(i), "description": desc}
             for i, desc in enumerate(["Absent or unrecognizable", "Partially visible", "Clearly recognizable"])
@@ -70,23 +127,15 @@ class _BaseValenMixin:
                 "levels": levels,
                 "instructions": f"Search request: {target}\nHow clearly is the requested object visible?",
             },
-            {
-                "name": "region",
-                "type": "bbox",
-                "image": 0,
-                "instructions": f"Locate the object described in this request: {target}",
-            },
+            cls._region_question(target),
         ]
-    @staticmethod
-    def _inspect_answer(a: dict[str, Any]) -> dict[str, Any]:
-        box = [_bounded(n) for n in a["region"]["bbox"]]
-        if len(box) != 4 or box[0] > box[2] or box[1] > box[3]:
-            raise ValueError("Valen returned malformed xyxy bounds")
+
+    @classmethod
+    def _inspect_answer(cls, a: dict[str, Any]) -> dict[str, Any]:
         return {
             "present": _bounded(a["present"]["probability"]),
             "visibility": _bounded(a["visibility"]["score"], 2.0),
-            "bbox": box,
-            "bbox_confidence": _bounded(a["region"]["confidence"]),
+            **cls._region_answer(a),
         }
 
     def inspect(self, image_bgr, target: str) -> dict[str, Any]:
@@ -132,7 +181,7 @@ class _BaseValenMixin:
 
 
 class HttpValenClient(_BaseValenMixin):
-    def __init__(self, endpoint: str, model: str = "valen-0.8b", timeout: float = 120.0):
+    def __init__(self, endpoint: str, model: str = DEFAULT_MODEL_ALIAS, timeout: float = 120.0):
         self.endpoint = endpoint
         self.model = model
         self.timeout = float(timeout)
@@ -197,7 +246,7 @@ class NativeCudaValenClient(_BaseValenMixin):
 
     def __init__(
         self,
-        hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
+        hf_model_id: str = DEFAULT_MODEL_ID,
         hf_home: str = "huggingface",
         device: str = "cuda",
     ):
@@ -210,12 +259,13 @@ class NativeCudaValenClient(_BaseValenMixin):
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
         import torch
+        from huggingface_hub.constants import HF_HUB_CACHE
         from transformers import AutoModel
 
         target_device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
         self._engine = (
             AutoModel.from_pretrained(
-                hf_model_id,
+                _offline_model_source(hf_model_id, HF_HUB_CACHE),
                 trust_remote_code=True,
                 local_files_only=True,
                 torch_dtype="auto",
@@ -229,7 +279,7 @@ class NativeCudaValenClient(_BaseValenMixin):
     @classmethod
     def get_shared(
         cls,
-        hf_model_id: str = "Valen-Team/Valen-Decision-1.5-0.8B",
+        hf_model_id: str = DEFAULT_MODEL_ID,
         hf_home: str = "huggingface",
         device: str = "cuda",
     ) -> "NativeCudaValenClient":
@@ -300,7 +350,7 @@ class NativeCudaValenClient(_BaseValenMixin):
 def build_valen_client(valen_cfg: dict[str, Any], *, models_dir: str | None = None):
     """Connect to running Valen HTTP server if reachable, else optionally fall back to native CUDA."""
     endpoint = str(valen_cfg.get("endpoint", "http://127.0.0.1:18765/v1/decisions"))
-    alias = str(valen_cfg.get("model_alias", "valen-0.8b"))
+    alias = str(valen_cfg.get("model_alias", DEFAULT_MODEL_ALIAS))
     timeout = float(valen_cfg.get("timeout_s", 120.0))
     http_client = HttpValenClient(endpoint=endpoint, model=alias, timeout=timeout)
     if http_client.is_healthy():
@@ -308,7 +358,7 @@ def build_valen_client(valen_cfg: dict[str, Any], *, models_dir: str | None = No
     if not bool(valen_cfg.get("auto_cuda_fallback", True)):
         return http_client
 
-    # Probe once with a tiny TCP check before loading 1.6GB weights in-process
+    # Probe once with a tiny TCP check before loading model weights in-process
     import socket
     from urllib.parse import urlparse
 
@@ -321,6 +371,6 @@ def build_valen_client(valen_cfg: dict[str, Any], *, models_dir: str | None = No
             pass
 
     return NativeCudaValenClient.get_shared(
-        hf_model_id=str(valen_cfg.get("hf_model_id", "Valen-Team/Valen-Decision-1.5-0.8B")),
+        hf_model_id=str(valen_cfg.get("hf_model_id", DEFAULT_MODEL_ID)),
         hf_home=resolve_model_path(str(valen_cfg.get("hf_home", "huggingface")), models_dir=models_dir),
     )

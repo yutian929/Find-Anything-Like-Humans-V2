@@ -21,15 +21,13 @@ def run_active_find(
     auto_plan: bool = True,
     max_visits: int = 10,
     dry_run_nav: bool = False,
-    predicate_min: float | None = None,
-    bbox_min: float | None = None,
 ) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
     status_info = toolkit.get_world_status()
     steps.append({"step": "get_world_status", "summary": status_info["anchor_views"]})
 
     # 1. Search existing snapshots first
-    first_pass = toolkit.valen_search(query, predicate_min=predicate_min, bbox_min=bbox_min)
+    first_pass = toolkit.valen_search(query)
     steps.append(
         {
             "step": "initial_valen_search",
@@ -91,8 +89,6 @@ def run_active_find(
 
         inc_search = toolkit.valen_search(
             query,
-            predicate_min=predicate_min,
-            bbox_min=bbox_min,
             only_views=[(si, yi)],
         )
         last_search = inc_search

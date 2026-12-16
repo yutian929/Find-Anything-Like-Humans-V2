@@ -83,6 +83,7 @@ class SearchHTTPTests(unittest.TestCase):
             ("instant", {"valen_client_override": 1}), ("instant", {"only_views": []}),
             ("instant", {"predicate_min": True}), ("instant", {"bbox_min": float("nan")}),
             ("instant", {"frame_timeout_s": 0}), ("visual", {"only_views": [[0, "1"]]}),
+            ("visual", {"predicate_min": .55}), ("visual", {"bbox_min": .01}),
             ("visual", {"query": " "}), ("visual", {"export": "false"}),
             ("vector", {"threshold": 1.1}), ("vector", {"include_candidates": True}),
             ("vector", {"top_k": False}), ("vector", {"endpoint": "invalid"}),
@@ -140,6 +141,16 @@ class SimulatedBackend(BaseHTTPRequestHandler):
             return self._reply(vector_query_response(LiveSearch(None), data))
 
         def answers(request):
+            if [q["type"] for q in request["questions"]] == ["bbox"]:
+                return {"answers": [{"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .03}]}
+            if [q["type"] for q in request["questions"]] == ["predicate"]:
+                name = request["questions"][0]["name"]
+                count = len(request["input"][0]["content"])
+                if name == "present" and count == 1:
+                    return {"answers": [{"name": "present", "type": "predicate", "probability": .54}]}
+                if name == "identity" and count == 2:
+                    return {"answers": [{"name": "identity", "type": "predicate", "probability": .58}]}
+                raise AssertionError("Unexpected images for snapshot predicate")
             if request["questions"][0]["name"] == "identity":
                 return {"answers": [{"name": "identity", "type": "choice", "choice": "match"}]}
             return {"answers": [
@@ -180,6 +191,7 @@ class SearchIntegrationTests(unittest.TestCase):
                     self.assertFalse(registry.snapshot_db_path.exists())
                     self.assertFalse(registry.db_path.exists())
                     self.assertEqual(live["matched_ids"], [-1])
+                    self.assertEqual(live["threshold"], .65)
                     center = live["results"][0]["box"]["center"]
                     self.assertEqual(len(center), 3)
                     code, vector = post(base, "/v1/vector-search", q)
@@ -195,6 +207,12 @@ class SearchIntegrationTests(unittest.TestCase):
                     code, visual = post(base, "/v1/visual-search", q)
                     self.assertEqual(code, 200, visual)
                     self.assertEqual(visual["status"], "found_latest")
+                    self.assertNotIn("predicate_min", visual)
+                    self.assertNotIn("bbox_min", visual)
+                    self.assertEqual(visual["match"]["image_present"], .54)
+                    self.assertEqual(visual["match"]["present"], .58)
+                    self.assertTrue(visual["match"]["matched"])
+                    self.assertEqual(visual["match"]["bbox_confidence"], .03)
                     self.assertEqual(visual["match"]["map_xyz_m_estimate"], center)
                     self.assertFalse(registry.outputs_dir.exists())
             finally:

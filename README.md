@@ -47,7 +47,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── registry.py              # CapabilityRegistry & OpenAI Tool Schemas
 │   │   ├── world_view.py            # 双地图只读界面数据投影
 │   │   ├── anchor_planning/         # 2D 安全区 + 3D 物体覆盖的字典序 MILP 锚点规划
-│   │   ├── visual_search/           # Valen VLM 二阶段视觉后检索 & 本地 CUDA 推理服务
+│   │   ├── visual_search/           # Valen 存在判断、定位、双图复核及本地 CUDA 推理服务
 │   │   ├── instant_search.py        # Valen 单帧检索和地图坐标估计
 │   │   ├── vector_search/           # SigLIP2 向量检索客户端（对接 :18761）
 │   │   ├── navigation/              # 基于 L2 ZMQ 请求的锚点/坐标导航与位姿查询
@@ -123,7 +123,7 @@ pip install --no-deps rerun-sdk==0.31.4
 
 ```text
 <models_dir>/
-├── huggingface/                         # Valen-Decision-1.5-0.8B 缓存目录
+├── huggingface/                         # Valen-Decision-1.5-4B 缓存目录
 ├── cubifyanything/cutr_rgbd.pth         # 3D 框检测权重
 ├── sam2/sam2.1-hiera-small/             # SAM2 分割权重
 ├── SigLIP2/ViT-B-16-SigLIP2-256/        # SigLIP2 视觉-文本编码器

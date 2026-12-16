@@ -57,7 +57,7 @@ L4_SUBKEYS = {
     }),
     "visual-search": frozenset({
         "endpoint", "model_alias", "hf_model_id", "hf_home", "device",
-        "auto_cuda_fallback", "predicate_min", "bbox_min", "timeout_s",
+        "auto_cuda_fallback", "instant_predicate_min", "instant_bbox_min", "timeout_s",
         "batch_size", "batch_max_tokens",
     }),
     "vector-search": frozenset({
@@ -250,8 +250,13 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for name, value in l3["maps"].items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"L3.maps.{name} must be a nonempty path")
-    for name, allowed in L4_SUBKEYS.items():
-        _keys(_mapping(l4[name], f"L4.{name}"), allowed=allowed, required=allowed,
+    # Older configurations shared these settings with instant-search.
+    valen = _mapping(l4["visual-search"], "L4.visual-search")
+    for key, default in (("predicate_min", 0.65), ("bbox_min", 0.50)):
+        legacy = valen.pop(key, default)
+        valen.setdefault(f"instant_{key}", legacy)
+    for name, required in L4_SUBKEYS.items():
+        _keys(_mapping(l4[name], f"L4.{name}"), allowed=required, required=required,
               path=(root_path.parent / refs["L4"]).resolve())
     _validate_anchor_thresholds(l4["plan-anchors"])
     for name in ("visual-search", "vector-search"):

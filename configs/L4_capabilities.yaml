@@ -14,13 +14,14 @@ plan-anchors:
   same_cost_repair_time_limit_s: 2.0
 visual-search:
   endpoint: http://127.0.0.1:18765/v1/decisions
-  model_alias: valen-0.8b
-  hf_model_id: Valen-Team/Valen-Decision-1.5-0.8B
+  model_alias: valen-4b
+  hf_model_id: Valen-Team/Valen-Decision-1.5-4B
   hf_home: huggingface
   device: cuda
   auto_cuda_fallback: false
-  predicate_min: 0.65
-  bbox_min: 0.50
+  # Only live instant-search uses configurable thresholds.
+  instant_predicate_min: 0.65
+  instant_bbox_min: 0.50
   timeout_s: 120.0
   batch_size: 4
   batch_max_tokens: 32768

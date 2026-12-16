@@ -1,6 +1,7 @@
-"""Batching keeps independent snapshot answers and two-stage verification aligned."""
+"""Check snapshot filtering, localization and paired-image verification in independent batches."""
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 from io import BytesIO
 import json
@@ -12,33 +13,77 @@ from urllib.error import HTTPError
 import cv2
 import numpy as np
 
-from falhv2.capabilities.visual_search.service import _evaluate_group
-from falhv2.capabilities.visual_search.valen_client import HttpValenClient
+from falhv2.capabilities.visual_search.service import _evaluate_group, _rainbow_box
+from falhv2.capabilities.visual_search.valen_client import DEFAULT_MODEL_ID, HttpValenClient, _offline_model_source
 
 
-class BatchClient:
+class BatchClient(HttpValenClient):
+    """Record the real client questions and full BGR inputs before encoding."""
+
     def __init__(self):
-        self.inspect_sizes = []
-        self.verify_sizes = []
+        super().__init__("unused")
+        self.batches = []
 
-    def inspect_batch(self, images, target):
-        self.inspect_sizes.append(len(images))
-        return [dict(present=0.9, visibility=float(index), bbox=[0.1, 0.1, 0.9, 0.9],
-                     bbox_confidence=0.8) for index, _ in enumerate(images)]
-
-    def verify_batch(self, crops, target):
-        self.verify_sizes.append(len(crops))
-        return ["match" if index == 0 else "other" for index, _ in enumerate(crops)]
+    def decisions_batch(self, jobs):
+        self.batches.append(jobs)
+        if jobs[0][1][0]["name"] == "present":
+            return [{"present": {"probability": .1 if image[0, 0, 0] == 1 else .7}} for image, _ in jobs]
+        if jobs[0][1][0]["type"] == "bbox":
+            return [{"region": {"bbox": [.25, .25, .75, .75], "confidence": .02}} for _ in jobs]
+        return [{"identity": {"probability": .6 if i == 0 else .2}} for i in range(len(jobs))]
 
 
 class ValenBatchTests(unittest.TestCase):
-    def test_independent_images_keep_snapshot_order_and_crop_results(self):
+    def test_default_4b_uses_unambiguous_offline_snapshot(self):
+        self.assertEqual(DEFAULT_MODEL_ID, "Valen-Team/Valen-Decision-1.5-4B")
+        self.assertEqual(HttpValenClient("unused").model, "valen-4b")
+        with tempfile.TemporaryDirectory() as cache:
+            repo = Path(cache) / "models--Valen-Team--Valen-Decision-1.5-4B"
+            snapshot = repo / "snapshots" / "revision"
+            snapshot.mkdir(parents=True)
+            (snapshot / "config.json").touch()
+            self.assertEqual(_offline_model_source(DEFAULT_MODEL_ID, cache), str(snapshot))
+            self.assertEqual(_offline_model_source("/custom/model", cache), "/custom/model")
+            (repo / "refs").mkdir()
+            ref = repo / "refs" / "main"
+            ref.write_text("revision")
+            self.assertEqual(_offline_model_source(DEFAULT_MODEL_ID, cache), DEFAULT_MODEL_ID)
+            ref.unlink()
+            (snapshot.parent / "another").mkdir()
+            (snapshot.parent / "another" / "config.json").touch()
+            self.assertEqual(_offline_model_source(DEFAULT_MODEL_ID, cache), DEFAULT_MODEL_ID)
+
+    def test_snapshot_cli_and_tool_only_need_a_query(self):
+        from falhv2.cli import main
+        from falhv2.capabilities import OPENAI_TOOL_SCHEMAS
+
+        schema = next(s["function"]["parameters"] for s in OPENAI_TOOL_SCHEMAS
+                      if s["function"]["name"] == "valen_search")
+        self.assertEqual(schema["required"], ["query"])
+        self.assertEqual(set(schema["properties"]), {"query", "only_views"})
+        with patch("falhv2.capabilities.CapabilityRegistry") as registry, patch("falhv2.capabilities.cli._print_json"):
+            self.assertEqual(main(["visual-search", "瓶装牛奶"]), 0)
+            registry.return_value.valen_search.assert_called_once_with("瓶装牛奶", export=True)
+
+    def test_rainbow_is_on_the_border_only(self):
+        original = np.full((80, 120, 3), 31, np.uint8)
+        for x0, y0, x1, y1 in [(10, 20, 65, 70), (0, 0, 120, 80), (119, 79, 120, 80)]:
+            marked = _rainbow_box(original, [x0, y0, x1, y1])
+            mask = np.zeros(original.shape[:2], np.uint8)
+            cv2.rectangle(mask, (x0, y0), (x1 - 1, y1 - 1), 255, 3)
+            self.assertTrue(np.all(original == 31))
+            np.testing.assert_array_equal(marked[mask == 0], original[mask == 0])
+            self.assertTrue(np.all(np.any(marked[mask != 0] != 31, axis=1)))
+            if x1 - x0 > 1:
+                self.assertGreater(len(np.unique(marked[mask != 0], axis=0)), 120)
+
+    def test_filtered_batches_keep_snapshot_order_and_match_each_crop_to_its_frame(self):
         with tempfile.TemporaryDirectory() as directory:
             items = []
             for index in range(5):
                 path = Path(directory) / str(index)
                 path.mkdir()
-                self.assertTrue(cv2.imwrite(str(path / "rgb.png"), np.zeros((32, 32, 3), dtype=np.uint8)))
+                self.assertTrue(cv2.imwrite(str(path / "rgb.png"), np.full((32, 48, 3), index, np.uint8)))
                 items.append({
                     "pinned_dir": path,
                     "slot": "latest",
@@ -46,11 +91,76 @@ class ValenBatchTests(unittest.TestCase):
                     "meta": {"frame_id": index, "timestamp_ns": index, "visit_id": index, "simulated": True},
                 })
             client = BatchClient()
-            rows = _evaluate_group(client, "blue mug", items, 0.65, 0.5, batch_size=4)
-        self.assertEqual(client.inspect_sizes, [4, 1])
-        self.assertEqual(client.verify_sizes, [4, 1])
+            rows = _evaluate_group(client, "蓝色杯子", items, batch_size=4)
+        self.assertEqual([len(b) for b in client.batches], [4, 3, 3, 1, 1, 1])
+        self.assertEqual([b[0][1][0]["name"] for b in client.batches], ["present", "region", "identity"] * 2)
+        for b in client.batches[::3]:
+            for _, questions in b:
+                self.assertEqual(questions, [{"name": "present", "type": "predicate",
+                                              "instructions": "图中有「蓝色杯子」。"}])
+        self.assertEqual([int(img[0, 0, 0]) for img, _ in client.batches[1]], [0, 2, 3])
+        for locations, reviews in zip(client.batches[1::3], client.batches[2::3]):
+            for (image, locate), ((marked, crop), verify) in zip(locations, reviews):
+                self.assertEqual([q["type"] for q in locate], ["bbox"])
+                self.assertEqual([q["type"] for q in verify], ["predicate"])
+                self.assertIn("蓝色杯子", verify[0]["instructions"])
+                np.testing.assert_array_equal(marked, _rainbow_box(image, [12, 8, 36, 24]))
+                np.testing.assert_array_equal(crop, image[8:24, 12:36])
         self.assertEqual([row["station_index"] for row in rows], [0, 1, 2, 3, 4])
-        self.assertEqual([row["crop_choice"] for row in rows], ["match", "other", "other", "other", "match"])
+        self.assertEqual([row["matched"] for row in rows], [True, False, False, False, True])
+        self.assertEqual([row["present"] for row in rows], [.6, None, .2, .2, .6])
+        self.assertEqual(rows[1]["image_present"], .1)
+        self.assertIsNone(rows[1]["bbox"])
+
+    def test_absent_skips_both_later_steps(self):
+        client = BatchClient()
+        item = {"slot": "last", "view": dict(station_index=1, yaw_index=0, status="fresh"),
+                "meta": dict(frame_id=1, timestamp_ns=1, visit_id=1, simulated=True)}
+        with patch("falhv2.capabilities.visual_search.service._read_image", return_value=np.ones((8, 8, 3), np.uint8)):
+            row, = _evaluate_group(client, "牛奶", [item], batch_size=4)
+        self.assertEqual(len(client.batches), 1)
+        self.assertFalse(row["matched"])
+        self.assertIsNone(row["bbox_xyxy_px"])
+        self.assertIsNone(row["present"])
+
+    def test_empty_box_skips_only_its_own_predicate(self):
+        client = BatchClient()
+        items = [{"slot": "last", "view": dict(station_index=i, yaw_index=0, status="fresh"),
+                  "meta": dict(frame_id=i, timestamp_ns=i, visit_id=i, simulated=True)} for i in range(3)]
+        valid = {"bbox": [0, 0, 1, 1], "bbox_confidence": 0.1}
+        empty = {"bbox": [.23, .1, .23, .9], "bbox_confidence": 1.0}
+        with patch.object(client, "locate_batch", return_value=[valid, empty, valid]), patch(
+            "falhv2.capabilities.visual_search.service._read_image", return_value=np.zeros((32, 48, 3), np.uint8)
+        ):
+            rows = _evaluate_group(client, "牛奶", items, batch_size=4)
+        self.assertEqual([len(batch) for batch in client.batches], [3, 2])
+        self.assertEqual([row["present"] for row in rows], [.6, None, .2])
+        self.assertEqual([row["matched"] for row in rows], [True, False, False])
+
+    def test_pair_stays_in_one_message_even_on_http_batch_fallback(self):
+        client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
+        requests = []
+
+        def respond(request, timeout):
+            requests.append(json.loads(request.data))
+            if request.full_url.endswith("/batch"):
+                raise HTTPError(request.full_url, 404, "Not Found", {}, BytesIO())
+            return BytesIO(json.dumps({"answers": [
+                {"name": "identity", "type": "predicate", "probability": .7}
+            ]}).encode())
+
+        pairs = [(np.full((32, 48, 3), i, np.uint8), np.full((8, 12, 3), i + 10, np.uint8)) for i in (10, 90)]
+        with patch("falhv2.capabilities.visual_search.valen_client.urlopen", side_effect=respond):
+            self.assertEqual(client.verify_pairs_batch(pairs, "牛奶"), [.7, .7])
+        self.assertEqual(requests[0]["requests"], requests[1:])
+        for payload, pair in zip(requests[1:], pairs, strict=True):
+            self.assertEqual(len(payload["questions"]), 1)
+            message, = payload["input"]
+            for part, original in zip(message["content"], pair, strict=True):
+                self.assertEqual(part["type"], "input_image")
+                jpg = base64.b64decode(part["image_url"].split(",", 1)[1])
+                decoded = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                np.testing.assert_array_equal(decoded, original)
 
     def test_legacy_http_server_falls_back_to_single_requests_after_404(self):
         client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
