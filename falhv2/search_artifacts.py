@@ -54,7 +54,20 @@ def _annotate(rgb, bbox_path, query, row, metadata):
         raise OSError(f"Could not write {bbox_path}")
 
 
-def export_vector_result(output_root, read_evidence, query, result, *, kind="vector"):
+def write_verification_pair(directory, pair):
+    """Save the exact marked scene and unmarked crop before Valen JPEG encoding."""
+    import cv2
+
+    paths = {}
+    for name, pixels in zip(("bbox", "crop"), pair, strict=True):
+        path = directory / f"{name}.png"
+        if not cv2.imwrite(str(path), pixels):
+            raise OSError(f"Cannot write verification image: {path}")
+        paths[f"{name}_path"] = str(path)
+    return paths
+
+
+def export_vector_result(output_root, read_evidence, query, result, *, kind="vector", verification_pair=None):
     started = perf_counter()
     try:
         directory = create_result_dir(output_root, kind, query)
@@ -73,13 +86,18 @@ def export_vector_result(output_root, read_evidence, query, result, *, kind="vec
             if kind == "vector":
                 instance_dir = directory / f"G{gid}"
                 instance_dir.mkdir()
-            rgb_path, bbox_path = instance_dir / "rgb.jpg", instance_dir / "bbox.png"
-            _annotate(rgb, bbox_path, query, row, metadata)
+            rgb_path = instance_dir / "rgb.jpg"
+            if verification_pair is not None:
+                views = write_verification_pair(instance_dir, verification_pair)
+            else:
+                bbox_path = instance_dir / "bbox.png"
+                _annotate(rgb, bbox_path, query, row, metadata)
+                views = {"bbox_path": str(bbox_path)}
             rgb_path.write_bytes(rgb)
-            image_bytes += len(rgb) + bbox_path.stat().st_size
+            image_bytes += len(rgb) + sum(Path(path).stat().st_size for path in views.values())
             row["evidence"] = {
                 "source": "saved_observation", **metadata, "status": "available",
-                "rgb_path": str(rgb_path), "bbox_path": str(bbox_path),
+                "rgb_path": str(rgb_path), **views,
             }
         result["export"] = {
             "image_bytes": image_bytes,

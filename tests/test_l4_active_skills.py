@@ -49,28 +49,9 @@ def _open_room_grid(width_cells: int = 40, height_cells: int = 30, res: float = 
     )
 
 
-class _FakeValenClient:
-    model = "fake-valen"
-
-    def __init__(self, *, hit: bool = False):
-        self.hit = hit
-
-    def inspect(self, _image, _query):
-        return {
-            "present": 0.9 if self.hit else 0.1,
-            "bbox_confidence": 0.9 if self.hit else 0.1,
-            "visibility": 0.9,
-            "bbox": [0.4, 0.4, 0.6, 0.6],
-        }
-
-    def verify(self, _crop, _query):
-        return "match" if self.hit else "no_match"
-
-    def inspect_batch(self, images, query):
-        return [self.inspect(img, query) for img in images]
-
-    def verify_batch(self, crops, query):
-        return [self.verify(c, query) for c in crops]
+class _AbsentValenClient:
+    def presence_batch(self, images, query):
+        return [0.1] * len(images)
 
 
 class L4ActiveSkillsTests(unittest.TestCase):
@@ -273,15 +254,13 @@ class L4ActiveSkillsTests(unittest.TestCase):
         )
         # Expected target at x=2.5 (1.5m from camera), but measured depth is 2.5m -> clearly_observed_empty!
         empty_res = search_frame(
-            frame, "瓶装牛奶", _FakeValenClient(hit=False),
-            predicate_min=0.65, bbox_min=0.5, expected_xyz=[2.5, 1.0, 1.0],
+            frame, "瓶装牛奶", _AbsentValenClient(), expected_xyz=[2.5, 1.0, 1.0],
         )
         self.assertEqual(empty_res["region_observation"]["status"], "clearly_observed_empty")
 
         # Expected target at x=4.5 (3.5m from camera), measured depth is 2.5m -> occluded_by_closer_surface!
         occ_res = search_frame(
-            frame, "瓶装牛奶", _FakeValenClient(hit=False),
-            predicate_min=0.65, bbox_min=0.5, expected_xyz=[4.5, 1.0, 1.0],
+            frame, "瓶装牛奶", _AbsentValenClient(), expected_xyz=[4.5, 1.0, 1.0],
         )
         self.assertEqual(occ_res["region_observation"]["status"], "occluded_by_closer_surface")
 

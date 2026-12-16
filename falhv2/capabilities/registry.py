@@ -62,13 +62,11 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "instant_search",
-            "description": "Inspect the latest live L2 RGB-D frame with Valen and locate a target in 3D map coordinates, optionally diagnosing whether an expected_xyz region is empty or occluded.",
+            "description": "Check presence, locate and verify the marked scene and crop together on one live L2 RGB-D frame. Return map coordinates and optionally diagnose an empty or occluded expected_xyz region.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1},
-                    "predicate_min": {"type": "number", "minimum": 0, "maximum": 1},
-                    "bbox_min": {"type": "number", "minimum": 0, "maximum": 1},
                     "frame_timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 30},
                     "export": {"type": "boolean"},
                     "expected_xyz": {
@@ -474,8 +472,6 @@ class CapabilityRegistry:
         self,
         query: str,
         *,
-        predicate_min: float | None = None,
-        bbox_min: float | None = None,
         frame_timeout_s: float = 2.0,
         export: bool = True,
         expected_xyz: Sequence[float] | None = None,
@@ -486,11 +482,6 @@ class CapabilityRegistry:
 
         if self.replaying:
             return {"status": "replay_unavailable", "error": "instant-search requires a live L2 session"}
-        cfg = self.cfg["visual-search"]
-        p_min = cfg["instant_predicate_min"] if predicate_min is None else predicate_min
-        b_min = cfg["instant_bbox_min"] if bbox_min is None else bbox_min
-        if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in (p_min, b_min)):
-            raise ValueError("predicate_min and bbox_min must be in [0, 1]")
         client = self._get_valen_client(query, valen_client_override)
         try:
             frame = latest_rgbd_pose(self.system_config.l2, timeout_s=frame_timeout_s)
@@ -500,8 +491,6 @@ class CapabilityRegistry:
             frame,
             query.strip(),
             client,
-            predicate_min=float(p_min),
-            bbox_min=float(b_min),
             output_root=self.outputs_dir if export else None,
             expected_xyz=expected_xyz,
         )

@@ -1,4 +1,4 @@
-"""Valen presence, localization and paired-image verification over snapshot.db."""
+"""Valen presence, localization and paired-image verification for live frames and snapshots."""
 from __future__ import annotations
 
 import math
@@ -10,7 +10,11 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
-from falhv2.search_artifacts import create_result_dir, write_result
+from falhv2.search_artifacts import create_result_dir, write_result, write_verification_pair
+
+
+# A tie in a binary predicate counts as yes for both the full image and the pair.
+PREDICATE_THRESHOLD = 0.5
 
 
 def estimate_3d_point_in_map(pinned_dir: Path, box_xyxy: Sequence[int], meta: dict[str, Any]) -> list[float] | None:
@@ -64,16 +68,6 @@ def _pixel_box(image: np.ndarray, bbox: Sequence[float]) -> list[int]:
     ]
 
 
-def inspection_crop(image: np.ndarray, answer: dict[str, Any], predicate_min: float,
-                    bbox_min: float) -> tuple[list[int], np.ndarray | None]:
-    """Keep the live instant-search crop and thresholds separate from snapshot search."""
-    box = _pixel_box(image, answer["bbox"])
-    crop = None
-    if answer["present"] >= predicate_min and answer["bbox_confidence"] >= bbox_min and box[2] > box[0] and box[3] > box[1]:
-        crop = image[box[1] : box[3], box[0] : box[2]]
-    return box, crop
-
-
 def _rainbow_box(image: np.ndarray, box: Sequence[int]) -> np.ndarray:
     """Draw a continuous hue cycle on a BGR copy. Right and bottom are exclusive."""
     x0, y0, x1, y1 = box
@@ -90,13 +84,46 @@ def _rainbow_box(image: np.ndarray, box: Sequence[int]) -> np.ndarray:
     return marked
 
 
-def _verification_pair(image: np.ndarray, box: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
+def verification_pair(image: np.ndarray, box: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
     """Keep scene context in the first image and unmarked object pixels in the second."""
     x0, y0, x1, y1 = box
     return _rainbow_box(image, box), image[y0:y1, x0:x1]
 
 
-def _inspection_row(item: dict[str, Any], presence: float) -> dict[str, Any]:
+def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[dict[str, Any]]:
+    """Evaluate one batch of BGR images in order, independent of their source."""
+    presence = client.presence_batch(images, target)
+    rows = [
+        {"image_present": p, "bbox": None, "bbox_confidence": None,
+         "bbox_xyxy_px": None, "present": None, "matched": False}
+        for p in presence
+    ]
+    positives = [(row, image) for row, image in zip(rows, images, strict=True)
+                 if row["image_present"] >= PREDICATE_THRESHOLD]
+    if not positives:
+        return rows
+
+    regions = client.locate_batch([image for _, image in positives], target)
+    candidates, pairs = [], []
+    for (row, image), region in zip(positives, regions, strict=True):
+        row.update(region)
+        # Check before rounding: an empty fractional box can round outwards to a pixel.
+        x0, y0, x1, y1 = region["bbox"]
+        if x0 >= x1 or y0 >= y1:
+            continue
+        box = _pixel_box(image, region["bbox"])
+        row["bbox_xyxy_px"] = box
+        pairs.append(verification_pair(image, box))
+        candidates.append(row)
+    if pairs:
+        scores = client.verify_pairs_batch(pairs, target)
+        for row, score in zip(candidates, scores, strict=True):
+            row["present"] = score
+            row["matched"] = score >= PREDICATE_THRESHOLD
+    return rows
+
+
+def _snapshot_row(item: dict[str, Any], evaluation: dict[str, Any]) -> dict[str, Any]:
     view = item["view"]
     meta = item["meta"]
     return {
@@ -108,18 +135,8 @@ def _inspection_row(item: dict[str, Any], presence: float) -> dict[str, Any]:
         "timestamp_ns": meta["timestamp_ns"],
         "visit_id": meta["visit_id"],
         "simulated": meta["simulated"],
-        "image_present": presence,
-        "bbox": None,
-        "bbox_confidence": None,
-        "bbox_xyxy_px": None,
-        "present": None,
-        "matched": False,
+        **evaluation,
     }
-
-
-def _is_yes(probability: float) -> bool:
-    """Valen returns P(true) for a binary predicate. Choose its more likely answer."""
-    return probability >= 0.5
 
 
 def _evaluate_group(client: Any, target: str, group: list[dict[str, Any]],
@@ -128,30 +145,8 @@ def _evaluate_group(client: Any, target: str, group: list[dict[str, Any]],
     for offset in range(0, len(group), batch_size):
         items = group[offset:offset + batch_size]
         images = [_read_image(item) for item in items]
-        presence = client.presence_batch(images, target)
-        batch_rows = [_inspection_row(item, p) for item, p in zip(items, presence, strict=True)]
-        rows.extend(batch_rows)
-
-        positives = [(row, image) for row, image in zip(batch_rows, images) if _is_yes(row["image_present"])]
-        if not positives:
-            continue
-        regions = client.locate_batch([image for _, image in positives], target)
-        candidates, pairs = [], []
-        for (row, image), region in zip(positives, regions, strict=True):
-            row.update(region)
-            # Check before rounding: an empty fractional box can round outwards to a pixel.
-            x0, y0, x1, y1 = region["bbox"]
-            if x0 >= x1 or y0 >= y1:
-                continue
-            box = _pixel_box(image, region["bbox"])
-            row["bbox_xyxy_px"] = box
-            pairs.append(_verification_pair(image, box))
-            candidates.append(row)
-        if pairs:
-            scores = client.verify_pairs_batch(pairs, target)
-            for row, score in zip(candidates, scores, strict=True):
-                row["present"] = score
-                row["matched"] = _is_yes(score)
+        evaluations = evaluate_batch(client, target, images)
+        rows.extend(_snapshot_row(item, row) for item, row in zip(items, evaluations, strict=True))
     return rows
 
 
@@ -223,15 +218,10 @@ def search_snapshots_in_db(
                     if result_dir is not None and rank_idx == 0:
                         rgb_bytes = (c_dir / "rgb.png").read_bytes()
                         out_rgb = result_dir / "rgb.png"
-                        out_bbox = result_dir / "bbox.png"
                         out_rgb.write_bytes(rgb_bytes)
                         image = cv2.imdecode(np.frombuffer(rgb_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-                        out_crop = result_dir / "crop.png"
-                        marked, crop = _verification_pair(image, c_box)
-                        for path, pixels in ((out_bbox, marked), (out_crop, crop)):
-                            if not cv2.imwrite(str(path), pixels):
-                                raise OSError(f"Cannot write verification image: {path}")
-                        c_files = {"rgb_path": str(out_rgb), "bbox_path": str(out_bbox), "crop_path": str(out_crop)}
+                        views_saved = write_verification_pair(result_dir, verification_pair(image, c_box))
+                        c_files = {"rgb_path": str(out_rgb), **views_saved}
                     all_hits.append({
                         **cand_row,
                         "map_xyz_m_estimate": c_xyz,

@@ -226,7 +226,7 @@ class HttpValenClient(_BaseValenMixin):
         except HTTPError as exc:
             if exc.code == 404:
                 self._batch_available = False
-                logging.warning("Valen server has no batch endpoint; using single-image requests at %s", self.endpoint)
+                logging.warning("Valen server has no batch endpoint; using individual requests at %s", self.endpoint)
                 return super().decisions_batch(jobs)
             raise RuntimeError(f"Valen batch HTTP {exc.code}: {exc.read(500).decode(errors='replace')}") from exc
         except (URLError, TimeoutError) as exc:

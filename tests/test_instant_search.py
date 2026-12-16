@@ -1,5 +1,5 @@
 """Current RGB-D searches must never touch snapshot.db or switch to replay data."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -12,7 +12,8 @@ import cv2
 import numpy as np
 import zmq
 
-from falhv2.capabilities.registry import CapabilityRegistry
+from falhv2.capabilities.registry import OPENAI_TOOL_SCHEMAS, CapabilityRegistry
+from falhv2.capabilities.visual_search.service import _rainbow_box
 from falhv2.cli import main
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.robot_adapter.adapters.mock import MockRobotAdapter
@@ -30,10 +31,10 @@ def exposure():
 class InstantSearchTests(unittest.TestCase):
     def setUp(self):
         self.registry = CapabilityRegistry()
-        self.client = Mock()
-        self.client.inspect.return_value = dict(present=.9, visibility=2, bbox=[.25, .25, .75, .75],
-                                                bbox_confidence=.8)
-        self.client.verify.return_value = "match"
+        self.client = Mock(spec=["presence_batch", "locate_batch", "verify_pairs_batch"])
+        self.client.presence_batch.return_value = [.54]
+        self.client.locate_batch.return_value = [dict(bbox=[.25, .25, .75, .75], bbox_confidence=.02)]
+        self.client.verify_pairs_batch.return_value = [.9]
         self.frame = exposure()
 
     def search(self, **options):
@@ -54,10 +55,20 @@ class InstantSearchTests(unittest.TestCase):
         self.assertEqual(row["presence"]["frame_id"], 17)
         self.assertEqual(row["presence"]["bbox_xyxy_px"], [5, 5, 15, 15])
         self.assertEqual(row["box"], {"center": [.8, 2.2, 5.0], "size": None, "yaw": None, "partial": True})
-        self.assertEqual(row["score"], .9)
-        self.assertEqual(self.client.inspect.call_args.args[0][0, 0].tolist(), [7, 5, 3])
-        self.assertEqual(self.client.verify.call_args.args[0].shape, (10, 10, 3))
-        self.assertEqual(self.client.verify.call_args.args[1], "蓝杯")
+        self.assertEqual(row["presence"]["image_present"], .54)
+        self.assertEqual(row["presence"]["bbox_confidence"], .02)
+        self.assertEqual(row["presence"]["present"], .9)
+        self.assertEqual((row["score"], row["raw_score"], result["threshold"]), (.9, .9, .5))
+        self.assertEqual([c[0] for c in self.client.method_calls],
+                         ["presence_batch", "locate_batch", "verify_pairs_batch"])
+        for call in self.client.method_calls:
+            self.assertEqual(call.args[1], "蓝杯")
+        image, = self.client.presence_batch.call_args.args[0]
+        self.assertIs(self.client.locate_batch.call_args.args[0][0], image)
+        np.testing.assert_array_equal(image, self.frame.rgb[:, :, ::-1])
+        (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
+        np.testing.assert_array_equal(marked, _rainbow_box(image, [5, 5, 15, 15]))
+        np.testing.assert_array_equal(crop, image[5:15, 5:15])
         json.dumps(result, allow_nan=False)
 
     def test_no_fabricated_depth(self):
@@ -70,15 +81,24 @@ class InstantSearchTests(unittest.TestCase):
         self.frame.depth_m[:, 10:] = 3
         self.assertIsNone(self.search()["results"][0]["box"]["center"])
 
-    def test_miss_threshold_or_negative_crop(self):
-        self.assertEqual(self.search(predicate_min=.91)["results"], [])
-        self.assertEqual(self.search(bbox_min=.81)["matched_ids"], [])
-        self.client.verify.assert_not_called()
-        self.client.verify.return_value = "uncertain"
-        self.assertEqual(self.search()["scored_count"], 0)
-        self.client.verify.assert_called_once()
-        with self.assertRaises(ValueError):
-            self.search(bbox_min=float("nan"))
+    def test_absent_skips_location_and_verification(self):
+        self.client.presence_batch.return_value = [.499]
+        self.assertEqual(self.search()["results"], [])
+        self.client.locate_batch.assert_not_called()
+        self.client.verify_pairs_batch.assert_not_called()
+
+    def test_empty_box_skips_verification_before_pixel_rounding(self):
+        self.client.locate_batch.return_value[0]["bbox"] = [.27, .25, .27, .75]
+        self.assertEqual(self.search()["matched_ids"], [])
+        self.client.verify_pairs_batch.assert_not_called()
+
+    def test_both_predicates_accept_ties_but_negative_pair_rejects(self):
+        self.client.presence_batch.return_value = [.5]
+        self.client.verify_pairs_batch.return_value = [.5]
+        self.assertEqual(self.search()["matched_ids"], [-1])
+        self.client.verify_pairs_batch.return_value = [.499]
+        miss = self.search()
+        self.assertEqual((miss["scored_count"], miss["matched_ids"], miss["results"]), (0, [], []))
 
     def test_export_is_opt_in_for_the_caller(self):
         with TemporaryDirectory() as tmp:
@@ -91,7 +111,20 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(json.loads(report.read_text()), result)
             evidence = result["results"][0]["evidence"]
             self.assertEqual(evidence["source"], "live_frame")
-            self.assertIsNotNone(cv2.imread(evidence["bbox_path"]))
+            (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
+            np.testing.assert_array_equal(cv2.imread(evidence["bbox_path"]), marked)
+            np.testing.assert_array_equal(cv2.imread(evidence["crop_path"]), crop)
+            sizes = sum(Path(evidence[key]).stat().st_size for key in ("rgb_path", "bbox_path", "crop_path"))
+            self.assertEqual(result["export"]["image_bytes"], sizes)
+
+    def test_miss_exports_only_the_report(self):
+        self.client.verify_pairs_batch.return_value = [.1]
+        with TemporaryDirectory() as tmp:
+            self.registry.outputs_dir = Path(tmp)
+            result = self.search(export=True)
+            report = Path(result["result_json_path"])
+            self.assertEqual(list(report.parent.iterdir()), [report])
+            self.assertEqual(result["export"]["image_bytes"], 0)
 
     def test_l2_subscription_and_replay_isolation(self):
         with TemporaryDirectory() as tmp:
@@ -106,7 +139,7 @@ class InstantSearchTests(unittest.TestCase):
             self.client.reset_mock()
             result = self.registry.instant_search("cup", valen_client_override=self.client, frame_timeout_s=.02)
             self.assertEqual(result["status"], "frame_unavailable")
-            self.client.inspect.assert_not_called()
+            self.client.presence_batch.assert_not_called()
             self.registry.replaying = True
             with patch("falhv2.robot_adapter.stream.latest_rgbd_pose") as capture:
                 self.assertEqual(self.registry.instant_search("cup")["status"], "replay_unavailable")
@@ -124,6 +157,16 @@ class InstantSearchTests(unittest.TestCase):
             socket.poll.return_value = True
             self.assertEqual(latest_rgbd_pose(self.registry.system_config.l2).frame_id, 2)
             socket.setsockopt.assert_any_call(zmq.SUBSCRIBE, b"rgbd.pose")
+
+    def test_retired_thresholds_are_not_cli_or_agent_arguments(self):
+        params = next(s["function"]["parameters"] for s in OPENAI_TOOL_SCHEMAS
+                      if s["function"]["name"] == "instant_search")
+        self.assertEqual(set(params["properties"]), {"query", "frame_timeout_s", "export", "expected_xyz"})
+        self.assertEqual(params["required"], ["query"])
+        for flag in ("--predicate-min", "--bbox-min"):
+            with self.subTest(flag=flag), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                main(["instant-search", "杯子", flag, "0.65"])
+            self.assertEqual(exc.exception.code, 2)
 
     def test_cli_and_registered_call(self):
         with patch("falhv2.capabilities.registry.build_valen_client", return_value=self.client), \

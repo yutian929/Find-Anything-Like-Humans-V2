@@ -73,7 +73,7 @@ class SearchHTTPTests(unittest.TestCase):
         vector = dict(query, top_k=3, threshold=.11, use_templates=True, include_absent=True, export=True)
         self.assertEqual(post(self.base, "/v1/vector-search", vector), (200, self.registry.vector_query.return_value))
         self.registry.vector_query.assert_called_once_with(**vector)
-        single = dict(query, predicate_min=.6, bbox_min=.7, frame_timeout_s=1)
+        single = dict(query, frame_timeout_s=1)
         self.assertEqual(post(self.base, "/v1/instant-search", single),
                          (200, self.registry.instant_search.return_value))
         self.registry.instant_search.assert_called_once_with(**single, export=False)
@@ -81,7 +81,8 @@ class SearchHTTPTests(unittest.TestCase):
     def test_validation_precedes_dispatch(self):
         for route, fields in [
             ("instant", {"valen_client_override": 1}), ("instant", {"only_views": []}),
-            ("instant", {"predicate_min": True}), ("instant", {"bbox_min": float("nan")}),
+            ("instant", {"predicate_min": .6}), ("instant", {"bbox_min": .7}),
+            ("instant", {"threshold": .5}), ("instant", {"frame_timeout_s": 0}),
             ("instant", {"frame_timeout_s": 0}), ("visual", {"only_views": [[0, "1"]]}),
             ("visual", {"predicate_min": .55}), ("visual", {"bbox_min": .01}),
             ("visual", {"query": " "}), ("visual", {"export": "false"}),
@@ -150,14 +151,7 @@ class SimulatedBackend(BaseHTTPRequestHandler):
                     return {"answers": [{"name": "present", "type": "predicate", "probability": .54}]}
                 if name == "identity" and count == 2:
                     return {"answers": [{"name": "identity", "type": "predicate", "probability": .58}]}
-                raise AssertionError("Unexpected images for snapshot predicate")
-            if request["questions"][0]["name"] == "identity":
-                return {"answers": [{"name": "identity", "type": "choice", "choice": "match"}]}
-            return {"answers": [
-                {"name": "present", "type": "predicate", "probability": .92},
-                {"name": "visibility", "type": "score", "score": 2},
-                {"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .84},
-            ]}
+            raise AssertionError("Unexpected Valen questions or image count")
         if self.path.endswith("/batch"):
             self._reply({"responses": [answers(x) for x in data["requests"]]})
         else:
@@ -191,7 +185,8 @@ class SearchIntegrationTests(unittest.TestCase):
                     self.assertFalse(registry.snapshot_db_path.exists())
                     self.assertFalse(registry.db_path.exists())
                     self.assertEqual(live["matched_ids"], [-1])
-                    self.assertEqual(live["threshold"], .65)
+                    self.assertEqual(live["threshold"], .5)
+                    self.assertEqual(live["results"][0]["score"], .58)
                     center = live["results"][0]["box"]["center"]
                     self.assertEqual(len(center), 3)
                     code, vector = post(base, "/v1/vector-search", q)
@@ -213,7 +208,13 @@ class SearchIntegrationTests(unittest.TestCase):
                     self.assertEqual(visual["match"]["present"], .58)
                     self.assertTrue(visual["match"]["matched"])
                     self.assertEqual(visual["match"]["bbox_confidence"], .03)
+                    for key in ("image_present", "bbox_confidence", "bbox_xyxy_px", "present"):
+                        self.assertEqual(live["results"][0]["presence"][key], visual["match"][key])
                     self.assertEqual(visual["match"]["map_xyz_m_estimate"], center)
                     self.assertFalse(registry.outputs_dir.exists())
+                    code, saved = post(base, "/v1/visual-search", dict(q, export=True))
+                    self.assertEqual(code, 200, saved)
+                    for key in ("rgb_path", "bbox_path", "crop_path"):
+                        self.assertTrue(Path(saved["match"][key]).is_file())
             finally:
                 adapter.stop()

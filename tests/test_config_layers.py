@@ -186,17 +186,18 @@ class LayerConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "AgentDecisionEngine"):
             load_config(self.root)
 
-    def test_snapshot_search_does_not_inherit_thresholds_from_old_configs(self):
+    def test_valen_searches_ignore_retired_thresholds_in_old_configs(self):
         path = self.configs / "L4_capabilities.yaml"
         l4 = yaml.safe_load(path.read_text(encoding="utf-8"))
         valen = l4["visual-search"]
-        del valen["instant_predicate_min"], valen["instant_bbox_min"]
-        valen.update(predicate_min=.83, bbox_min=.79)
-        path.write_text(yaml.safe_dump(l4), encoding="utf-8")
-        cfg = load_config(self.root).l4["visual-search"]
-        self.assertNotIn("predicate_min", cfg)
-        self.assertNotIn("bbox_min", cfg)
-        self.assertEqual((cfg["instant_predicate_min"], cfg["instant_bbox_min"]), (.83, .79))
+        self.assertEqual(load_config(self.root).l4["visual-search"], valen)
+        for prefix in ("", "instant_"):
+            with self.subTest(prefix=prefix):
+                retired = {prefix + "predicate_min": .83, prefix + "bbox_min": .79}
+                self.assertTrue(valen.keys().isdisjoint(retired))
+                l4["visual-search"] = {**valen, **retired}
+                path.write_text(yaml.safe_dump(l4), encoding="utf-8")
+                self.assertEqual(load_config(self.root).l4["visual-search"], valen)
 
     def test_valen_server_reads_selected_l4_and_shared_model_root(self):
         l4_path = self.configs / "L4_capabilities.yaml"

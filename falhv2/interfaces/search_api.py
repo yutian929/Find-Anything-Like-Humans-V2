@@ -12,7 +12,7 @@ from threading import Lock
 
 _FIELDS = {
     "/v1/visual-search": {"query", "export", "only_views"},
-    "/v1/instant-search": {"query", "export", "predicate_min", "bbox_min", "frame_timeout_s"},
+    "/v1/instant-search": {"query", "export", "frame_timeout_s"},
     "/v1/vector-search": {"query", "export", "top_k", "threshold", "use_templates",
                           "include_absent", "include_candidates"},
 }
@@ -35,9 +35,8 @@ def _arguments(path, data):
         raise ValueError("include_candidates is not supported")
     if "top_k" in data and (type(data["top_k"]) is not int or not 1 <= data["top_k"] <= 100):
         raise ValueError("top_k must be an integer in [1, 100]")
-    for key, minimum in (("threshold", -1), ("predicate_min", 0), ("bbox_min", 0)):
-        if key in data and (type(data[key]) not in (int, float) or not minimum <= data[key] <= 1):
-            raise ValueError(f"{key} must be a number in [{minimum}, 1]")
+    if "threshold" in data and (type(data["threshold"]) not in (int, float) or not -1 <= data["threshold"] <= 1):
+        raise ValueError("threshold must be a number in [-1, 1]")
     wait = data.get("frame_timeout_s", 2)
     if type(wait) not in (int, float) or not 0 < wait <= 30:
         raise ValueError("frame_timeout_s must be in (0, 30]")

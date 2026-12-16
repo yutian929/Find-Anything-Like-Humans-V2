@@ -19,9 +19,6 @@ visual-search:
   hf_home: huggingface
   device: cuda
   auto_cuda_fallback: false
-  # Only live instant-search uses configurable thresholds.
-  instant_predicate_min: 0.65
-  instant_bbox_min: 0.50
   timeout_s: 120.0
   batch_size: 4
   batch_max_tokens: 32768

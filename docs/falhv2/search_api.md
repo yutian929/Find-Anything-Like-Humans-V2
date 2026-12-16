@@ -44,11 +44,20 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | --- | --- | --- |
 | `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
 | `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时将结果写到服务端的 `outputs/searches/` 对应子目录，路径为服务端本地路径 |
-| `predicate_min`、`bbox_min` | instant | 0 至 1。默认读取 L4 的 `instant_predicate_min` 和 `instant_bbox_min`，分别为 0.65 和 0.50，在裁图前判断 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
 | `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。Valen 推理另计 |
 | `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
 | `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
+
+## 即时检索和快照检索的共同流程
+
+1. **判断是否存在**。对每张原图单独询问 Valen “图中有「{query}」。”。如果判断为否，跳过该帧的定位和复核。
+2. **定位**。只对第一步通过的原图请求 `bbox`。保留框置信度，低置信度的框仍进入复核。空框跳过复核。
+3. **双图复核**。每个有效框对应一条消息。第一张图用彩虹框标出目标区域，第二张从未画框的原图裁出同一区域。两图共用一个 `predicate` 问题，判断框内物体是否为查询目标。
+
+整图判断和双图复核都按二分类取概率较大的一项，平局算通过。只有两次概率都 ≥ 0.5 才命中。开启导出时，首个命中的 `bbox.png` 和 `crop.png` 保存复核使用的两张图，像素值对应 JPEG 编码前的输入。
+
+升级后请移除请求中的 `predicate_min` 和 `bbox_min`，继续传入会收到 HTTP 400。CLI 同步移除了这两个选项。加载旧版 L4 YAML 时会忽略这两项及其带 `instant_` 前缀的版本。
 
 ## 如何读取结果
 
@@ -61,7 +70,7 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
   "status": "ok",
   "method": "valen_instant",
   "query_source": "text",
-  "threshold": 0.65,
+  "threshold": 0.5,
   "eligible_count": 1,
   "scored_count": 1,
   "matched_ids": [-1],
@@ -82,7 +91,8 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
       "timestamp_ns": 1797085308138499053,
       "bbox_xyxy_px": [120, 80, 210, 250],
       "bbox_confidence": 0.83,
-      "visibility": 1.9
+      "image_present": 0.74,
+      "present": 0.91
     }
   }]
 }
@@ -90,10 +100,11 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 每次请求临时订阅 `rgbd.pose`，在已到达的有效帧中取最新一帧。L2 默认接受帧龄不超过 500 毫秒、未来偏差不超过 100 毫秒的同步帧。即时检索不会遍历快照、查询向量库或写入地图。回放会话拒绝读取现场相机。通过脚本启动时自动继承会话，单独启动 API 或 CLI 时按项目约定传入 `FALHV2_SESSION=.run/map-session.json` 才会选择对应会话。
 
-1. Valen 检查整图。存在概率和框置信度都达到下限，并且裁图复核为 `match` 时才返回命中。每次最多一个。未命中时两个计数均为 0，`matched_ids` 和 `results` 均为空。
+1. 每次最多返回一个通过双图复核的目标。未命中时两个计数均为 0，`matched_ids` 和 `results` 均为空。
 2. `results[0].box.center` 是地图系下以米为单位的 `[x,y,z]`。从框中心附近的有效深度取中位数，再用同帧内参和 `T_map_camera` 投影。这是可见表面的估计点，框偏差会影响位置。单帧无法恢复完整物体尺寸和朝向，因此 `size` 和 `yaw` 为 `null`。
 3. 若目标通过视觉复核，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
-4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`score` 和 `raw_score` 是 Valen 的存在概率，`threshold` 为对应下限，不能与向量分数直接比较。
+4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
+5. 导出时可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。
 
 ### 向量检索
 
@@ -127,13 +138,9 @@ L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例�
 
 ### 快照检索
 
-运行 `falhv2 visual-search "瓶装牛奶"` 或向 `POST /v1/visual-search` 发送 `{"query":"瓶装牛奶"}` 即可。快照检索不接受 `predicate_min` 和 `bbox_min`。旧配置中的这两项只用于兼容即时检索。
+运行 `falhv2 visual-search "瓶装牛奶"` 或向 `POST /v1/visual-search` 发送 `{"query":"瓶装牛奶"}` 即可。
 
-1. **判断是否存在**。对每张快照单独询问 Valen “图中有「{query}」。”。如果判断为否，跳过该帧的定位和复核。
-2. **定位**。对第一步判断为是的原图请求 `bbox`。当前模型每个问题返回一个归一化矩形。保存框置信度，不据此过滤。空框不送复核。
-3. **双图复核**。每个有效框对应一条独立请求。第一张图是带彩虹框的整幅快照，第二张图从未画框的原图按同一矩形裁出，右下边界不包含在内。两图在同一条消息中，共用一个 `predicate` 问题，判断框内物体是否为查询目标。
-
-两次 `predicate` 都返回命题成立的概率。固定按二分类取概率较大的一项，恰好相等时判为是。结果的 `checked` 逐帧记录第一步的 `image_present` 和第三步的 `present`。跳过的步骤对应字段为 `null`，只有通过复核的帧才有 `matched=true`。先查最新快照，均未命中时再查历史快照。同一轮按复核概率降序排列，同分时按框置信度降序排列。
+结果的 `checked` 逐帧记录第一步的 `image_present` 和第三步的 `present`。跳过的步骤对应字段为 `null`，只有通过复核的帧才有 `matched=true`。先查最新快照，均未命中时再查历史快照。同一轮按复核概率降序排列，同分时按框置信度降序排列。
 
 开启导出后，首个命中的 `rgb.png`、`bbox.png` 和 `crop.png` 分别保存原图、彩虹框整图和未画框的裁图。后两张对应复核请求中 JPEG 编码前的输入。
 
@@ -142,7 +149,7 @@ L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例�
 ## CLI 和错误处理
 
 ```bash
-falhv2 instant-search "蓝色马克杯" --predicate-min 0.65 --bbox-min 0.5 --frame-timeout-s 2 --no-export
+falhv2 instant-search "蓝色马克杯" --frame-timeout-s 2 --no-export
 falhv2 visual-search "蓝色马克杯" --no-export
 falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
 ```
