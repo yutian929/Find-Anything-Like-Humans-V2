@@ -286,12 +286,27 @@ class InstanceMapAlgorithm:
                           camera, frame.depth_m)
         timings["input"] = (perf_counter() - started) * 1000
         started = perf_counter()
-        result = self.frontend.process(capture, "FALHv2 L2 rgbd.pose")
+        # The camera is already known. Project the previous map during inference,
+        # then join before the worker is reused or the tracker can mutate.
+        projections = None
+        kwargs = {}
+        if getattr(self.frontend, "supports_person_worker", False) is True:
+            kwargs["worker"] = self._geometry_worker
+        if self._geometry_worker is not None and self.tracker.tracks:
+            view = Frame(index, frame.frame_id, frame.timestamp_ns, camera.K, camera.target_from_camera,
+                         None, capture.raw_depth_m, None, [])
+            job = self._geometry_worker.submit(self.tracker.project_active, view)
+            try:
+                result = self.frontend.process(capture, "FALHv2 L2 rgbd.pose", **kwargs)
+            finally:
+                projections = job.result()
+        else:
+            result = self.frontend.process(capture, "FALHv2 L2 rgbd.pose", **kwargs)
         timings["frontend_wall"] = (perf_counter() - started) * 1000
         observations, observation_timings = self._observation_frame(frame, capture, result, index)
         timings.update(observation_timings)
         started = perf_counter()
-        update = self.tracker.update(observations)
+        update = self.tracker.update(observations, projections=projections)
         timings["tracking"] = (perf_counter() - started) * 1000
         started = perf_counter()
         self.tracker.review_published_boxes(observations, update)

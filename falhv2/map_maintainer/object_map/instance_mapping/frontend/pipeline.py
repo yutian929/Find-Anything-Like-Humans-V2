@@ -18,6 +18,7 @@ from .mask_overlap import audit_mask_overlaps
 from .metric_depth import verified_depth
 from .person_filter import PersonMask, pad_people, person_overlap, person_proposals
 from .rgbd import Capture, DepthCloud, project_depth
+from .tensor_support import tensor_support
 from .segmenter import Sam2BoxSegmenter, instance_id_image
 
 
@@ -74,6 +75,7 @@ class InstancePipeline:
         self.refiners = {}
         self.person = None
         person = config["person"]
+        self.overlap_person = person.get("overlap_inference", False)
         self.overlap_threshold = person["overlap_threshold"]
         self.person_padding = person.get("padding_px", 0)
         if person["enabled"]:
@@ -103,16 +105,32 @@ class InstancePipeline:
             refiner = self._depth_refiner(capture.raw_depth_m)
             return refiner, refiner.submit(rgb, capture.raw_depth_m, timed=True)
 
-    def process(self, capture: Capture, source: Path) -> FrameResult:
+    supports_person_worker = True
+
+    def process(self, capture: Capture, source: Path, *, worker=None) -> FrameResult:
         compute_start = perf_counter()
         rgb = cv2.cvtColor(capture.bgr, cv2.COLOR_BGR2RGB)
         started = perf_counter()
         proposals, _ = self.detector.predict(capture.bgr)
         yolo_ms = (perf_counter() - started) * 1000
-        depth_job = None
-        if self.depth_config["repaired"] and self.depth_config.get("overlap_inference", True):
-            depth_job = self._submit_refinement(capture, rgb)
-        masks, scores, sam_ms = self.segmenter.predict(capture.bgr, proposals)
+        # Both branches read the same BGR pixels. Join even on failure
+        # before this detector can be reused for a subsequent frame.
+        person_task = None
+        if (worker is not None and self.overlap_person and isinstance(self.person, PersonMask)
+                and self.detector.device.type == "cuda" and self.person.supports_overlap()):
+            stream = torch.cuda.Stream(device=self.detector.device)
+            stream.wait_stream(torch.cuda.current_stream(self.detector.device))
+            person_task = worker.submit(self.person.detect_on_stream, capture.bgr, stream)
+        try:
+            depth_job = None
+            if self.depth_config["repaired"] and self.depth_config.get("overlap_inference", True):
+                depth_job = self._submit_refinement(capture, rgb)
+            masks, scores, sam_ms = self.segmenter.predict(capture.bgr, proposals)
+        finally:
+            if person_task is not None:
+                wait_start = perf_counter()
+                detection, person_ms = person_task.result()
+                wait_ms = (perf_counter() - wait_start) * 1000
         sam2_masks = masks
         timings = {"yolo": yolo_ms, **sam_ms}
 
@@ -123,8 +141,13 @@ class InstancePipeline:
             started = perf_counter()
             human = person_proposals(proposals)
             seed = masks[human].any(axis=0) if human.any() else None
-            person_mask = self.person.predict(rgb, seed=seed)
-            timings["person_yolo"] = (perf_counter() - started) * 1000
+            if person_task is None:
+                person_mask = self.person.predict(rgb, seed=seed)
+                timings["person_yolo"] = (perf_counter() - started) * 1000
+            else:
+                person_mask = self.person.combine(detection, seed)
+                timings["person_yolo_overlap"] = person_ms
+                timings["person_wait_merge"] = wait_ms + (perf_counter() - started) * 1000
             started = perf_counter()
             person_mask = pad_people(person_mask, self.person_padding, capture.raw_depth_m,
                                      self.depth_limits, self.geometry_settings.depth_jump_m)
@@ -180,6 +203,16 @@ class InstancePipeline:
         ids, areas = instance_id_image(masks)
         timings["instance_refinement"] = (perf_counter() - started) * 1000
         started = perf_counter()
+        support = None
+        depth = values[self.geometry_key]
+        device = self.detector.device
+        # Overlap dense support tests with CPU projection. This mask deliberately
+        # includes depth samples behind people, just like DepthCloud.valid_depth.
+        if (str(device).startswith("cuda") and depth.dtype == np.float32 and depth.flags.c_contiguous
+                and depth.size >= 128 * 128 and torch.cuda.is_available()):
+            support = tensor_support(depth, ids, self.depth_limits, self.geometry_settings, device)
+        support_launch_ms = (perf_counter() - started) * 1000
+        started = perf_counter()
         clouds = {key: project_depth(depth, rgb, ids, capture.camera, self.depth_limits, exclude=person_mask)
                   for key, depth in values.items()}
         timings["projection"] = (perf_counter() - started) * 1000
@@ -191,8 +224,9 @@ class InstancePipeline:
                            and self.refinement_settings.check_depth_agreement)
         cleaned = clean_instances(clouds[self.geometry_key], ids, self.geometry_settings,
                                   camera=capture.camera, raw_depth_m=capture.raw_depth_m,
+                                  support_mask=None if support is None else support.cpu().numpy(),
                                   depth_agreement_limits=self.depth_limits if depth_agreement else None)
-        timings["instance_geometry"] = (perf_counter() - started) * 1000
+        timings["instance_geometry"] = support_launch_ms + (perf_counter() - started) * 1000
         started = perf_counter()
         cleaned, suppressed = check_large_boxes(cleaned, per_id[self.geometry_key], self.refinement_settings)
         depth_suppression = {item.instance_id: item.bbox_suppression for item in cleaned

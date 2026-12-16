@@ -93,12 +93,14 @@ def _views(frame, config):
             observation = replace(observation, box=box)
         valid = (np.isfinite(observation.xyz).all(axis=1) & (observation.pixels >= 0)
                  & (observation.pixels < height * width))
-        xyz, pixels = observation.xyz[valid], observation.pixels[valid]
+        if valid.all():
+            xyz, pixels, colors = observation.xyz, observation.pixels, observation.colors
+        else:
+            xyz, pixels, colors = observation.xyz[valid], observation.pixels[valid], observation.colors[valid]
         if len(xyz) < 4:
             continue
-        colors = observation.colors[valid]
         z = (xyz - camera[:3, 3]) @ camera[:3, 2]
-        depth = frame.raw_depth.flat[pixels]
+        depth = frame.raw_depth.ravel()[pixels]
         measured = (np.isfinite(depth) & (depth > 0.10) & (np.abs(depth - z) <= 0.05 + 0.018 * z))
         layer = _depth_layer(z, measured, observation, frame.K)
         if layer is None:
@@ -157,21 +159,27 @@ def _project(surface, frame):
     camera = frame.T_map_camera
     xyz = (surface.xyz - camera[:3, 3]) @ camera[:3, :3]
     z = xyz[:, 2]
-    front = np.flatnonzero(z > 0.08)
-    xy = xyz[front] @ frame.K[:2].T / z[front, None]
+    # Avoid gathering a copy of all points when the entire surface is in front.
+    front = None if z.min() > .08 else np.flatnonzero(z > .08)
+    visible_xyz = xyz if front is None else xyz[front]
+    xy = visible_xyz @ frame.K[:2].T / visible_xyz[:, 2:3]
     height, width = frame.raw_depth.shape
     inside = ((xy[:, 0] >= 0.0) & (xy[:, 0] < width - 0.5)
               & (xy[:, 1] >= 0.0) & (xy[:, 1] < height - 0.5))
-    u, v = np.rint(xy[inside]).astype(np.intp).T
-    rows = front[inside]
+    if inside.all():
+        u, v = np.rint(xy).astype(np.intp).T
+        rows = front
+    else:
+        u, v = np.rint(xy[inside]).astype(np.intp).T
+        rows = np.flatnonzero(inside) if front is None else front[inside]
     px = v * width + u
     if not len(px):
         return _EMPTY_PROJECTION
-    order = _order_depth_pixels(px, z[rows])
+    order = _order_depth_pixels(px, z if rows is None else z[rows])
     sorted_pixels = px[order]
     first = np.ones(len(order), dtype=bool)
     first[1:] = sorted_pixels[1:] != sorted_pixels[:-1]
-    rows = rows[order[first]]
+    rows = order[first] if rows is None else rows[order[first]]
     px = sorted_pixels[first]
     return _Projected(px, _cells(px, width), z[rows], surface.measured[rows], rows)
 
@@ -256,12 +264,18 @@ def _free_space(surface, observation, frame, *, measured_only=True):
     pose = frame.T_map_camera
     points = (surface.xyz - pose[:3, 3]) @ pose[:3, :3]
     depth = points[:, 2]
-    rows = np.flatnonzero((depth > 0.08) & (surface.measured | (not measured_only)))
-    xy = np.rint((points[rows] @ frame.K[:2].T) / depth[rows, None]).astype(np.intp)
+    if not measured_only and depth.min() > .08:
+        rows = None
+        visible = points
+    else:
+        rows = np.flatnonzero((depth > .08) & (surface.measured | (not measured_only)))
+        visible = points[rows]
+    xy = np.rint((visible @ frame.K[:2].T) / visible[:, 2:3]).astype(np.intp)
     height, width = frame.raw_depth.shape
     x, y = xy.T
     inside = (x > 0) & (y > 0) & (x + 1 < width) & (y + 1 < height)
-    rows, x, y = rows[inside], x[inside], y[inside]
+    rows = np.flatnonzero(inside) if rows is None else rows[inside]
+    x, y = x[inside], y[inside]
     # The centre is part of the minimum. Skip the eight other reads for
     # locations where this one sample already rules out free space.
     threshold = depth[rows] + 0.055 + 0.020 * depth[rows]

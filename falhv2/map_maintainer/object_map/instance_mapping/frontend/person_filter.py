@@ -54,23 +54,54 @@ class PersonMask:
         self.cfg = cfg
 
     def predict(self, rgb: np.ndarray, *, seed=None) -> np.ndarray:
+        return self.combine(self.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)), seed)
+
+    def supports_overlap(self):
+        predictor = getattr(self.model, "predictor", None)
+        return (getattr(predictor, "done_warmup", False) is True
+                and hasattr(getattr(predictor, "_lock", None), "__enter__")
+                and all(callable(getattr(predictor, k, None))
+                        for k in ("preprocess", "inference", "postprocess")))
+
+    def detect_on_stream(self, bgr, stream):
+        from time import perf_counter
+        import torch
+
+        start = perf_counter()
+        with torch.inference_mode(), torch.cuda.stream(stream):
+            detection = self.detect(bgr, warmed=True)
+            stream.synchronize()
+        return detection, (perf_counter() - start) * 1000
+
+    def detect(self, bgr, *, warmed=False):
         confidence = float(self.cfg["confidence"])
         fragment_confidence = float(self.cfg.get("fragment_confidence", confidence))
-        result = self.model.predict(
-            source=cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-            classes=[0],
-            imgsz=int(self.cfg["image_size"]),
-            conf=min(confidence, fragment_confidence),
-            iou=float(self.cfg["iou_threshold"]),
-            max_det=int(self.cfg["max_people"]),
-            device=str(self.cfg["device"]),
-            quantize=self.cfg["quantize"],
-            retina_masks=True, rect=True, verbose=False,
-        )[0]
-        height, width = rgb.shape[:2]
-        union = np.zeros((height, width), dtype=bool) if seed is None else seed.copy()
+        if warmed:
+            predictor = self.model.predictor
+            # Same immutable settings and single-image batch as warmup. Avoid
+            # Ultralytics' global CUDA profiling barriers between stages.
+            with predictor._lock:
+                images = [bgr]
+                predictor.batch = (["image0.jpg"], images, [""])
+                tensor = predictor.preprocess(images)
+                output = predictor.inference(tensor)
+                result = predictor.postprocess(output, tensor, images)[0]
+        else:
+            result = self.model.predict(
+                source=bgr,
+                classes=[0],
+                imgsz=int(self.cfg["image_size"]),
+                conf=min(confidence, fragment_confidence),
+                iou=float(self.cfg["iou_threshold"]),
+                max_det=int(self.cfg["max_people"]),
+                device=str(self.cfg["device"]),
+                quantize=self.cfg["quantize"],
+                retina_masks=True, rect=True, verbose=False,
+            )[0]
+        height, width = bgr.shape[:2]
+        union = np.zeros((height, width), dtype=bool)
         if result.boxes is None or len(result.boxes) == 0 or result.masks is None:
-            return union
+            return union, []
         fragments = []
         for mask, score in zip(result.masks.data.cpu().numpy(), result.boxes.conf.tolist()):
             if mask.shape != (height, width):
@@ -79,6 +110,12 @@ class PersonMask:
                 union |= mask > 0.5
             else:
                 fragments.append(mask > 0.5)
+        return union, fragments
+
+    def combine(self, detection, seed):
+        union, fragments = detection
+        if seed is not None:
+            union = union | seed
         return extend_people(union, fragments, self.cfg.get("fragment_min_overlap", 0.05))
 
 

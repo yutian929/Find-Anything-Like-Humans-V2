@@ -144,6 +144,10 @@ class ObservationMatcher:
                     distance = aligned
                     cover = float(np.mean(np.isfinite(distance)))
         near_cover = np.count_nonzero(distance <= 0.038) / len(distance)
+        # The low-overlap branch below rejects these before assignment.
+        # Expansion needs mask_support >= .44, so no extension can override it.
+        if mask_support < .40 and cover < self.config.min_surface_overlap:
+            return None
         enclosing = False
         expanding = False
         if anchor is not None and (anchor.partial or anchor.size.max() >= 0.34 or anchor.size.min() >= 0.085):

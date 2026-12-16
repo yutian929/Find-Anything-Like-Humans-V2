@@ -37,6 +37,7 @@ object_map:
       mask_threshold: 0.05
     person:
       enabled: true
+      overlap_inference: true  # false keeps both masks and restores serial inference.
       overlap_threshold: 0.20
       padding_px: 1  # Leave deeper background beyond instance_geometry.depth_jump_m intact.
       yolo:

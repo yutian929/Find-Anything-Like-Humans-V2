@@ -169,6 +169,8 @@ def load_config(values: dict, *, models_dir=None):
     frontend["sam2"]["model_path"] = weight("sam2")
     frontend["person"]["weights"] = weight("person")
     person = frontend["person"]
+    if type(person.get("overlap_inference", False)) is not bool:
+        raise ValueError("frontend.person.overlap_inference must be boolean")
     if person["enabled"]:
         padding = person.get("padding_px", 0)
         if type(padding) is not int or padding < 0:

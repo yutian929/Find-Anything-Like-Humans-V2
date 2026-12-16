@@ -752,7 +752,12 @@ class MapTracker:
         result.events.append(dict(type="consolidated", track=keeper.key, retired=retired.key,
                                   combined_faces=assembled is not None or merged_support is not None))
 
-    def update(self, frame: Frame) -> Update:
+    def project_active(self, frame):
+        """Read only the last committed surfaces and the incoming camera geometry."""
+        active = [track for track in self.tracks.values() if track.state != "absent"]
+        return _projections(active, frame)
+
+    def update(self, frame: Frame, *, projections=None) -> Update:
         stamp = frame.stamp_ns
         if frame.person_mask is not None and not frame.person_mask.any():
             # Avoid projecting each observation back onto an empty exclusion mask.
@@ -782,10 +787,14 @@ class MapTracker:
                     and (stamp - track.replacement.last_seen_ns) * 1e-9 >
                     (self.config.replacement_max_gap_s or self.config.absence_reset_s)):
                 track.replacement = None
-        views = _views(frame, self.config)
         # Confirmed departures are history. Only active tracks can keep an ID.
         tracks = [track for track in self.tracks.values() if track.state != "absent"]
-        projections = _projections(tracks, frame)
+        views = _views(frame, self.config)
+        if projections is None:
+            projections = _projections(tracks, frame)
+        else:
+            # Candidate expiration above can remove rows but cannot create tracks.
+            projections = {t.local_track_id: projections[t.local_track_id] for t in tracks}
         measured_faces = (update_faces(tracks, projections, frame, result, self.config, _project, self._motion_gap_s)
                           if self.config.track_planar_motion else set())
         # A candidate may have appeared while the rotation was still pending. Once verified,

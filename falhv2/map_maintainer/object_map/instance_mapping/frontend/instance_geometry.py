@@ -6,7 +6,7 @@ from math import atan2, cos, pi, sin
 import cv2
 import numpy as np
 
-from .instance_orientation import contour_axis, long_axis_yaw, surface_axis
+from .instance_orientation import instance_axes, long_axis_yaw
 from .rgbd import Camera, DepthCloud
 
 
@@ -238,19 +238,10 @@ def _fit_box(xyz, yaw, source, support):
     return UprightBox(center, (length, width, height), yaw, source, support)
 
 
-def _fit_visible_box(cloud, group, xyz, depth, row_image, ids, camera, truncated, supported_count, settings):
+def _fit_visible_box(cloud, group, xyz, depth, axis, ids, camera, truncated, supported_count, settings):
     if len(group) < settings.min_box_points:
         return None
     pixels = cloud.pixel_indices[group]
-    row_image.ravel()[pixels] = group
-    surface = surface_axis(cloud.xyz, pixels, row_image, camera.target_from_camera[:3, 3],
-                           settings.orientation_border_px)
-    if surface is not None:
-        axis = (*surface, "surface_normals")
-    else:
-        edge = contour_axis(cloud.xyz, pixels, row_image, ids, cloud.depth_m, settings.orientation_border_px)
-        axis = (*edge, "horizontal_edges") if edge is not None else None
-    row_image.ravel()[pixels] = -1
     if axis is not None:
         yaw, support, source = axis
         return _fit_box(xyz, yaw, source, support)
@@ -368,11 +359,12 @@ def _image_truncations(ids):
 
 def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettings, *, camera: Camera,
                     raw_depth_m: np.ndarray | None = None,
-                    depth_agreement_limits: tuple[float, float] | None = None) -> list[CleanInstance]:
+                    depth_agreement_limits: tuple[float, float] | None = None,
+                    support_mask: np.ndarray | None = None) -> list[CleanInstance]:
     """Filter on the image grid and reuse the projected XYZ of the surviving pixels."""
     # People may occlude a nearby object even though their own XYZ is excluded.
     valid = cloud.valid_depth
-    keep = _supported_pixels(cloud.depth_m, ids, valid, settings)
+    keep = support_mask if support_mask is not None else _supported_pixels(cloud.depth_m, ids, valid, settings)
     rows = np.flatnonzero(keep.ravel()[cloud.pixel_indices])
     if not rows.size:
         return []
@@ -383,7 +375,8 @@ def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettin
     )
     depth = cloud.depth_m.ravel()
     width = ids.shape[1]
-    row_image = np.full(ids.shape, -1, dtype=np.int32)
+    prepared = []
+    groups = {}
     cut = _image_truncations(ids)
     instances = []
     for group in np.split(rows, splits):
@@ -421,9 +414,14 @@ def clean_instances(cloud: DepthCloud, ids: np.ndarray, settings: GeometrySettin
             pixels = cloud.pixel_indices[group]
             suppression = _depth_support_conflict(group_depth, raw, pixels, width, camera,
                                                   depth_agreement_limits)
+        prepared.append((instance_id, group, xyz, group_depth, truncated, supported_count, suppression))
+        if suppression is None and len(group) >= settings.min_box_points:
+            groups[instance_id] = group
+    axes = instance_axes(cloud, groups, ids, camera, settings.orientation_border_px)
+    for instance_id, group, xyz, group_depth, truncated, supported_count, suppression in prepared:
         box = None
         if suppression is None:
-            box = _fit_visible_box(cloud, group, xyz, group_depth, row_image, ids, camera, truncated,
+            box = _fit_visible_box(cloud, group, xyz, group_depth, axes.get(instance_id), ids, camera, truncated,
                                    supported_count, settings)
             if box is None and truncated and raw_depth_m is not None:
                 measured_fit = _fit_measured_partial_box(xyz, group_depth, raw[cloud.pixel_indices[group]])

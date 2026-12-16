@@ -114,3 +114,51 @@ class PersonFilterTests(TestCase):
             cfg["frontend"]["person"]["yolo"][key] = value
             with self.assertRaisesRegex(ValueError, key):
                 load_config(cfg)
+
+    def test_independent_mask_can_be_merged_after_sam_without_aliasing(self):
+        detector = PersonMask.__new__(PersonMask)
+        detector.cfg = {"fragment_min_overlap": .05}
+        strong, weak, seed = np.zeros((3, 12, 32), dtype=bool)
+        strong[:, :4] = True
+        weak[:, 12:23] = True
+        seed[:, 22:] = True
+        detection = strong, [weak]
+        before = strong.copy(), seed.copy()
+        np.testing.assert_array_equal(detector.combine(detection, None), strong)
+        merged = detector.combine(detection, seed)
+        np.testing.assert_array_equal(merged, strong | weak | seed)
+        merged[:] = False
+        np.testing.assert_array_equal(strong, before[0])
+        np.testing.assert_array_equal(seed, before[1])
+
+    def test_sam_failure_drains_person_future(self):
+        from types import SimpleNamespace as NS
+        p = pipeline.InstancePipeline.__new__(pipeline.InstancePipeline)
+        p.person = PersonMask.__new__(PersonMask)
+        p.overlap_person = True
+        p.person.supports_overlap = lambda: True
+        p.detector = NS(device=NS(type="cuda"), predict=lambda image: ([], {}))
+        p.depth_config = {"repaired": False}
+        p.segmenter = Mock()
+        p.segmenter.predict.side_effect = ValueError("sam failed")
+        worker = Mock()
+        worker.submit.return_value.result.return_value = (None, 1.)
+        capture = NS(bgr=np.zeros((5, 8, 3), np.uint8))
+        with patch.object(pipeline.torch.cuda, "Stream"), patch.object(pipeline.torch.cuda, "current_stream"):
+            with self.assertRaisesRegex(ValueError, "sam failed"):
+                p.process(capture, "test", worker=worker)
+        worker.submit.return_value.result.assert_called_once_with()
+
+    def test_unavailable_predictor_uses_serial_api(self):
+        from types import SimpleNamespace as NS
+        detector = PersonMask.__new__(PersonMask)
+        detector.model = NS(predictor=None)
+        self.assertFalse(detector.supports_overlap())
+        detector.model.predictor = NS(done_warmup=True)
+        self.assertFalse(detector.supports_overlap())
+
+    def test_person_overlap_switch_is_boolean(self):
+        cfg = system_config().l3["object_map"]
+        cfg["frontend"]["person"]["overlap_inference"] = "false"
+        with self.assertRaisesRegex(ValueError, "overlap_inference"):
+            load_config(cfg)
