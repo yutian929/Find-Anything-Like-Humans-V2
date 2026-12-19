@@ -101,9 +101,11 @@ conda create -n falhv2 python=3.10 -y
 conda activate falhv2
 
 # 2) RealMan Orin：先安装本机 NVIDIA torch/torchvision wheel
+# 将 WHEEL_DIR 设为存放以下两个 wheel 的实际目录
+WHEEL_DIR=/path/to/torch-wheels
 python -m pip install \
-  /home/realman/ssd/torch-install/torch-2.5.0a0+872d972e41.nv24.8-cp310-cp310-linux_aarch64.whl \
-  /home/realman/ssd/torch-install/torchvision-0.20.0a0+afc54f7-cp310-cp310-linux_aarch64.whl
+  "$WHEEL_DIR"/torch-2.5.0a0+872d972e41.nv24.8-cp310-cp310-linux_aarch64.whl \
+  "$WHEEL_DIR"/torchvision-0.20.0a0+afc54f7-cp310-cp310-linux_aarch64.whl
 
 # 3) 安装唯一的 Orin 全量依赖清单
 pip install -r configs/requirements-unified-orin.txt
@@ -115,21 +117,24 @@ pip install -e . --no-deps
 pip install --no-deps rerun-sdk==0.31.4
 ```
 
-> **提示**：非 Orin 开发或只跑 `mock` 单测，直接执行 `pip install -e .` 安装 `pyproject.toml` 中的核心依赖；实验性 Open3D 射线后端可另装 `open3d==0.20.0`。`robot.sh` 与 `falhv2.sh` 会自动探测 `falhv2` Conda 环境，运行脚本前无需手动激活。
+> **提示**：非 Orin 开发或只跑 `mock` 单测，直接执行 `pip install -e .` 安装 `pyproject.toml` 中的核心依赖；实验性 Open3D 射线后端可另装 `open3d==0.20.0`。集成 L2 在运行启动脚本前请先执行 `conda activate falhv2`，以加载 TensorRT 动态库和课题二路径。
 
 ### 2. 准备模型权重
 
-所有模型权重统一放在同一个根目录（默认 `/home/realman/ssd/models_weights`），通过 `configs/falhv2.yaml` 中的 `runtime.models_dir` 或环境变量 `FALHV2_MODELS_DIR` 一次性指定：
+所有模型权重统一放在同一个根目录（默认 `/home/realman/ke2/models_weights`），通过 `configs/falhv2.yaml` 中的 `runtime.models_dir` 或环境变量 `FALHV2_MODELS_DIR` 一次性指定：
 
 ```text
 <models_dir>/
-├── huggingface/                         # Valen-Decision-1.5-4B 缓存目录
+├── huggingface/                         # 原始 Valen-Decision-1.5-4B 缓存
+├── huggingface-ke2/                     # Orin 兼容目录，复用原始权重
 ├── cubifyanything/cutr_rgbd.pth         # 3D 框检测权重
 ├── sam2/sam2.1-hiera-small/             # SAM2 分割权重
 ├── SigLIP2/ViT-B-16-SigLIP2-256/        # SigLIP2 视觉-文本编码器
 ├── yolo/yolo26s-seg.pt                  # 人体分割过滤权重
 └── lingbot-depth-trt/640x480/lingbot_depth_nt1200_fp16_qkv_opt2.engine
 ```
+
+集成 L2 的 `L4_capabilities.yaml` 将 `hf_home` 指向 `huggingface-ke2`。这里的 `block_attention.py` 对可选的 `flash_attn` 导入做了异常处理，允许 Transformers 加载模型自带的 PyTorch 实现。保留原始 `huggingface` 目录，兼容目录中的权重链接依赖它。
 
 如需自定义模型路径：
 

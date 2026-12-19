@@ -9,7 +9,7 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 SOURCE_ROOT = PACKAGE_DIR.parent
 PACKAGED_CONFIGS = PACKAGE_DIR / "resources" / "configs"
-DEFAULT_MODELS_DIR = Path("/home/realman/ssd/models_weights")
+DEFAULT_MODELS_DIR = Path("/home/realman/ke2/models_weights")
 
 
 def runtime_root() -> Path:

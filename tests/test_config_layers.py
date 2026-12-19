@@ -211,7 +211,7 @@ class LayerConfigTests(unittest.TestCase):
         self.assertEqual(l4["visual-search"]["model_alias"], "valen-4b")
         self.assertEqual(serve.call_args.kwargs["batch_size"], 4)
         self.assertEqual(serve.call_args.kwargs["batch_max_tokens"], 32768)
-        self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ssd/models_weights/huggingface").resolve()))
+        self.assertEqual(serve.call_args.kwargs["hf_home"], str(Path("/home/realman/ke2/models_weights/huggingface-ke2").resolve()))
 
     def test_snapshot_directory_follows_l3_config(self):
         l3_path = self.configs / "L3_map_maintainer.yaml"

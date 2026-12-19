@@ -16,7 +16,7 @@ visual-search:
   endpoint: http://127.0.0.1:18765/v1/decisions
   model_alias: valen-4b
   hf_model_id: Valen-Team/Valen-Decision-1.5-4B
-  hf_home: huggingface
+  hf_home: huggingface-ke2
   device: cuda
   auto_cuda_fallback: false
   timeout_s: 120.0

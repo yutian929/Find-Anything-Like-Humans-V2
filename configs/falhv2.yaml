@@ -6,7 +6,7 @@ layers:
   L4: L4_capabilities.yaml
   L5: L5_agent.yaml
 runtime:
-  models_dir: /home/realman/ssd/models_weights
+  models_dir: /home/realman/ke2/models_weights
   outputs_dir: ./outputs
 
 dashboard:
