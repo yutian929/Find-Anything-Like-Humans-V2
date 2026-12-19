@@ -17,6 +17,9 @@ class RealManAdapter(RobotAdapterBase):
     def __init__(self, config: dict[str, Any]):
         self.config = config
         self.max_telemetry_age_s = float(config.get("max_telemetry_age_s", MAX_TELEMETRY_AGE_S))
+        ros = config.get("ros2", {})
+        self.live_tf = ros.get("live_tf_pose", False)
+        self.frame_limit_s = (ros["max_frame_age_ms"] / 1000 if self.live_tf else self.max_telemetry_age_s)
         self._bridge = None
         self._receiver = None
 
@@ -69,7 +72,7 @@ class RealManAdapter(RobotAdapterBase):
         return {
             "bridge_running": True,
             "grid_ready": grid_age_s is not None and grid_age_s <= max_grid_age_s,
-            "rgbd_ready": frame_age_s is not None and frame_age_s <= self.max_telemetry_age_s,
+            "rgbd_ready": frame_age_s is not None and frame_age_s <= self.frame_limit_s,
             "grid_age_s": grid_age_s,
             "rgbd_age_s": frame_age_s,
         }
@@ -82,7 +85,7 @@ class RealManAdapter(RobotAdapterBase):
         if self._receiver is None or self._receiver.latest_frame_meta is None:
             raise RuntimeError("Live camera calibration unavailable: no RGB-D/TF frame")
         frame_age_s = self._frame_age_s()
-        if frame_age_s is None or frame_age_s > self.max_telemetry_age_s:
+        if frame_age_s is None or frame_age_s > self.frame_limit_s:
             raise RuntimeError("Live camera calibration unavailable: RGB-D/TF frame is stale")
 
         from falhv2.robot_adapter.models import CameraIntrinsics, CameraMount, build_planner_camera_config
@@ -90,6 +93,11 @@ class RealManAdapter(RobotAdapterBase):
 
         meta = self._receiver.latest_frame_meta
         intr, transform = meta.get("color_intr"), meta.get("T_base_camera")
+        if self.live_tf:
+            mount = self._live_transform("mount_timestamp_ns")
+            if not mount.get("camera_frame") or mount["camera_frame"] != meta.get("camera_frame"):
+                raise RuntimeError("Live TF camera frame does not match RGB-D")
+            transform = mount.get("T_base_camera")
         if intr is None or transform is None:
             raise RuntimeError("Live camera calibration unavailable: CameraInfo or camera TF is missing")
         ci = CameraIntrinsics(
@@ -102,26 +110,38 @@ class RealManAdapter(RobotAdapterBase):
         )
         return build_planner_camera_config(ci, CameraMount.from_T_base_camera(np.asarray(transform)))
 
-    def get_pose(self) -> dict[str, Any]:
-        # Only report a pose aligned with a fresh RGB-D frame.
-        age_s = self._frame_age_s()
-        if age_s is not None and self._receiver is not None and self._receiver.latest_frame_meta is not None:
-            t_map_base = self._receiver.latest_frame_meta.get("T_map_base")
-            if age_s <= self.max_telemetry_age_s and t_map_base is not None:
-                import numpy as np
-                from falhv2.robot_adapter.models import base_xy_yaw_from_transform
+    def _live_transform(self, stamp_key: str) -> dict[str, Any]:
+        meta = self._receiver.latest_live_tf if self._receiver is not None else None
+        ros = self.config["ros2"]
+        stamp = meta.get(stamp_key) if meta else None
+        if (type(stamp) is not int or stamp <= 0
+                or not -ros["max_future_ms"] <= (time.time_ns() - stamp) / 1e6 <= min(500, self.max_telemetry_age_s * 1000)
+                or meta.get("frame_id") != ros.get("target_frame", "map")
+                or meta.get("base_frame") != ros.get("base_frame", "base_footprint")):
+            raise RuntimeError("Live TF missing, stale or inconsistent with configured frames")
+        return meta
 
-                x, y, yaw_rad = base_xy_yaw_from_transform(np.asarray(t_map_base, dtype=np.float64))
-                return {
-                    "x": float(x),
-                    "y": float(y),
-                    "yaw_rad": float(yaw_rad),
-                    "yaw_deg": float(math.degrees(yaw_rad)),
-                    "frame_id": "map",
-                    "source": "telemetry",
-                    "timestamp_ns": self._receiver.latest_frame_meta.get("timestamp_ns"),
-                }
-        raise RuntimeError("Live robot pose unavailable: RGB-D/TF telemetry is missing or stale")
+    def get_pose(self) -> dict[str, Any]:
+        if self.live_tf:
+            meta = self._live_transform("timestamp_ns")
+        else:
+            age_s = self._frame_age_s()
+            if age_s is None or age_s > self.max_telemetry_age_s:
+                raise RuntimeError("Live robot pose unavailable: RGB-D/TF telemetry is missing or stale")
+            meta = self._receiver.latest_frame_meta
+        if meta.get("T_map_base") is None:
+            raise RuntimeError("Live robot pose unavailable: missing base transform")
+        import numpy as np
+        from falhv2.robot_adapter.models import base_xy_yaw_from_transform
+
+        x, y, yaw_rad = base_xy_yaw_from_transform(np.asarray(meta["T_map_base"], dtype=np.float64))
+        return {
+            "x": float(x), "y": float(y), "yaw_rad": float(yaw_rad),
+            "yaw_deg": float(math.degrees(yaw_rad)),
+            "frame_id": meta["frame_id"] if self.live_tf else "map",
+            "source": "live_tf" if self.live_tf else "telemetry",
+            "timestamp_ns": meta["timestamp_ns"],
+        }
 
     def get_occupancy_grid(self) -> dict[str, Any]:
         if self._receiver is None or self._receiver.latest_grid is None:

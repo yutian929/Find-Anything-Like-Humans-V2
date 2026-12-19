@@ -1,6 +1,7 @@
 """Subprocess lifecycle manager for the L2 ROS2 RGB-D + SLAM OccupancyGrid bridge."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -33,6 +34,8 @@ class Ros2BridgeProcess:
             str(self.cfg.get("camera_namespace", "/head_cam")),
             "--map-topic",
             str(self.cfg.get("map_topic", "/map")),
+            "--map-service",
+            str(self.cfg.get("map_service") or ""),
             "--odom-topic",
             str(self.cfg.get("odom_topic", "/odom")),
             "--target-frame",
@@ -52,6 +55,14 @@ class Ros2BridgeProcess:
             "--depth-scale-m",
             str(self.cfg.get("depth_scale_m", 0.001)),
         ]
+        if "odom_history_s" in self.cfg:
+            py_args.extend(["--odom-history-s", str(self.cfg["odom_history_s"])])
+        if self.cfg.get("live_tf_pose", False):
+            py_args.append("--live-tf-pose")
+        if self.cfg.get("low_latency_rgbd", False):
+            py_args.append("--low-latency-rgbd")
+        if "rgbd_preprocess" in self.cfg:
+            py_args.extend(["--rgbd-preprocess", json.dumps(self.cfg["rgbd_preprocess"])])
         if self.cfg.get("map_id"):
             py_args.extend(["--map-id", str(self.cfg["map_id"])])
 

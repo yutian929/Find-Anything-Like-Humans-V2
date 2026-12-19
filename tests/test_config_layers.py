@@ -32,10 +32,10 @@ class LayerConfigTests(unittest.TestCase):
     def test_effective_values_and_robot_independence(self):
         config = load_config(self.root)
         adapter = config.adapter_config()
-        self.assertEqual(config.robot, "realman")
+        self.assertEqual(config.robot, "jicheng")
         self.assertEqual(adapter["stream_endpoint"], "ipc:///tmp/falhv2_robot_stream.ipc")
         self.assertEqual(adapter["ros2"]["sync_slop_ms"], 15.0)
-        self.assertEqual(adapter["ros2"]["camera_namespace"], "/head_cam")
+        self.assertEqual(adapter["ros2"]["camera_namespace"], "/head_wide_cam")
         self.assertEqual(adapter["max_grid_age_s"], 30.0)
         self.assertEqual(adapter["max_telemetry_age_s"], 2.0)
         self.assertEqual(set(config.l4), {"plan-anchors", "visual-search", "vector-search", "navigate"})
@@ -158,7 +158,7 @@ class LayerConfigTests(unittest.TestCase):
             load_config(self.root)
 
     def test_robot_file_cannot_override_generic_timing(self):
-        path = self.configs / "robots" / "realman.yaml"
+        path = self.configs / "robots" / "jicheng.yaml"
         path.write_text(path.read_text(encoding="utf-8") + "\nsync_slop_ms: 1.0\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Invalid keys"):
             load_config(self.root)

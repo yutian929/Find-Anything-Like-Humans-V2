@@ -12,22 +12,26 @@ from falhv2.config import load_config
 from .ipc_server import serve
 
 
+REALMAN_PROFILES = ("realman", "jicheng")
+SUPPORTED_ROBOTS = (*REALMAN_PROFILES, "mock")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("robot", nargs="?", choices=("realman", "mock"))
+    parser.add_argument("robot", nargs="?", choices=SUPPORTED_ROBOTS)
     parser.add_argument("--config", type=Path, help="Root falhv2.yaml")
     parser.add_argument("--endpoint")
     args = parser.parse_args(argv)
     app = load_config(args.config, robot_override=args.robot)
     robot = app.robot
-    if robot not in ("realman", "mock"):
+    if robot not in SUPPORTED_ROBOTS:
         parser.error(f"unsupported robot: {robot}")
     cfg = app.adapter_config()
     endpoint = args.endpoint or app.l2["rpc_endpoint"]
     if robot == "mock" and args.endpoint:
         suffix = hashlib.sha256(endpoint.encode()).hexdigest()[:12]
         cfg["stream_endpoint"] = f"ipc:///tmp/falhv2_mock_stream_{suffix}.ipc"
-    if robot == "realman":
+    if robot in REALMAN_PROFILES:
         from .adapters.realman import RealManAdapter
         adapter = RealManAdapter(cfg)
     else:

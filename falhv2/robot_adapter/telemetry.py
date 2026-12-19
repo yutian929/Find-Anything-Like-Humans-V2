@@ -16,6 +16,7 @@ class AdapterTelemetry:
         self.endpoint = endpoint
         self.latest_frame_meta: dict | None = None
         self.latest_frame_mono: float = 0.0
+        self.latest_live_tf: dict | None = None
         self.latest_grid: dict | None = None
         self.latest_grid_mono: float = 0.0
         self._grid_source_received_ns: int | None = None
@@ -39,6 +40,8 @@ class AdapterTelemetry:
             if parts[0] == b"rgbd.pose" and meta.get("type") == "rgbd_pose":
                 self.latest_frame_meta = meta
                 self.latest_frame_mono = time.monotonic()
+            elif parts[0] == b"tf.live" and meta.get("type") == "live_tf":
+                self.latest_live_tf = meta
             elif parts[0] == b"slam.grid" and meta.get("type") == "slam_grid":
                 source_ns = meta.get("source_received_at_ns")
                 if not isinstance(source_ns, int) or source_ns <= 0:
@@ -59,6 +62,7 @@ class AdapterTelemetry:
             socket.setsockopt(zmq.LINGER, 0)
             socket.setsockopt(zmq.SUBSCRIBE, b"rgbd.pose")
             socket.setsockopt(zmq.SUBSCRIBE, b"slam.grid")
+            socket.setsockopt(zmq.SUBSCRIBE, b"tf.live")
             socket.connect(self.endpoint)
             while not self._stop.is_set():
                 if not socket.poll(200):

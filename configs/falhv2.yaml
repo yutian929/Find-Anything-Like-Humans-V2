@@ -1,5 +1,5 @@
 version: 1
-robot: realman
+robot: jicheng
 layers:
   L2: L2_robot_adapter.yaml
   L3: L3_map_maintainer.yaml

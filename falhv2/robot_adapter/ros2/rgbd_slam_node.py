@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """ROS2 Bridge Node for RealMan L2:
-- Synchronizes /head_cam RGB + Depth + TF (map<-camera AND map<-base_footprint) + /odom speed -> ZMQ 'rgbd.pose'
+- Synchronizes RGB + Depth + TF (map<-camera AND map<-base_footprint) + /odom speed -> ZMQ 'rgbd.pose'
 - Subscribes to /rm_app/rm_slam_nav's /map (OccupancyGrid, TRANSIENT_LOCAL) -> ZMQ 'slam.grid' (with periodic heartbeat)
 """
 from __future__ import annotations
 
 import argparse
+import json
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import sys
@@ -24,6 +26,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.srv import GetMap
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 import zmq
@@ -33,6 +36,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from falhv2.robot_adapter.models import GridData, camera_in_base
+from falhv2.robot_adapter.ros2.rgbd_preprocess import RgbdPreprocessor
 from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
 
 
@@ -43,22 +47,6 @@ class PendingFrame:
     stamp: Time
     depth_stamp_ns: int
     queued_at: float
-
-
-def aligned_intrinsics(color_info: CameraInfo | None, depth_info: CameraInfo | None, depth: Image, frame_id: str) -> dict:
-    for info in (color_info, depth_info):
-        if info is None:
-            raise ValueError("waiting for color and depth CameraInfo")
-        if info.header.frame_id != frame_id or (info.width, info.height) != (depth.width, depth.height):
-            raise ValueError("CameraInfo frame or dimensions differ from the aligned image")
-        if len(info.d) > 0 and not np.allclose(info.d, 0, atol=1e-6):
-            raise ValueError("expected undistorted images")
-    if not np.allclose(color_info.k, depth_info.k, rtol=1e-5, atol=1e-5):
-        raise ValueError("aligned color and depth intrinsics differ")
-    fx, fy, cx, cy = (float(color_info.k[i]) for i in (0, 4, 2, 5))
-    if not all(map(math.isfinite, (fx, fy, cx, cy))) or min(fx, fy) <= 0:
-        raise ValueError("invalid camera intrinsics")
-    return {"width": int(depth.width), "height": int(depth.height), "fx": fx, "fy": fy, "ppx": cx, "ppy": cy}
 
 
 def packed_depth(msg: Image) -> np.ndarray:
@@ -95,6 +83,7 @@ class L2RgbdSlamBridge(Node):
     def __init__(self, options, publisher: zmq.Socket | None):
         super().__init__("falhv2_l2_rgbd_slam_bridge")
         self.options = options
+        self.preprocess = RgbdPreprocessor(options.rgbd_preprocess)
         self.publisher = publisher
         self.rgbd_topic = options.topic.encode("utf-8")
         self.grid_topic = options.grid_topic.encode("utf-8")
@@ -106,7 +95,10 @@ class L2RgbdSlamBridge(Node):
         self.latest_grid_payload: bytes | None = None
         self.latest_grid_data: GridData | None = None
         self.grid_revision = 0
-        self.odom_samples: deque[tuple[int, float, float]] = deque(maxlen=50)
+        self.odom_history_ns = int(options.odom_history_s * 1e9)
+        self.odom_samples: deque[tuple[int, float, float]] = deque(
+            maxlen=None if self.odom_history_ns else 50
+        )
 
         namespace = options.camera_namespace.rstrip("/")
         self.create_subscription(
@@ -124,8 +116,21 @@ class L2RgbdSlamBridge(Node):
         )
         self.create_subscription(OccupancyGrid, options.map_topic, self.on_map, map_qos)
 
+        self.last_grid_received = 0.0
+        if options.map_service and publisher is not None:
+            self.map_client = self.create_client(GetMap, options.map_service)
+            self.map_request = None
+            self.create_timer(1.0, self.refresh_static_grid)
+
         self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=False)
+        # Only dynamic TF is lossy. Preserve latched /tf_static and map QoS.
+        self.tf_listener = TransformListener(
+            self.tf_buffer, self, spin_thread=False,
+            qos=qos_profile_sensor_data if options.low_latency_rgbd else None,
+        )
+        self.decoder = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="rgbd")
+                        if options.low_latency_rgbd and publisher is not None else None)
+        self.inflight = None
 
         if publisher is not None:
             color_sub = message_filters.Subscriber(
@@ -138,6 +143,8 @@ class L2RgbdSlamBridge(Node):
                 [color_sub, depth_sub], queue_size=12, slop=options.sync_slop_ms / 1000.0
             )
             self.sync.registerCallback(self.enqueue_pair)
+            if options.live_tf_pose:
+                self.create_timer(0.1, self.publish_live_pose)
             self.create_timer(0.005, self.flush_pending)
             self.create_timer(2.0, self.republish_grid_heartbeat)
             self.create_timer(10.0, self.report)
@@ -154,13 +161,63 @@ class L2RgbdSlamBridge(Node):
         wz = float(msg.twist.twist.angular.z)
         stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds
         if stamp_ns > 0 and all(math.isfinite(v) for v in (vx, vy, wz)):
+            if self.odom_history_ns:
+                # Retain by source time, independent of the odometry rate.
+                cutoff = time.time_ns() - self.odom_history_ns
+                if not cutoff <= stamp_ns <= time.time_ns() + int(self.options.max_future_ms * 1e6):
+                    return
+                if self.odom_samples and stamp_ns <= self.odom_samples[-1][0]:
+                    return
+                while self.odom_samples and self.odom_samples[0][0] < cutoff:
+                    self.odom_samples.popleft()
             self.odom_samples.append((stamp_ns, math.hypot(vx, vy), abs(wz)))
 
-    def on_map(self, msg: OccupancyGrid) -> None:
+    def publish_live_pose(self) -> None:
+        # Latest common TF time is for live RPCs only. RGB-D always uses exposure time.
+        target, base = self.options.target_frame, self.options.base_frame
+        try:
+            tf = self.tf_buffer.lookup_transform(target, base, Time())
+            pose = {
+                "type": "live_tf", "frame_id": target, "base_frame": base,
+                "timestamp_ns": Time.from_msg(tf.header.stamp).nanoseconds,
+                "T_map_base": transform_to_matrix(tf).tolist(),
+            }
+        except (TransformException, ValueError):
+            return
+        if self.color_info is not None and self.color_info.header.frame_id:
+            frame = self.color_info.header.frame_id
+            try:
+                mount = self.tf_buffer.lookup_transform(base, frame, Time())
+                pose.update(camera_frame=frame, T_base_camera=transform_to_matrix(mount).tolist(),
+                            mount_timestamp_ns=Time.from_msg(mount.header.stamp).nanoseconds)
+            except (TransformException, ValueError):
+                pass  # Base pose is useful even when the moving mount is unavailable.
+        self.publisher.send_multipart([b"tf.live", msgpack.packb(pose, use_bin_type=True)])
+
+    def refresh_static_grid(self) -> None:
+        # A transient-local static map may only be published once. Re-read
+        # the source, never extend freshness from a cached heartbeat.
+        now = time.monotonic()
+        try:
+            if self.map_request is not None:
+                request, started = self.map_request
+                if not request.done() and now - started < 5.0:
+                    return
+                self.map_request = None
+                if not request.done():
+                    request.cancel()
+                elif self.last_grid_received < started:
+                    self.on_map(request.result().map, refresh=True)
+                return
+            if now - self.last_grid_received >= 12.0 and self.map_client.service_is_ready():
+                self.map_request = (self.map_client.call_async(GetMap.Request()), now)
+        except Exception as exc:
+            self.get_logger().warning(f"Static map refresh failed: {exc}")
+
+    def on_map(self, msg: OccupancyGrid, *, refresh: bool = False) -> None:
         try:
             stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds or time.time_ns()
             yaw = quat_to_yaw(msg.info.origin.orientation)
-            self.grid_revision += 1
             grid = GridData.from_ros_occupancy_grid(
                 msg.data,
                 width=msg.info.width,
@@ -170,9 +227,12 @@ class L2RgbdSlamBridge(Node):
                 origin_y=msg.info.origin.position.y,
                 origin_yaw_rad=yaw,
                 map_id=self.options.map_id or (msg.header.frame_id or "map"),
-                revision=self.grid_revision,
+                revision=self.grid_revision + 1,
                 timestamp_ns=stamp_ns,
             )
+            if refresh and self.latest_grid_data is not None and grid.content_sha256 == self.latest_grid_data.content_sha256:
+                grid = replace(grid, revision=self.grid_revision)
+            self.grid_revision = grid.revision
             self.latest_grid_data = grid
             payload_dict = {
                 "type": "slam_grid",
@@ -188,6 +248,7 @@ class L2RgbdSlamBridge(Node):
                 "source_received_at_ns": time.time_ns(),
             }
             self.latest_grid_payload = msgpack.packb(payload_dict, use_bin_type=True)
+            self.last_grid_received = time.monotonic()
             if self.publisher is not None:
                 self.publisher.send_multipart([self.grid_topic, self.latest_grid_payload])
         except Exception as exc:
@@ -209,6 +270,8 @@ class L2RgbdSlamBridge(Node):
                 max_future_ns=int(self.options.max_future_ms * 1e6),
             )
         except ValueError:
+            if time.time_ns() - color_stamp.nanoseconds > int(self.options.max_frame_age_ms * 1e6):
+                self.stats["late_arrival"] += 1
             self.stats["invalid"] += 1
             return
         if color_stamp.nanoseconds <= self.last_stamp_ns:
@@ -218,17 +281,38 @@ class L2RgbdSlamBridge(Node):
             self.stats["overflow"] += 1
         self.pending.append(PendingFrame(color, depth, color_stamp, depth_stamp_ns, time.monotonic()))
 
+    def destroy_node(self):
+        if self.decoder is not None:
+            self.decoder.shutdown(wait=True, cancel_futures=True)
+            self.inflight = None
+        return super().destroy_node()
+
     def flush_pending(self) -> None:
+        # Never queue work in the executor. While decoding, the bounded ROS
+        # pending list continues to collect candidates for the next lookup.
+        if self.inflight is not None:
+            future, pair, tf_cam, tf_base, odom = self.inflight
+            if future.done():
+                self.inflight = None
+                try:
+                    self.publish_rgbd(pair, tf_cam, tf_base, odom, future.result())
+                except (ValueError, cv2.error) as exc:
+                    self.discard_invalid(exc)
+
         now = time.monotonic()
         timeout_s = self.options.tf_timeout_ms / 1000.0
         while self.pending and now - self.pending[0].queued_at > timeout_s:
             self.pending.popleft()
             self.stats["expired"] += 1
+            self.stats["wait_timeout"] += 1
+        if self.inflight is not None:
+            return
 
         # Expired frames are removed while scanning for the newest usable pair.
         for pair in reversed(tuple(self.pending)):
             if time.time_ns() - pair.stamp.nanoseconds > int(self.options.max_frame_age_ms * 1e6):
                 self.stats["expired"] += 1
+                self.stats["aged_in_queue"] += 1
                 self.pending.remove(pair)
                 continue
             odom = closest_odom(
@@ -256,10 +340,14 @@ class L2RgbdSlamBridge(Node):
             except TransformException:
                 continue
             try:
-                self.publish_rgbd(pair, tf_cam, tf_base, odom)
-            except ValueError as exc:
-                self.stats["invalid"] += 1
-                self.get_logger().warning(f"Discarded RGB-D pair: {exc}", throttle_duration_sec=5.0)
+                if self.decoder is None:
+                    images = self.decode(pair, self.color_info, self.depth_info)
+                    self.publish_rgbd(pair, tf_cam, tf_base, odom, images)
+                else:
+                    future = self.decoder.submit(self.decode, pair, self.color_info, self.depth_info)
+                    self.inflight = (future, pair, tf_cam, tf_base, odom)
+            except (ValueError, cv2.error) as exc:
+                self.discard_invalid(exc)
                 self.pending.remove(pair)
                 return
             self.last_stamp_ns = pair.stamp.nanoseconds
@@ -269,18 +357,27 @@ class L2RgbdSlamBridge(Node):
             )
             self.stats["superseded"] += len(self.pending) - len(newer) - 1
             self.pending = newer
-            self.stats["published"] += 1
             return
 
-    def publish_rgbd(self, pair: PendingFrame, tf_cam, tf_base,
-                     odom: tuple[int, float, float]) -> None:
-        intr = aligned_intrinsics(self.color_info, self.depth_info, pair.depth, pair.color.header.frame_id)
+    def discard_invalid(self, exc):
+        self.stats["invalid"] += 1
+        self.get_logger().warning(f"Discarded RGB-D pair: {exc}", throttle_duration_sec=5.0)
+
+    def decode(self, pair: PendingFrame, color_info, depth_info):
         depth = packed_depth(pair.depth)
         compressed = np.frombuffer(pair.color.data, dtype=np.uint8)
         bgr = cv2.imdecode(compressed, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-        if bgr is None or bgr.shape[:2] != depth.shape:
+        if bgr is None:
             raise ValueError("decoded color dimensions differ from aligned depth image")
+        bgr, depth, intr = self.preprocess(
+            bgr, depth, color_info, depth_info, pair.color.header.frame_id,
+        )
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        return rgb, depth, intr
+
+    def publish_rgbd(self, pair: PendingFrame, tf_cam, tf_base,
+                     odom: tuple[int, float, float], images) -> None:
+        rgb, depth, intr = images
         stamp_ns = pair.stamp.nanoseconds
         T_map_cam = transform_to_matrix(tf_cam)
         T_map_base = transform_to_matrix(tf_base)
@@ -319,15 +416,20 @@ class L2RgbdSlamBridge(Node):
             "camera_debug": {"publish_time_unix_ns": time.time_ns()},
         }
         assert self.publisher is not None
-        self.publisher.send_multipart(
-            [self.rgbd_topic, msgpack.packb(metadata, use_bin_type=True), memoryview(rgb), memoryview(depth)],
-            copy=False,
-        )
+        parts = [self.rgbd_topic, msgpack.packb(metadata, use_bin_type=True), memoryview(rgb), memoryview(depth)]
+        # Check after serialization, immediately before handing off to ZeroMQ.
+        if self.decoder is not None and time.time_ns() - stamp_ns > int(self.options.max_frame_age_ms * 1e6):
+            self.stats["expired"] += 1
+            self.stats["aged_in_decode"] += 1
+            return
+        self.publisher.send_multipart(parts, copy=False)
+        self.stats["published"] += 1
 
     def report(self) -> None:
         stats = " ".join(
             f"{k}={self.stats[k]}"
-            for k in ("paired", "published", "expired", "overflow", "stale", "invalid", "superseded")
+            for k in ("paired", "published", "expired", "overflow", "stale", "invalid", "superseded",
+                      "late_arrival", "wait_timeout", "aged_in_queue", "aged_in_decode")
         )
         grid_ok = "yes" if self.latest_grid_payload is not None else "no"
         self.get_logger().info(f"{stats} pending={len(self.pending)} grid_ready={grid_ok}")
@@ -340,6 +442,7 @@ def parse_args():
     parser.add_argument("--grid-topic", default="slam.grid")
     parser.add_argument("--camera-namespace", default="/head_cam")
     parser.add_argument("--map-topic", default="/map")
+    parser.add_argument("--map-service", default="")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--target-frame", default="map")
     parser.add_argument("--base-frame", default="base_footprint")
@@ -350,6 +453,10 @@ def parse_args():
     parser.add_argument("--max-future-ms", type=float, default=100.0)
     parser.add_argument("--tf-timeout-ms", type=float, default=150.0)
     parser.add_argument("--depth-scale-m", type=float, default=0.001)
+    parser.add_argument("--odom-history-s", type=float, default=0.0)
+    parser.add_argument("--live-tf-pose", action="store_true")
+    parser.add_argument("--low-latency-rgbd", action="store_true")
+    parser.add_argument("--rgbd-preprocess", type=json.loads, default={})
     return parser.parse_args()
 
 

@@ -313,6 +313,16 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
         overlap = set(ros2) & L2_KEYS
         if overlap:
             raise ValueError(f"Generic L2 timing keys belong in {refs['L2']}: {sorted(overlap)}")
+        if "odom_history_s" in ros2:
+            _positive_number(ros2["odom_history_s"], "robot.ros2.odom_history_s")
+        if "historical_rgbd_max_age_ms" in ros2:
+            age = ros2["historical_rgbd_max_age_ms"]
+            _positive_number(age, "robot.ros2.historical_rgbd_max_age_ms")
+            if ros2.get("odom_history_s", 0) * 1000 < age + l2["odom_slop_ms"]:
+                raise ValueError("odom_history_s must cover RGB-D age and odometry skew")
+            # Both the ROS producer and downstream stream readers consume L2.
+            l2 = {**l2, "max_frame_age_ms": age}
+            ros2["live_tf_pose"] = True
     if select_maps:
         from falhv2.map_maintainer.session import read_config_session
         from falhv2.map_maintainer.workspace import map_paths, resolve_session

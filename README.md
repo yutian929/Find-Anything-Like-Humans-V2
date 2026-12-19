@@ -140,13 +140,26 @@ export FALHV2_MODELS_DIR=/your/path/to/models_weights
 ### 3. 启动服务
 
 ```bash
-# Step 1: 启动 L2 机器人适配层（真机用 realman；无真机离线调试用 mock）
-bash robot.sh realman
+# Step 1: 集成 L2 默认使用 jicheng，离线调试用 mock
+bash robot.sh jicheng
+# bash robot.sh realman  # 原机配置
 # bash robot.sh mock
 
 # Step 2: 启动双地图维护服务、Valen、地图界面与 HTTP 检索
 bash falhv2.sh up
 ```
+
+集成 L2 使用 `configs/robots/jicheng.yaml`。适配器订阅 `/head_wide_cam`，要求驱动已把深度配准到彩色光学系。它按 CameraInfo 校正彩色畸变，保留零畸变深度，居中裁剪并等比缩放到 640×480。输出沿用原图时间戳和光学系，仍需图像时刻的地图到相机 TF。切换配置前先执行 `bash robot.sh down`。原机 `realman` 默认不做重采样。
+
+集成机依赖仓库外的头部相机 TF 服务 `~/ke2/services/l2_head_camera_tf/`。可用 `systemctl --user is-active ke2-head-camera-tf` 查看状态，并运行 `~/ke2/services/l2_head_camera_tf/check.sh` 检查 TF 链路。多姿态外参标定尚未完成。
+
+`jicheng` 默认开启 `ros2.low_latency_rgbd`。仅动态 `/tf` 使用 Best Effort、深度 5，静态 TF 和地图订阅保持原配置。单个后台线程处理图像，忙时不追加解码任务，空闲后优先处理已有对应时刻 TF 和里程计的最新帧。修改开关在下次启动桥接进程时生效。
+
+桥接日志每 10 秒打印累计计数。`expired` 是等待超时（`wait_timeout`）、排队超龄（`aged_in_queue`）和解码后超龄（`aged_in_decode`）之和。到达时已超龄的 `late_arrival` 计入 `invalid`。`superseded` 表示选中更新帧后主动跳过的旧帧。等待上限为 150 ms。原机的帧龄上限为 500 ms。
+
+集成机在 `configs/robots/jicheng.yaml` 中设置 `historical_rgbd_max_age_ms: 2500` 和 `odom_history_s: 5`。桥接与下游读取使用同一个帧龄上限。建图使用 `rgbd.pose` 中按彩色图时间戳查询的底盘与相机 TF，以及该时刻附近的里程计。启动时需先积累历史数据，缺少对应位姿的图像会被丢弃。
+
+`jicheng` 的 `get_pose()` 使用独立的 `tf.live` 消息（10 Hz），规划用的相机外参也从该消息读取。底盘和相机安装姿态分别检查 TF 源时间戳，超过 500 ms 或超前超过 100 ms 时对应查询失败。历史图像的位姿不参与实时查询。
 
 ### L5 HTTP 检索
 
@@ -277,7 +290,7 @@ bash robot.sh down
 - **两个数据库文件**：L3 在线运行时分别写入 `object.db` 的物体和 `snapshot.db` 的抓拍；L4 重规划时从 `object.db` 读取当前 3D 包围盒，直接从 L2 获取当前栅格与相机参数，随后把锚点计划写入 `snapshot.db`。RGB/深度文件保存在 `snapshots/`。
 - **统一配置入口**：`configs/falhv2.yaml` 选择机器人、L2～L5 文件、共享运行路径及可视化刷新间隔。层文件相对总配置所在目录定位；数据与输出仍相对 `FALHV2_HOME` 指定的运行根目录（默认源码目录）。CLI 的 `--config` 优先于 `FALHV2_CONFIG`，启动脚本也接受 `FALHV2_CONFIG`。五层架构入口和旧离线 CLI 均默认通过 `falhv2.config.load_config` 加载总配置；旧离线任务的 Python 配置仍由其独立入口读取。`falhv2/resources/configs` 指向同一套配置，供安装包读取。
 - **L2 与机器人边界**：`L2_robot_adapter.yaml` 保存 IPC 控制与传感流地址、同步和新鲜度阈值；`robots/realman.yaml` 只保存 RealMan 的 ROS2 环境、话题、坐标系、底盘与相机深度单位。L2 用 ZMQ IPC 控制 socket（REQ/ROUTER，msgpack，协议版本 2）及 PUB/SUB 数据流；L3/L4 通过统一适配接口访问。
-- **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，图像到达时距主机 Unix 时间不超过 500 ms（未来偏差最多 100 ms）。ZMQ 元数据记录各源时间戳与偏差；RPC 默认拒绝超过 2 秒的 RGB-D/位姿及超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
+- **ROS2 时间契约**：RealMan L2 以 RGB 时间戳查询相机与底盘 TF；默认要求 RGB/深度相差不超过 15 ms、里程计相差不超过 100 ms，未来偏差最多 100 ms。`realman` 图像帧龄上限为 500 ms，RPC 默认拒绝超过 2 秒的遥测。`jicheng` 允许 2500 ms 历史图像，实时 TF 单独检查。ZMQ 元数据记录各源时间戳与偏差。RPC 默认拒绝超过 30 秒未收到真实 `/map` 更新的栅格。桥接栅格心跳不会重置源更新时间。这些通用门槛在 `L2_robot_adapter.yaml` 配置，要求 ROS 时间戳与主机 Unix 时钟同步。
 - **L3/L4/L5 所属配置**。双库及抓拍策略在 `L3_map_maintainer.yaml`，规划、检索和导航在 `L4_capabilities.yaml`。`L5_agent.yaml` 中 `http.enabled` 控制 HTTP 服务，顶层 `enabled: false` 保留给 Agent。实例建图参数在 `L3_map_maintainer.yaml` 的 `object_map` 段。
 - **锚点观察阈值**。在 [L4_capabilities.yaml](configs/L4_capabilities.yaml) 的 `plan-anchors` 下设置光心到物体中心的距离范围（`min_distance_m`、`max_distance_m`）、最低入镜比例（`min_in_frame_fraction`）、最少可见像素（`min_visible_pixels`）和最低观察得分（`min_observation_score`）。运行 `falhv2 plan-anchors` 时使用这五项配置，L2 提供实时相机内参和安装姿态。修改配置后，已有计划保持不变，重新规划时才应用新值。
 - **续建库**：实例建图插件把跟踪器状态另存为 `data/maps/object_map/checkpoint.sqlite3`。`object.db` 保存当前无类别 3D 包围盒。

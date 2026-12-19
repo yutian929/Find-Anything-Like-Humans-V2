@@ -8,7 +8,7 @@ logfile=.run/robot-adapter.log
 
 find_python() {
   if [[ -n "${FALHV2_PYTHON:-}" && -x "$FALHV2_PYTHON" ]]; then echo "$FALHV2_PYTHON"; return; fi
-  for cand in     "$HOME/miniconda3/envs/falhv2/bin/python"     "$HOME/anaconda3/envs/falhv2/bin/python"     "$(command -v python 2>/dev/null || true)"     "$(command -v python3 2>/dev/null || true)"; do
+  for cand in     "$HOME/miniconda3/envs/falhv2/bin/python"     "$HOME/user_apps/miniconda3/envs/falhv2/bin/python"     "$HOME/anaconda3/envs/falhv2/bin/python"     "$(command -v python 2>/dev/null || true)"     "$(command -v python3 2>/dev/null || true)"; do
     if [[ -n "$cand" && -x "$cand" ]] && "$cand" -c "import falhv2" 2>/dev/null; then
       echo "$cand"; return
     fi
@@ -44,7 +44,15 @@ case "$action" in
       robot=$("$PYTHON_BIN" -c 'import sys; from falhv2.config import load_config; print(load_config(sys.argv[1]).robot)' "$CONFIG_PATH")
     fi
     "$PYTHON_BIN" -c 'import sys; from falhv2.config import load_config; load_config(sys.argv[1], robot_override=sys.argv[2])' "$CONFIG_PATH" "$robot"
-    if active; then echo "robot adapter already running (pid $(cat "$pidfile"))"; exit 0; fi
+    if active; then
+      current=$(cat "$namefile" 2>/dev/null || echo unknown)
+      if [[ "$current" != "$robot" ]]; then
+        echo "robot adapter $current is running. Stop it before switching to $robot." >&2
+        exit 1
+      fi
+      echo "robot adapter $current already running (pid $(cat "$pidfile"))"
+      exit 0
+    fi
     nohup "$PYTHON_BIN" -m falhv2.robot_adapter.service "$robot" --config "$CONFIG_PATH" > "$logfile" 2>&1 < /dev/null &
     echo $! > "$pidfile"
     echo "$robot" > "$namefile"
