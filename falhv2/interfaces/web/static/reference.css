@@ -1,0 +1,75 @@
+*{box-sizing:border-box}
+:root{--ink:#172c38;--muted:#587080;--line:#dce4e8;--teal:#00766d;--pale:#e0f5ef}
+body{margin:0;color:var(--ink);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;background:#f3f6f8}
+[hidden]{display:none!important}
+.wrap{max-width:1216px;margin:auto;padding:0 24px}
+header{background:white;border-bottom:1px solid var(--line)}
+header .row{height:68px;font-size:17px}
+.row,button,.logo{display:flex;align-items:center;gap:10px}
+.push{margin-left:auto}
+.logo{background:var(--teal);border-radius:10px;padding:5px;color:white}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.logo svg{width:26px;height:26px}
+.divider{height:18px;border-left:1px solid #cbd6dc;margin:0 7px}
+h1,h2,h3,p{margin:0}
+h1,h2{font-size:17px}
+#connection{color:var(--teal);font-size:13px}
+main.wrap{display:grid;grid-template-columns:minmax(0,1fr) 334px;gap:16px 20px;padding-block:24px 46px}
+.card{background:white;border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #17314304;overflow:hidden}
+.pad{padding:19px 21px}
+.editor,.stage,aside{display:flex;flex-direction:column}
+aside{gap:16px;min-width:0}
+aside section:last-child{flex:auto;display:flex;flex-direction:column}
+.bar{padding:16px 19px}
+button,input{font:inherit;color:inherit;border:1px solid #ccd8de;border-radius:8px;background:white}
+button{padding:8px 13px;justify-content:center;gap:6px;font-weight:550;cursor:pointer;transition:background .15s}
+button:enabled:hover{background:#edf7f6;border-color:var(--teal)}
+button:disabled{opacity:.48;cursor:default}
+.primary{background:var(--teal);color:white;border-color:var(--teal)}
+.primary:enabled:hover{background:#005e57}
+.wide{width:100%;margin-top:16px;min-height:42px}
+.stage{position:relative;flex:1;align-items:center;justify-content:center;min-height:405px;background-color:#162935;background-image:radial-gradient(#2c424e 1px,transparent 1px);background-size:18px 18px}
+#empty{text-align:center;color:#ecf8fa;padding:22px}
+#empty svg{width:64px;height:64px;stroke-width:1.1;color:#71dbc6;margin-bottom:12px}
+#empty p{color:#a9bdc9;font-size:14px}
+h3{font-size:20px}
+canvas{position:absolute;max-width:100%;max-height:100%;touch-action:none;cursor:crosshair}
+.tools{padding:14px 18px 8px;flex-wrap:wrap;gap:6px}
+.tools button{padding:6px 10px;border-color:transparent}
+button[aria-pressed=true]{background:var(--pale);color:#006960;border-color:#a4dcd0}
+#neg[aria-pressed=true]{background:#fff0e2;color:#954717;border-color:#f1c797}
+#width{width:84px;accent-color:var(--teal)}
+#help{padding:0 20px 15px}
+small,p,#help{color:var(--muted);font-size:13px}
+label{display:block;margin:15px 0 6px;font-weight:600}
+label small{font-weight:400;margin-left:5px}
+input[type=text],input[type=number]{padding:9px 11px;width:100%;outline-color:var(--teal)}
+input:read-only:not([type=range]){background:#f3f6f8}
+.choices button{flex:1;padding-inline:4px}
+p{margin-top:6px;overflow-wrap:anywhere}
+#match,#rows button,#status{white-space:pre-wrap;overflow-wrap:anywhere}
+#match.warn{color:#a14810}
+#samples,#rows{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+#samples{flex:auto;min-height:40px;max-height:155px;overflow:auto;align-items:center;color:var(--muted);font-size:13px}
+#samples button{position:relative;overflow:hidden;padding:0;background:#203847;border:2px solid var(--teal)}
+#samples img{width:58px;height:58px}
+#samples .negative{border-color:#c6662d}
+#samples span{position:absolute;right:0;top:0;background:#0f1c2ebb;color:white;padding:0 4px}
+#status,.library{grid-column:1/-1}
+#status{padding:11px 16px;border-radius:9px;background:#e1f1ee;color:#075d55}
+#status.error{background:#ffede7;color:#a32e0e}
+#status.busy{background:#deebfb;color:#144b7f}
+.library button{font-size:13px}
+#rows button{max-width:100%;flex-wrap:wrap}
+#path{font:12px/1.6 monospace;margin-top:14px}
+@media(max-width:900px){
+  main.wrap{grid-template-columns:1fr}
+  .wrap{padding-inline:12px}
+  .stage{min-height:clamp(270px,65vw,525px)}
+  .bar,.tools{padding:12px 10px;gap:5px}
+  button{padding:7px;font-size:13px}
+  header .row{gap:6px;font-size:14px}
+  h1,h2{font-size:15px}
+  #connection{font-size:11px}
+  #status{position:sticky;bottom:5px;z-index:1}
+}

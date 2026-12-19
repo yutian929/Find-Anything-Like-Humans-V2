@@ -9,6 +9,7 @@ import logging
 from threading import Thread
 
 from ..config import SearchOptions
+from ..semantics import predefined
 from ..storage.snapshot import _numpy_json
 from ..semantics.search import SnapshotSearch, matched_ids, text_result_method, validate_threshold
 
@@ -57,14 +58,29 @@ def search_response(search, payload, settings=None):
                 options["bilingual_check"] = True
             if settings.evidence_check:
                 options["evidence_check"] = True
-    threshold = validate_threshold(payload.get("threshold", settings.text_threshold))
+    ref = predefined.lookup(payload["text"], search.reference_options)
+    if ref is not None:
+        override = validate_threshold(payload["threshold"]) if "threshold" in payload else None
+        threshold, source = ref.cutoff(settings.predefined_threshold, override)
+        rows, eligible = search.rank_reference(ref, include_absent=include_absent)
+        results = search.reference_matches(rows, threshold)[:top]
+        negative_count = 0 if ref.negatives is None else len(ref.negatives)
+        return {
+            "method": "visual_reference_contrast" if negative_count else "visual_reference_top2",
+            "query_source": "predefined_visual", "negative_count": negative_count,
+            "threshold_source": source,
+            "reference_count": len(ref.features), "reference_query": ref.query,
+            "threshold": threshold, "eligible_count": eligible, "scored_count": len(rows),
+            "matched_ids": matched_ids(results, threshold), "results": results,
+        }
+    threshold = validate_threshold(payload.get("threshold", payload.get("text_threshold", settings.text_threshold)))
     if use_relations and verify_matches and settings.verify_matches:
         from ..semantics.spatial import rank_spatial
         if include_absent or payload.get("use_templates", False):
             raise ValueError("use_relations requires raw text and include_absent=false")
         rows = rank_spatial(search, payload["text"], use_label_vectors=use_label_vectors and settings.use_label_vectors)
     else:
-        rows = search.rank_text(payload["text"], use_templates=use_templates, **options)
+        rows = search.rank_text(payload["text"].strip(), use_templates=use_templates, **options)
     method = text_result_method(search.text_method, rows)
     if use_relations and any("relation" in row for row in rows):
         from ..semantics.spatial import METHOD
@@ -99,7 +115,7 @@ def vector_query_response(search, payload, settings=None, *, exporter=None):
     settings = settings or SearchOptions()
     complete = payload.get("complete_search", settings.complete_search)
     query = {"text": payload["query"], "top": payload.get("top_k", None if complete else 5)}
-    for key in ("threshold", "use_templates", "include_absent", "verify_matches", "use_label_vectors", "use_relations",
+    for key in ("threshold", "text_threshold", "use_templates", "include_absent", "verify_matches", "use_label_vectors", "use_relations",
                 "general_search", "complete_search"):
         if key in payload:
             query[key] = payload[key]

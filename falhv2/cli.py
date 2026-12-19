@@ -23,7 +23,9 @@ Core services & maps:
   map-reset                 Reset object map and checkpoint (--all also clears snapshot.db)
   valen-serve               Start local Valen VLM visual-search server
   dashboard                 Show the running dashboard URL
-  dashboard-serve            Start read-only dual-map web console
+  dashboard-serve           Start read-only dual-map web console
+  reference-serve           Start visual reference collection UI (127.0.0.1:18768)
+  register-reference <query>  Encode and register RGB/mask pairs for an exact query
 
 L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
@@ -156,6 +158,16 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "dashboard-serve":
         from falhv2.interfaces.web.app import main as dashboard_main
         return dashboard_main(["--config", str(cfg_path), *remainder])
+
+    if cmd == "reference-serve":
+        from falhv2.reference_ui import main as reference_main
+        return reference_main(["--config", str(cfg_path), *remainder], prog=f"falhv2 {cmd}")
+
+    if cmd == "register-reference":
+        from falhv2.register_reference import main as register_main
+        if remainder and not remainder[0].startswith("-"):
+            remainder = ["--query", remainder[0], *remainder[1:]]
+        return register_main(["--config", str(cfg_path), *remainder], prog=f"falhv2 {cmd}")
 
     if cmd == "api-serve":
         from falhv2.interfaces.search_api import main as api_main

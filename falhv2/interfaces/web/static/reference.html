@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>参考向量采集 · FALH V2</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/reference.css">
+<script defer src="/reference.js"></script>
+</head>
+<body>
+<svg hidden xmlns="http://www.w3.org/2000/svg">
+  <symbol id="lens" viewBox="0 0 24 24"><path d="M8 5l1.5-2h5L16 5h4a2 2 0 012 2v11a2 2 0 01-2 2H4a2 2 0 01-2-2V7a2 2 0 012-2Z"/><circle cx="12" cy="12" r="4"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></symbol>
+  <symbol id="focus" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4"/><path d="M12 7l5 3v5l-5 3-5-3v-5z"/></symbol>
+</svg>
+<header><div class="wrap row">
+  <div class="logo"><svg><use href="#focus"/></svg></div>
+  <b>FALH V2</b><span class="divider"></span><h1>参考向量采集</h1>
+  <span id="connection" class="push">正在连接</span>
+</div></header>
+<main class="wrap">
+<section class="editor card">
+  <div class="row bar">
+    <h2>目标分割</h2>
+    <span class="push"></span>
+    <button id="uploadBtn"><svg><use href="#upload"/></svg>上传图片</button>
+    <input hidden id="file" type="file" accept="image/png,image/jpeg,image/webp">
+    <button id="camera" class="primary"><svg><use href="#lens"/></svg>相机拍摄</button>
+  </div>
+  <div class="stage" id="stage">
+    <div id="empty">
+      <svg><use href="#focus"/></svg>
+      <h3>从一张目标照片开始</h3>
+      <p>使用机器人相机，或将图片拖到这里</p>
+    </div>
+    <canvas id="canvas" hidden></canvas>
+  </div>
+  <div class="tools row">
+    <button data-mode="auto" aria-pressed="true">点选 / 框选</button>
+    <button data-mode="paint">补画</button>
+    <button data-mode="erase">擦除</button>
+    <input id="width" type="range" min="2" max="65" value="16" aria-label="画笔直径" hidden>
+    <span class="push"></span>
+    <button id="export" title="下载图片和单通道掩码">导出图像对</button>
+    <button id="undo">撤销</button>
+    <button id="clear">清空选区</button>
+  </div>
+  <div id="help">单击目标或拖框自动分割。青色区域为待编码的物体。</div>
+</section>
+<aside>
+  <section class="card pad">
+    <h2>注册设置</h2>
+    <label for="query">检索原文</label>
+    <input type="text" id="query" placeholder="例如 可口可乐" maxlength="512" autocomplete="off">
+    <p id="match">完全匹配，首尾空格也会保留</p>
+    <label for="threshold">类别阈值 <small>可选</small></label>
+    <input type="number" id="threshold" min="-1" max="1" step="any" placeholder="沿用默认值">
+    <label>当前样本</label>
+    <div class="choices row">
+      <button id="pos" aria-pressed="true">正例 · 目标</button>
+      <button id="neg" aria-pressed="false">反例 · 易混物</button>
+    </div>
+    <button id="encode" class="wide primary">生成向量并暂存</button>
+  </section>
+  <section class="card pad">
+    <div class="row"><h2>待保存</h2><small id="counts" class="push"></small></div>
+    <div id="samples"></div>
+    <button id="save" class="wide primary">写入向量库</button>
+  </section>
+</aside>
+<div role="status" id="status">正在读取向量库…</div>
+<section class="card pad library">
+  <div class="row"><h2>已注册名称</h2><small id="total"></small><button class="push" id="refresh">刷新列表</button></div>
+  <div id="rows"></div>
+  <p id="path"></p>
+</section>
+</main>
+</body></html>

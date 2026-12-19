@@ -25,7 +25,8 @@ def _arguments(path, data):
     query = data.get("query")
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 512:
         raise ValueError("query must contain 1 to 512 characters")
-    data["query"] = query.strip()
+    # Keep the original vector key until the exact reference lookup has run.
+    data["query"] = query if path == "/v1/vector-search" else query.strip()
     data["query"].encode("utf-8")  # Reject unpaired JSON surrogates before dispatch.
     data.setdefault("export", False)
     for key in ("export", "use_templates", "include_absent", "include_candidates"):

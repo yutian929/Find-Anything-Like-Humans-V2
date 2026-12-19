@@ -13,9 +13,12 @@ def query_vectors(config: dict, query: str, *, top_k: int | None = None,
     endpoint = str(config.get("endpoint", "http://127.0.0.1:18761/v1/vector_query"))
     limit = config.get("default_top_k") if top_k is None else top_k
     payload = {"query": query,
-               "threshold": float(config.get("default_threshold", 0.10) if threshold is None else threshold),
                "use_templates": bool(use_templates), "include_absent": bool(include_absent),
                "include_candidates": bool(include_candidates), "export": bool(export)}
+    if threshold is None:
+        payload["text_threshold"] = float(config.get("default_threshold", 0.10))
+    else:
+        payload["threshold"] = float(threshold)
     if limit is not None:
         if type(limit) is not int or limit < 1:
             raise ValueError("top_k must be a positive integer")

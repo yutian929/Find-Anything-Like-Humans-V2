@@ -40,8 +40,8 @@ def main(argv=None):
             complete_search=settings.complete_search,
             evidence_check=settings.evidence_check,
             bilingual_check=settings.bilingual_check,
-            threshold=args.threshold if args.threshold is not None else (
-                settings.text_threshold if settings.complete_search else None),
+            threshold=args.threshold, text_threshold=settings.text_threshold,
+            predefined_threshold=settings.predefined_threshold,
             include_absent=settings.include_absent if args.include_absent is None else args.include_absent,
             general_search=settings.general_search,
             verify_matches=settings.verify_matches, use_label_vectors=settings.use_label_vectors,

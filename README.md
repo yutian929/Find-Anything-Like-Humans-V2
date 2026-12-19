@@ -220,6 +220,8 @@ cd /home/realman/ssd/l2_ros2_recording/replay_l2
 
 ### 4. 常用命令
 
+使用预定义视觉检索时，可先按[参考向量采集和注册说明](docs/falhv2/predefined_vector_search.md)准备样本。
+
 向量、快照和即时检索 CLI 默认分别导出到 `outputs/searches/vector/`、`outputs/searches/visual/` 和 `outputs/searches/instant/`。三条命令都可加 `--no-export`。向量检索只为过阈值且有代表图的实例导出标注，照片上标有拍摄时间。
 
 ```bash
@@ -234,6 +236,12 @@ falhv2 plan-anchors
 
 # 查看所有锚点视角及快照新鲜度（fresh / stale / unvisited）
 falhv2 list-anchors
+
+# 按需启动参考向量采集网页，默认 http://127.0.0.1:18768/，Ctrl+C 退出
+falhv2 reference-serve
+
+# 已有 RGB 图片和二值掩码时可直接离线注册
+falhv2 register-reference "蓝色马克杯" --pair cup.png cup-mask.png
 
 # 查询当前物体地图的语义向量（由 map-daemon 提供）
 falhv2 vector-search "蓝色马克杯"

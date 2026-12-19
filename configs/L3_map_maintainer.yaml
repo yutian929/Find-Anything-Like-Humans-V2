@@ -171,6 +171,7 @@ object_map:
     depth_range_m: [0.1, 7.0]  # Common color scale for both depth views
 
   semantic_search:
+    predefined_threshold: 0.90  # Visual references only. Query > registered category > this default.
     bilingual_check: true  # Chinese query checks include evidence_check.
     verify_bottle_crops: true  # Recheck ambiguous bottle matches against saved RGB evidence on demand.
     verify_object_crops: true  # Verify small subtypes and weak detector labels using local RGB crops.

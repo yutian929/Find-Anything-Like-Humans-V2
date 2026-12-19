@@ -68,6 +68,11 @@ class SearchOptions:
     bilingual_check: bool = False
     verify_bottle_crops: bool = False
     verify_object_crops: bool = False
+    predefined_threshold: float = 0.90
+
+    def __post_init__(self):
+        if type(self.predefined_threshold) not in (int, float) or not -1 <= self.predefined_threshold <= 1:
+            raise ValueError("semantic_search.predefined_threshold must be a number between -1 and 1")
 
 
 @dataclass(frozen=True)

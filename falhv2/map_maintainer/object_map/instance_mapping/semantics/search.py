@@ -11,7 +11,8 @@ from weakref import ref
 
 import numpy as np
 
-from . import bilingual, consistency, evidence, general, verify
+from . import bilingual, consistency, evidence, general, predefined, verify
+from ..config import SearchOptions
 from ..storage.snapshot import REFERENCE_SAMPLING
 from ..mapping.planar_motion import published_cloud
 
@@ -138,6 +139,7 @@ class RankedSearch:
         self.text_method = CONFIDENCE_ADJUSTED_TOP_TWO
         self.index = SearchIndex((), {}, {}, {})
         self.crop_check = None
+        self.reference_options = None
 
     def resolve_settings(self, settings):
         """Apply the defaults calibrated for this map's stored references."""
@@ -181,6 +183,39 @@ class RankedSearch:
                     self._text_cache.popitem(last=False)
             self._text_cache.move_to_end(key)
             return self._text_cache[key]
+
+    def rank_reference(self, ref, *, include_absent=False):
+        # Pin one published index throughout a query, even if mapping advances.
+        index = self.index
+        instances = self._eligible(index, include_absent)
+        rows = []
+        for instance in instances:
+            views = index.features.get(instance["id"])
+            if views is None or not len(views):
+                continue
+            if views.shape[1] != ref.features.shape[1]:
+                raise ValueError("Visual reference dimension differs from the map")
+            best = (views @ ref.features.T).max(axis=1)
+            score = _view_score(best, min(2, len(best)))
+            row = {key: instance[key] for key in _RESULT_FIELDS}
+            if "articulation" in instance:
+                row["articulation"] = instance["articulation"]
+            row["score"] = score
+            if ref.negatives is not None:
+                # Apply the same support rule to both banks. One accidental peak
+                # should not decide a close match against a known distractor.
+                other = (views @ ref.negatives.T).max(axis=1)
+                negative = _view_score(other, min(2, len(other)))
+                row["negative_score"] = negative
+                row["reference_margin"] = .5 * ((score - negative) + float(best.mean() - other.mean()))
+            rows.append(row)
+        rows.sort(key=lambda row: (-row["score"], row["id"]))
+        return rows, len(instances)
+
+    @staticmethod
+    def reference_matches(rows, cutoff):
+        return [row for row in rows if row["score"] > cutoff
+                and ("reference_margin" not in row or row["reference_margin"] > 0)]
 
     def _rank(self, instances, index, query, include_unscored, *, detail_query=None, collect_mean=False):
         matches = []
@@ -307,12 +342,14 @@ class SnapshotSearch(RankedSearch):
         sampled = snapshot.get("semantic_reference_sampling") == REFERENCE_SAMPLING
 
         summary = self.directory / "summary.json"
-        if verify_matches and sampled and summary.is_file():
+        if summary.is_file():
             setup = json.loads(summary.read_text(encoding="utf-8"))
             primary = setup.get("textregion") or {}
             detail = setup.get("textregion_detail") or {}
             dual = detail.get("enabled", bool(detail.get("model"))) or primary.get("detail_model")
-            self.verification = not dual and Path(primary.get("model") or "").name == verify.MODEL
+            self.reference_options = primary
+            self.verification = (verify_matches and sampled and not dual
+                                 and Path(primary.get("model") or "").name == verify.MODEL)
         samples = {}
         instances = tuple(snapshot["instances"])
         features = {}
@@ -385,6 +422,7 @@ class LiveSearch(RankedSearch):
     def __init__(self, encoder, *, verify_matches=True, use_label_vectors=True):
         super().__init__(use_label_vectors=use_label_vectors)
         self.encoder = encoder
+        self.reference_options = getattr(encoder, "options", None)
         self._published_directions = {}
         model = getattr(getattr(encoder, "options", None), "model", None)
         detail = getattr(encoder, "detail_options", None)
@@ -455,7 +493,8 @@ class LiveSearch(RankedSearch):
 
 def query_snapshot(map_dir, text, *, top=None, include_absent=False, device="cuda", use_templates=None,
                    verify_matches=True, use_label_vectors=True, general_search=False,
-                   complete_search=False, evidence_check=False, bilingual_check=False, threshold=None):
+                   complete_search=False, evidence_check=False, bilingual_check=False, threshold=None,
+                   predefined_threshold=SearchOptions.predefined_threshold, text_threshold=None):
     """Rank instances by their best supported text matches."""
     validate_query_text(text)
     if top is None and not complete_search:
@@ -463,10 +502,17 @@ def query_snapshot(map_dir, text, *, top=None, include_absent=False, device="cud
     if top is not None and (type(top) is not int or top < 1):
         raise ValueError("top must be a positive integer")
     search = SnapshotSearch(map_dir, device=device, verify_matches=verify_matches, use_label_vectors=use_label_vectors)
+    ref = predefined.lookup(text, search.reference_options)
+    if ref is not None:
+        cutoff, _ = ref.cutoff(predefined_threshold, threshold)
+        rows, _ = search.rank_reference(ref, include_absent=include_absent)
+        return search.reference_matches(rows, cutoff)[:top]
     rows = search.rank_text(text, include_absent=include_absent, use_templates=use_templates,
                             general_search=general_search, complete_search=complete_search,
                             evidence_check=evidence_check, bilingual_check=bilingual_check)
     if complete_search or threshold is not None:
+        if threshold is None:
+            threshold = text_threshold
         cutoff = validate_threshold(.10 if threshold is None else threshold)
         rows = [r for r in rows if r["score"] is not None and r["score"] > cutoff]
     return rows[:top]
