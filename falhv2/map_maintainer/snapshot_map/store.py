@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import replace
 import fcntl
 import hashlib
 import json
@@ -16,7 +16,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 import uuid
 
 import cv2
@@ -292,7 +292,9 @@ class SnapshotMapStore:
         self._signal_anchor_plan_change()
         # Best-effort cleanup of old plan_r* directories outside DB transaction
         for child in self.snapshots_dir.glob("plan_r*"):
-            if child.name != f"plan_r{new_rev:04d}":
+            # Another publisher may already be writing a newer generation.
+            suffix = child.name.removeprefix("plan_r")
+            if suffix.isdigit() and int(suffix) < new_rev:
                 shutil.rmtree(child, ignore_errors=True)
 
         return {
@@ -302,6 +304,78 @@ class SnapshotMapStore:
             "photo_count": int(plan_result.get("photo_count", 0)),
             "inherited_views": inherited_count,
         }
+
+    @staticmethod
+    def _validated_frame(frame: RGBDFrame) -> RGBDFrame:
+        if frame.T_map_base is None:
+            raise ValueError("RGBDFrame requires T_map_base to record an anchor snapshot")
+        T_base = as_rigid_transform(frame.T_map_base, "T_map_base")
+        T_cam = as_rigid_transform(frame.T_map_camera, "T_map_camera")
+
+        rgb = np.asarray(frame.rgb, dtype=np.uint8)
+        depth = np.asarray(frame.depth_m, dtype=np.float32)
+        h, w = int(frame.intrinsics.height), int(frame.intrinsics.width)
+        if rgb.shape != (h, w, 3) or depth.shape != (h, w):
+            raise ValueError(f"Frame array shape mismatch against intrinsics {w}x{h}")
+        if not np.any(np.isfinite(depth) & (depth > 0.0)):
+            raise ValueError("Depth image contains no positive finite values")
+        return replace(frame, rgb=rgb, depth_m=depth, T_map_base=T_base, T_map_camera=T_cam)
+
+    def record_manual_snapshot(
+        self, frame: RGBDFrame, grid: dict[str, Any], *,
+        radius_m: float = 0.25, yaw_tol_deg: float = 10.0,
+        new_station: bool = False, station: int | None = None, dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Save a real exposure, keeping its measured transforms even when grouped."""
+        from .manual import append_view, match_pose, read_plan, validate_options
+
+        validate_options(radius_m, yaw_tol_deg, new_station, station)
+        if not grid or not grid.get("map_id") or not grid.get("content_sha256") or "revision" not in grid:
+            raise ValueError("Live grid or map identity unavailable")
+        if frame.map_id != grid["map_id"]:
+            raise ValueError("RGB-D frame and live grid belong to different maps")
+        frame = self._validated_frame(frame)
+        pose = base_xy_yaw_from_transform(frame.T_map_base)
+        revision, views = 0, []
+        token = self.anchor_plan_change_token()
+        if self.snapshot_path.is_file():
+            with closing(self._connect_ro()) as conn:
+                conn.execute("BEGIN")
+                revision, views = read_plan(conn, grid)
+        target = match_pose(views, pose, radius_m=radius_m, yaw_tol_deg=yaw_tol_deg,
+                            new_station=new_station, station=station)
+        changed = target.action != "refresh"
+        plan_rev = revision + int(changed)
+        result = {
+            "status": "dry_run" if dry_run else "ok", "action": target.action,
+            "station_index": target.station_index, "yaw_index": target.yaw_index,
+            "position": list(target.position), "yaw_deg": round(math.degrees(target.yaw_rad), 2),
+            "measured_pose": {"x": pose[0], "y": pose[1], "yaw_deg": round(math.degrees(pose[2]), 2)},
+            "nearest_station_index": target.closest_station, "nearest_distance_m": target.distance_m,
+            "nearest_yaw_error_deg": target.yaw_error_deg,
+            "map_id": frame.map_id, "plan_revision": plan_rev, "timestamp_ns": int(frame.timestamp_ns),
+        }
+        if dry_run:
+            return result
+
+        if not self.snapshot_path.is_file():
+            self.ensure_initialized()
+
+        def extend(conn):
+            # Do not insert a view selected against a plan that changed during PNG encoding.
+            if self.anchor_plan_change_token() != token or read_plan(conn, grid)[0] != revision:
+                raise RuntimeError("Anchor plan changed during capture. Run snap again.")
+            append_view(conn, target, grid, plan_rev)
+
+        slot = self._save_snapshot(
+            target.station_index, target.yaw_index, "manual-" + uuid.uuid4().hex, frame, plan_rev,
+            simulated=False, before_insert=extend if changed else None, accept_identical=True,
+        )
+        if slot not in ("first", "last"):
+            raise RuntimeError(f"Snapshot not saved ({slot}). Run snap again.")
+        if changed:
+            self._signal_anchor_plan_change()
+        return {**result, "slot": slot}
 
     def record_snapshot(
         self,
@@ -317,19 +391,8 @@ class SnapshotMapStore:
         """Validate pose tolerance, write immutable snapshot files, and atomically update SQLite."""
         if not isinstance(visit_id, str) or not visit_id.strip():
             raise ValueError("visit_id must be a nonempty string")
-        if frame.T_map_base is None:
-            raise ValueError("RGBDFrame requires T_map_base to record an anchor snapshot")
-        T_base = as_rigid_transform(frame.T_map_base, "T_map_base")
-        T_cam = as_rigid_transform(frame.T_map_camera, "T_map_camera")
-        bx, by, byaw = base_xy_yaw_from_transform(T_base)
-
-        rgb = np.asarray(frame.rgb, dtype=np.uint8)
-        depth = np.asarray(frame.depth_m, dtype=np.float32)
-        h, w = int(frame.intrinsics.height), int(frame.intrinsics.width)
-        if rgb.shape != (h, w, 3) or depth.shape != (h, w):
-            raise ValueError(f"Frame array shape mismatch against intrinsics {w}x{h}")
-        if not np.any(np.isfinite(depth) & (depth > 0.0)):
-            raise ValueError("Depth image contains no positive finite values")
+        frame = self._validated_frame(frame)
+        bx, by, byaw = base_xy_yaw_from_transform(frame.T_map_base)
 
         with closing(self._connect_ro()) as ro:
             plan_map = ro.execute("SELECT map_id FROM snapshot_meta WHERE id=1").fetchone()
@@ -355,6 +418,13 @@ class SnapshotMapStore:
                 return "same_visit"
             plan_rev = int(view["plan_revision"])
 
+        return self._save_snapshot(station_index, yaw_index, visit_id, frame, plan_rev, simulated=simulated)
+
+    def _save_snapshot(
+        self, station_index: int, yaw_index: int, visit_id: str, frame: RGBDFrame,
+        plan_rev: int, *, simulated: bool, accept_identical: bool = False,
+        before_insert: Callable[[sqlite3.Connection], None] | None = None,
+    ) -> str:
         # Encode files into an immutable generation directory BEFORE taking the write lock
         gen_name = f"gen_{int(frame.timestamp_ns)}_{uuid.uuid4().hex[:8]}"
         rel_dir = Path(f"plan_r{plan_rev:04d}") / f"station_{int(station_index):04d}" / f"yaw_{int(yaw_index):03d}" / gen_name
@@ -363,20 +433,20 @@ class SnapshotMapStore:
         rgb_path = abs_dir / "rgb.png"
         depth_path = abs_dir / "depth_m.npy"
         try:
-            ok, png_buf = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            ok, png_buf = cv2.imencode(".png", cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR))
             if not ok:
                 raise OSError("Failed to encode RGB PNG")
             png_bytes = png_buf.tobytes()
             rgb_path.write_bytes(png_bytes)
-            np.save(depth_path, depth, allow_pickle=False)
+            np.save(depth_path, frame.depth_m, allow_pickle=False)
             rgb_sha = hashlib.sha256(png_bytes).hexdigest()
         except Exception:
             shutil.rmtree(abs_dir, ignore_errors=True)
             raise
 
         intr_json = json.dumps(frame.intrinsics.to_dict())
-        t_cam_json = json.dumps(T_cam.tolist())
-        t_base_json = json.dumps(T_base.tolist())
+        t_cam_json = json.dumps(frame.T_map_camera.tolist())
+        t_base_json = json.dumps(frame.T_map_base.tolist())
         now = time.time_ns()
         obsolete_dir: Path | None = None
 
@@ -384,6 +454,8 @@ class SnapshotMapStore:
             with closing(self._connect_rw()) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    if before_insert is not None:
+                        before_insert(conn)
                     cur_view = conn.execute(
                         "SELECT * FROM anchor_views WHERE station_index = ? AND yaw_index = ?",
                         (int(station_index), int(yaw_index)),
@@ -407,6 +479,12 @@ class SnapshotMapStore:
                         if int(frame.timestamp_ns) <= int(latest_row["timestamp_ns"]):
                             conn.execute("ROLLBACK")
                             shutil.rmtree(abs_dir, ignore_errors=True)
+                            # The L3 subscriber can win the race for this exact exposure.
+                            if (accept_identical and cur_view["status"] == "fresh"
+                                    and latest_row["timestamp_ns"] == frame.timestamp_ns
+                                    and latest_row["frame_id"] == frame.frame_id
+                                    and latest_row["rgb_sha256"] == rgb_sha):
+                                return str(latest_row["slot"])
                             return "stale_frame"
                         if (
                             cur_view["status"] == "fresh"

@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
+import sqlite3
 import sys
 from urllib.parse import urlparse
 
@@ -29,6 +30,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("live-map", help="Read current L2 grid and camera calibration")
 
+    p_save = sub.add_parser("save-frame", help="Save a new synchronized L2 RGB-D frame and poses",
+                            description="Save one live exposure, depth, calibration and poses in a new directory.")
+    p_save.add_argument("-o", "--output-dir", type=Path, help="Parent directory (default: outputs/frames)")
+    p_save.add_argument("--frame-timeout-s", type=float, default=5.0, help="Wait for a new exposure (default 5 s, max 30)")
+
     p_vserve = sub.add_parser("valen-serve", help="Run persistent Native CUDA Valen /v1/decisions server (use in conda env `falhv2`)")
     p_vserve.add_argument("--host")
     p_vserve.add_argument("--port", type=int)
@@ -41,8 +47,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--selection-time-limit-s", type=float, default=None)
     p_plan.add_argument("--no-export", action="store_true")
 
+    snap = sub.add_parser("snap", allow_abbrev=False,
+                          help="Save a live RGB-D snapshot at the current base pose",
+                          description="Stop the robot, then capture here. No motion commands are sent.")
+    snap.add_argument("--radius-m", type=float, default=0.25,
+                      help="Group with the nearest station within this distance in metres (default 0.25)")
+    snap.add_argument("--yaw-tol-deg", type=float, default=10.0,
+                      help="Refresh the closest heading within this angle, otherwise add one (default 10)")
+    group = snap.add_mutually_exclusive_group()
+    group.add_argument("--new", "--new-station", action="store_true", help="Always start a new station")
+    group.add_argument("--station", type=int, help="Require this station within --radius-m")
+    snap.add_argument("--dry-run", action="store_true", help="Preview grouping without writing the map")
+    snap.add_argument("--frame-timeout-s", type=float, default=5.0,
+                      help="Wait for an exposure taken after the command (default 5 s, max 30)")
+
     p_list = sub.add_parser("list-anchors", help="List planned anchor views and freshness status (unvisited/fresh/stale)")
     p_list.add_argument("--status", choices=("unvisited", "fresh", "stale"), default=None)
+    p_list.add_argument("--station", type=int, help="Show only this station's headings")
 
     patrol = sub.add_parser("patrol-anchors", allow_abbrev=False,
                             help="Visit all or pending planned views in grid-distance order",
@@ -157,6 +178,19 @@ def main(argv: list[str] | None = None) -> int:
             batch_max_tokens=int(valen.get("batch_max_tokens", 32768)),
         )
 
+    if cmd == "save-frame":
+        from .save_frame import save_frame
+
+        try:
+            result = save_frame(load_config(args.config), output_dir=args.output_dir,
+                                frame_timeout_s=args.frame_timeout_s)
+        except TimeoutError as exc:
+            result = {"status": "frame_unavailable", "error": str(exc)}
+        except (OSError, ValueError, RuntimeError) as exc:
+            result = {"status": "error", "error": str(exc)}
+        _print_json(result)
+        return 0 if result["status"] == "ok" else 1
+
     toolkit = CapabilityRegistry(args.config)
 
     if cmd == "status":
@@ -171,8 +205,30 @@ def main(argv: list[str] | None = None) -> int:
                 export_artifacts=not args.no_export,
             )
         )
+    elif cmd == "snap":
+        from falhv2.robot_adapter.stream import capture_rgbd_pose
+        from falhv2.map_maintainer.snapshot_map.manual import validate_options
+
+        try:
+            if toolkit.replaying:
+                raise ValueError("snap requires a live L2 session")
+            validate_options(args.radius_m, args.yaw_tol_deg, args.new, args.station)
+            grid = toolkit.robot_client.get_occupancy_grid()
+            frame, _, _ = capture_rgbd_pose(toolkit.system_config.l2, timeout_s=args.frame_timeout_s)
+            result = toolkit.snapshots.record_manual_snapshot(
+                frame, grid, radius_m=args.radius_m, yaw_tol_deg=args.yaw_tol_deg,
+                new_station=args.new, station=args.station, dry_run=args.dry_run,
+            )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            _print_json({"status": "error", "error": str(exc)})
+            return 1
+        _print_json(result)
     elif cmd == "list-anchors":
-        _print_json(toolkit.list_anchors(status_filter=args.status))
+        result = toolkit.list_anchors(status_filter=args.status)
+        if args.station is not None:
+            result["views"] = [v for v in result["views"] if v["station_index"] == args.station]
+            result["count"] = len(result["views"])
+        _print_json(result)
     elif cmd == "patrol-anchors":
         from .patrol import patrol_anchors
 

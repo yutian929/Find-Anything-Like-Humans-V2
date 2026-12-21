@@ -14,6 +14,19 @@ from falhv2.robot_adapter.models import CameraIntrinsics, GridData, RGBDFrame, a
 
 def latest_rgbd_pose(l2: dict, *, timeout_s: float = 2.0) -> RGBDFrame:
     """Wait for one fresh synchronized exposure on a private L2 subscription."""
+    frame, _ = _latest_rgbd_message(l2, timeout_s=timeout_s)
+    return frame
+
+
+def capture_rgbd_pose(l2: dict, *, timeout_s: float = 5.0) -> tuple[RGBDFrame, dict, np.ndarray]:
+    """Keep the selected exposure's L2 metadata and original Z16 samples for export."""
+    frame, parts = _latest_rgbd_message(l2, timeout_s=timeout_s, not_before_ns=time.time_ns())
+    meta = msgpack.unpackb(parts[1], raw=False)
+    depth_z16 = np.frombuffer(parts[3], dtype="<u2").reshape(frame.depth_m.shape)
+    return frame, meta, depth_z16
+
+
+def _latest_rgbd_message(l2: dict, *, timeout_s: float, not_before_ns: int = 0) -> tuple[RGBDFrame, list[bytes]]:
     if type(timeout_s) not in (int, float) or not 0 < timeout_s <= 30:
         raise ValueError("frame_timeout_s must be in (0, 30]")
     deadline = time.monotonic() + timeout_s
@@ -31,16 +44,19 @@ def latest_rgbd_pose(l2: dict, *, timeout_s: float = 2.0) -> RGBDFrame:
             # Drain queued multipart messages without chasing a continuous producer.
             for _ in range(4):
                 try:
-                    frame = decode_rgbd_pose(socket.recv_multipart(flags=zmq.NOBLOCK))
+                    parts = socket.recv_multipart(flags=zmq.NOBLOCK)
+                    frame = decode_rgbd_pose(parts)
                 except zmq.Again:
                     break
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
-                if (-max_future <= time.time_ns() - frame.timestamp_ns <= max_age
+                if (frame.timestamp_ns >= not_before_ns
+                        and -max_future <= time.time_ns() - frame.timestamp_ns <= max_age
                         and (latest is None or frame.timestamp_ns > latest.timestamp_ns)):
                     latest = frame
+                    latest_parts = parts
             if latest is not None and time.time_ns() - latest.timestamp_ns <= max_age:
-                return latest
+                return latest, latest_parts
     raise TimeoutError("No fresh L2 rgbd.pose frame with synchronized depth and pose")
 
 

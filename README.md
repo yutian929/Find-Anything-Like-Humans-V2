@@ -250,6 +250,9 @@ falhv2 dashboard
 # 基于当前 2D 栅格与 3D 物体规划观察锚点
 falhv2 plan-anchors
 
+# 遥控到位停稳后手动拍一张，原地转向后可再次执行
+falhv2 snap
+
 # 查看所有锚点视角及快照新鲜度（fresh / stale / unvisited）
 falhv2 list-anchors
 
@@ -266,6 +269,9 @@ falhv2 instant-search "蓝色马克杯" --no-export
 # 查询当前机器人位姿
 falhv2 pose
 
+# 保存一帧实时 RGB-D、相机标定和曝光时刻的位姿
+falhv2 save-frame
+
 # 导航到指定锚点（先 --dry-run 校验，去掉 --dry-run 发送真实导航目标）
 falhv2 navigate --station 0 --yaw 0 --dry-run
 
@@ -276,6 +282,37 @@ falhv2 map-reset
 # L5 自然语言指令入口（接入 LLM 后可用，当前提示未配置）
 falhv2 cmd "帮我找蓝色马克杯"
 ```
+
+#### 手动设置锚点快照
+
+在真机上停稳，执行 `falhv2 snap`，保持静止直到命令返回。它等待命令发出后曝光的同步 RGB-D 帧，默认最多等 5 秒，可用 `--frame-timeout-s 10` 调整。需要在线的 L2 定位、相机和栅格。命令不会移动机器人，空快照库也可直接开始采集。
+
+| 操作 | 命令 |
+| --- | --- |
+| 先看会归到哪个锚点和方向，不写入 | `falhv2 snap --dry-run` |
+| 按默认阈值保存 | `falhv2 snap` |
+| 在 40 厘米内归并，方向差 15° 以内算同向 | `falhv2 snap --radius-m 0.40 --yaw-tol-deg 15` |
+| 强制在当前坐标新建锚点 | `falhv2 snap --new` |
+| 只允许归入指定锚点，超出半径则报错 | `falhv2 snap --station 42 --radius-m 0.40` |
+| 查看该锚点下已拍摄的有效方向 | `falhv2 list-anchors --station 42 --status fresh` |
+
+将示例中的 42 换成返回的 `station_index`。默认先按底盘在地图中的平面位置选最近锚点，25 厘米内沿用该点，超出则新建（`new_station`）。在选定锚点内，按最短圆周角差匹配航向，10° 以内更新原方向（`refresh`），其余新增方向（`new_yaw`）。`yaw_index` 是方向编号，角度见 `yaw_deg`。归并保留锚点原坐标，快照保留曝光时真实的底盘和相机位姿。
+
+结果直接进入当前 `snapshot.db`，可供地图界面和快照检索使用。每个方向保留首次和最新两张，L3 仍按原配置自动更新最新一张。重新执行 `plan-anchors` 会替换计划，未被新计划继承的手动视角也会移除。
+
+#### 保存当前 RGB-D 帧
+
+在运行 L2 的机器人上执行 `falhv2 save-frame`。每次在 `outputs/frames/` 下新建一个带拍摄时间的目录，终端 JSON 的 `directory` 给出绝对路径。用 `falhv2 save-frame -o ~/ke2/datasets` 可指定父目录。命令等候采集请求之后曝光的同步帧，默认最多等 5 秒，可用 `--frame-timeout-s 10` 调整。回放会话或超时会返回非零退出码。采集不移动机器人，也不读写双地图数据库。
+
+| 文件 | 内容 |
+| --- | --- |
+| `rgb.png` | L2 输出的无损彩色图，与深度图像素对齐 |
+| `depth.png` | L2 的原始 16 位深度值，乘以 `meta.json` 中的 `depth_scale_m` 得到米，0 表示无效 |
+| `depth_m.npy` | 同一深度图的 float32 米制数组，可用 `np.load("depth_m.npy", allow_pickle=False)` 读取 |
+| `depth_preview.png` | 0 至 5 米的伪彩色预览，无效像素为黑色，仅供查看 |
+| `meta.json` | 纳秒时间戳、地图标识、相机内参、同步信息、速度和位姿。底盘 `robot_pose` 包含米制 x、y、z 和弧度、角度两种航向值 |
+
+位姿和图像来自同一条 `rgbd.pose` 消息。`T_map_camera` 和 `T_map_base` 分别将相机光学坐标、底盘坐标变换到地图坐标，`T_base_camera` 将相机光学坐标变换到底盘坐标。
 
 界面默认随 `bash falhv2.sh up` 启动，启动完成后会打印可点击的 `http://127.0.0.1:18766/`；已启动时运行 `falhv2 dashboard` 也会打印该链接，不会再启动一个服务。开关为 `configs/falhv2.yaml` 的 `dashboard.enabled`；`up --dashboard=true|false`（或 `--no-dashboard`）可覆盖此次启动。刷新间隔由同一段的 `map_refresh_s`（栅格、物体框与锚点）、`cloud_refresh_s`（物体点云）、`pose_refresh_s`（机器人位姿）控制，单位均为秒。修改配置后重启地图界面并刷新浏览器；页面不可见时会暂停请求。
 

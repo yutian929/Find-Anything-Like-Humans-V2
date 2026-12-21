@@ -27,6 +27,7 @@ Core services & maps:
 
 L4 capabilities:
   plan-anchors              Plan observation anchors from 2D grid + 3D objects
+  snap                      Save an anchor snapshot here (--dry-run previews grouping)
   list-anchors              List planned anchor views and freshness status
   patrol-anchors            Refresh planned views (--all or --pending, --dry-run previews)
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
@@ -34,6 +35,7 @@ L4 capabilities:
   vector-search <query>     Query configured vector service when installed (alias: vector-query)
   navigate                  Navigate to an anchor (--station/--yaw) or (--x/--y/--yaw-deg)
   pose                      Query current robot pose in map frame
+  save-frame                Save one new RGB-D frame with calibration and synchronized poses
 
 L5 HTTP API & developer tools:
   api-serve                 Serve the HTTP search API
