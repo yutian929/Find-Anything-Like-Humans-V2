@@ -66,7 +66,20 @@ start() {
 }
 
 healthy() { curl -fsS "http://127.0.0.1:$1/health" > /dev/null 2>&1; }
-dashboard_healthy() { curl -fsS "http://127.0.0.1:18766/api/health" > /dev/null 2>&1; }
+# On the Orin a live process may still be importing Python modules after start().
+wait_http_ready() {
+  local service=$1 url=$2 deadline=$((SECONDS + 30))
+  echo "Waiting for $service at $url (up to 30s)"
+  while active "$service"; do
+    if curl --noproxy '*' -fsS --max-time 2 "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then break; fi
+    sleep 1
+  done
+  echo "Check .run/$service.log for startup errors" >&2
+  return 1
+}
 
 stop() {
   local service=$1 attempts=15
@@ -164,7 +177,7 @@ case "$action" in
     fi
     if [[ $START_DASHBOARD == 1 ]]; then
       start dashboard "$FALHV2_CMD" --config "$CONFIG_PATH" dashboard-serve
-      if ! dashboard_healthy; then
+      if ! wait_http_ready dashboard "http://127.0.0.1:18766/api/health"; then
         echo 'FALHv2 dashboard did not become ready' >&2
         stop dashboard
         exit 1
@@ -178,7 +191,7 @@ case "$action" in
       start api-serve "$FALHV2_CMD" --config "$CONFIG_PATH" api-serve
       probe_host=$API_HOST
       if [[ $probe_host == 0.0.0.0 ]]; then probe_host=127.0.0.1; fi
-      if ! curl --noproxy '*' -fsS --max-time 3 "http://$probe_host:$API_PORT/health" >/dev/null; then
+      if ! wait_http_ready api-serve "http://$probe_host:$API_PORT/health"; then
         echo 'FALHv2 search API did not become ready' >&2
         stop api-serve
         exit 1

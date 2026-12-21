@@ -144,6 +144,56 @@ export FALHV2_MODELS_DIR=/your/path/to/models_weights
 
 ### 3. 启动服务
 
+#### jicheng 开机自启与代码更新
+
+集成机由 `realman` 用户的 `~/.config/systemd/user/falhv2.service` 统一管理。该用户已开启 `Linger`，开机无需登录。服务等待 `realman_master.service` 运行，激活 Conda 环境，先执行 `bash robot.sh jicheng`。栅格和 RGB-D 就绪后，再执行 `bash falhv2.sh up --keep-dual-map`，继续维护现有地图并按配置启动 Valen、地图界面和 HTTP API。
+
+**修改后台 Python 代码或 YAML 配置后**，用 `realman` 登录 jicheng，在没有正在执行的导航或采集任务时运行以下命令。重启会短暂中断服务并重新加载模型，无需重启机器人，也无需先激活 Conda。
+
+```bash
+systemctl --user restart falhv2.service
+systemctl --user status falhv2.service --no-pager
+```
+
+如果不想让终端等待启动完成，可用下面两条命令替代上面的同步重启。第一条提交重启任务后立即返回，第二条持续显示启动进度。按 Ctrl+C 退出日志查看，不会停止服务。
+
+```bash
+systemctl --user --no-block restart falhv2.service
+journalctl --user-unit=falhv2.service -b -n 30 -f
+```
+
+同步重启时终端可能长时间没有输出。可在另一个终端查看上面的日志。若看到 `deactivating`，先等旧进程退出。若出现 `FALHv2 dashboard did not become ready` 或 `FALHv2 search API did not become ready`，检查对应的 `.run/dashboard.log` 或 `.run/api-serve.log`。启动脚本会在进程存活期间分别等待这两个服务的健康检查，等待上限各约 30 秒。
+
+- 只改了已注册的网页静态文件，刷新浏览器即可。新增后端路由或修改服务端代码需要重启。
+- 只改命令行工具的代码，下次执行该命令时生效。若后台服务也使用这段代码，仍需重启。
+- 只有修改了 systemd 单元文件，才需在重启前执行 `systemctl --user daemon-reload`。
+- `restart` 也会启动尚未运行的服务。只想等下次开机自动启动时，用 `systemctl --user enable falhv2.service`，用 `systemctl --user is-enabled falhv2.service` 确认。
+
+**自启后仍可在终端使用 CLI。** 新开一个 SSH 终端后，激活同一个环境即可调用正在运行的服务。
+
+```bash
+cd ~/ke2/Find-Anything-Like-Humans-V2
+source /rm_nvme/recordings/miniconda3/etc/profile.d/conda.sh
+conda activate falhv2
+falhv2 status
+falhv2 pose
+falhv2 list-anchors
+falhv2 dashboard
+```
+
+`falhv2 save-frame`、`falhv2 snap` 和检索命令也可照常使用。前者保存文件，`snap` 会写入快照库，可先用 `falhv2 snap --dry-run` 预览。终端退出不影响自启服务。日常启停统一用 `systemctl --user`，避免重复运行下方的手动启停脚本。
+
+服务显示 `active (exited)` 表示启动脚本已成功返回。启动失败后每 20 秒重试，启动完成后不会逐个监控后台进程。用 `falhv2 status` 查看实际健康状态。排查问题时可以查看启动日志和各组件日志。
+
+```bash
+journalctl --user-unit=falhv2.service -b -n 80 --no-pager
+tail -n 30 .run/{robot-adapter,map-daemon,valen-serve,dashboard,api-serve}.log
+```
+
+#### 手动启动
+
+以下步骤适用于未启用自启的设备或临时调试。若要在 jicheng 上手动切换地图、回放或直接运行脚本，先用 `systemctl --user stop falhv2.service` 停止整套服务。调试结束后，停止手动启动的进程，再用 `systemctl --user start falhv2.service` 恢复正常运行。
+
 ```bash
 # Step 1: 集成 L2 默认使用 jicheng，离线调试用 mock
 bash robot.sh jicheng
@@ -336,6 +386,16 @@ falhv2 cmd "帮我找蓝色马克杯"
 地图相机的独立回归测试可在装有 Node.js 的开发机运行 `node --test tests/test_dashboard_camera.mjs`。机器人运行地图界面无需 Node.js。
 
 ### 5. 停止服务
+
+使用 systemd 的 jicheng 上，临时停止整套 FALHv2 服务用以下命令。下次开机仍会自动启动。
+
+```bash
+systemctl --user stop falhv2.service
+```
+
+若要取消今后的开机自启，执行 `systemctl --user disable falhv2.service`。该命令保留当前运行状态。
+
+手动启动的服务按相反顺序停止。
 
 ```bash
 bash falhv2.sh down
