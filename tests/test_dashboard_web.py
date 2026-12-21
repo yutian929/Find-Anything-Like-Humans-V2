@@ -65,6 +65,12 @@ class DashboardWebTests(unittest.TestCase):
             worker.start()
             base = f"http://127.0.0.1:{server.server_port}"
             try:
+                with urlopen(base + "/") as response:
+                    self.assertIn(b'type="module" src="/app.js"', response.read())
+                for script in ("/app.js", "/camera.mjs"):
+                    with urlopen(base + script) as response:
+                        self.assertEqual(response.headers.get_content_type(), "text/javascript")
+                        self.assertIn(b"MapCamera", response.read())
                 with urlopen(base + "/api/world") as response:
                     self.assertIn(b'"anchors": []', response.read())
                 with urlopen(base + "/api/cloud") as response:

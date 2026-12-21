@@ -1,142 +1,403 @@
-const canvas = document.getElementById('scene');
-let world = null, cloud = null, gridImage = null, gridKey = null;
-let orbit = {azimuth: -0.72, elevation: 0.78, zoom: 1};
-let worldBusy = false, cloudBusy = false, poseBusy = false;
+import {MapCamera, sceneBounds, validPose} from './camera.mjs';
 
-function setupCanvas() {
-  const dpr = devicePixelRatio || 1, width = canvas.clientWidth, height = canvas.clientHeight;
-  if (canvas.width !== Math.round(width*dpr) || canvas.height !== Math.round(height*dpr)) {
-    canvas.width = Math.round(width*dpr); canvas.height = Math.round(height*dpr);
+const byId = id => document.getElementById(id);
+const canvas = byId('scene');
+const ctx = canvas.getContext('2d', {alpha: false});
+const camera = new MapCamera();
+let world = {}, cloud = null;
+let framePending = false, gridImage = null, gridKey = null;
+let rotateTool = false;
+
+function requestDraw() {
+  if (framePending) return;
+  framePending = true;
+  requestAnimationFrame(() => {
+    framePending = false;
+    drawScene();
+  });
+}
+
+function updateView() {
+  const {clientWidth: width, clientHeight: height} = canvas;
+  const autoFit = camera.mode === 'waiting' || camera.mode === 'full';
+  const bounds = autoFit ? sceneBounds(world, cloud) : null;
+  if (width && height) camera.update(world.pose, bounds, width, height);
+  const online = validPose(world.pose);
+  byId('locate').disabled = !online;
+  byId('follow').disabled = !online && camera.mode !== 'follow';
+  for (const id of ['fit', 'overhead', 'zoom-in', 'zoom-out']) byId(id).disabled = !hasScene();
+  byId('position').dataset.online = String(online);
+  byId('position').textContent = online
+    ? '机器人　X ' + world.pose.x.toFixed(2) + ' m　Y ' + world.pose.y.toFixed(2) + ' m'
+    : '等待机器人定位';
+  requestDraw();
+}
+
+function hasScene() {
+  return !!(world.grid || validPose(world.pose) || world.objects?.boxes?.length ||
+            world.anchors?.length || cloud?.points?.length);
+}
+
+function raster(grid) {
+  const key = grid.content_sha256 ?? grid.revision;
+  if (gridImage && key != null && gridKey === key) return gridImage;
+  const image = document.createElement('canvas');
+  image.width = grid.width;
+  image.height = grid.height;
+  const layer = image.getContext('2d');
+  const pixels = layer.createImageData(grid.width, grid.height);
+  const colors = {'.': [231, 236, 239], '#': [17, 27, 36], '?': [63, 74, 85]};
+  let i = 0;
+  for (const row of grid.rows) {
+    for (const cell of row) {
+      const rgb = colors[cell] || colors['?'];
+      pixels.data[i++] = rgb[0];
+      pixels.data[i++] = rgb[1];
+      pixels.data[i++] = rgb[2];
+      pixels.data[i++] = 255;
+    }
   }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
-  ctx.fillStyle='#303030';ctx.fillRect(0,0,width,height);
-  return {ctx,width,height,dpr};
+  layer.putImageData(pixels, 0, 0);
+  gridImage = image;
+  gridKey = key;
+  return image;
 }
-function rawProjection(p,center){
-  const dx=p[0]-center[0],dy=p[1]-center[1],dz=p[2]-center[2];
-  const ca=Math.cos(orbit.azimuth),sa=Math.sin(orbit.azimuth),ce=Math.cos(orbit.elevation),se=Math.sin(orbit.elevation);
-  const right=ca*dx-sa*dy,forward=sa*dx+ca*dy;
-  // Canvas Y grows down. Forward points recede, and nearer points draw last.
-  return [right,-se*forward-ce*dz,-ce*forward+se*dz];
-}
-function floorCorners(grid){
-  if(!grid)return [];
-  const [x,y]=grid.origin,w=grid.width*grid.resolution,h=grid.height*grid.resolution;
-  return [[x,y+h,0],[x+w,y+h,0],[x+w,y,0],[x,y,0]];
-}
-function geometry(width,height){
-  const points=cloud?.points||[],boxes=world?.objects?.boxes||[],all=[...points,...floorCorners(world?.grid)];
-  for(const b of boxes)all.push(...b.corners_map);
-  if(world?.pose)all.push([world.pose.x,world.pose.y,0]);
-  if(!all.length)return null;
-  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
-  for(const p of all)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],p[i]);hi[i]=Math.max(hi[i],p[i])}
-  const center=lo.map((v,i)=>(v+hi[i])/2);
-  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
-  for(const p of all){const q=rawProjection(p,center);minX=Math.min(minX,q[0]);maxX=Math.max(maxX,q[0]);minY=Math.min(minY,q[1]);maxY=Math.max(maxY,q[1])}
-  const scale=Math.min((width-70)/Math.max(.1,maxX-minX),(height-70)/Math.max(.1,maxY-minY))*orbit.zoom;
-  return {center,scale,offsetX:(minX+maxX)/2,offsetY:(minY+maxY)/2};
-}
-function project(p,g,w,h){const q=rawProjection(p,g.center);return [w/2+(q[0]-g.offsetX)*g.scale,h/2+(q[1]-g.offsetY)*g.scale,q[2]]}
 
-function raster(grid){
-  const key=grid.content_sha256||grid.revision;if(gridImage&&gridKey===key)return gridImage;
-  const image=document.createElement('canvas');image.width=grid.width;image.height=grid.height;
-  const ctx=image.getContext('2d'),rgba=ctx.createImageData(grid.width,grid.height),colors={'.':[235,235,235],'#':[16,16,16],'?':[112,112,112]};
-  for(let y=0;y<grid.height;y++)for(let x=0;x<grid.width;x++){const c=colors[grid.rows[y][x]]||colors['?'],i=(y*grid.width+x)*4;rgba.data[i]=c[0];rgba.data[i+1]=c[1];rgba.data[i+2]=c[2];rgba.data[i+3]=255}
-  ctx.putImageData(rgba,0,0);gridImage=image;gridKey=key;return image;
+function drawFloor(grid, project) {
+  const [x, y] = grid.origin;
+  const {width, height, resolution} = grid;
+  // The first raster row is the +Y edge. Canvas clips the transformed image
+  // to the viewport, while the complete raster remains available for panning.
+  const top = y + height * resolution;
+  const [u, v] = project([x, top]);
+  const [rx, ry] = project([x + width * resolution, top]);
+  const [bx, by] = project([x, y]);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.transform((rx-u)/width, (ry-v)/width, (bx-u)/height, (by-v)/height, u, v);
+  ctx.drawImage(raster(grid), 0, 0);
+  ctx.restore();
 }
-function drawFloor(ctx,grid,g,w,h,dpr){
-  const [tl,tr,br,bl]=floorCorners(grid).map(p=>project(p,g,w,h));
-  ctx.save();ctx.globalAlpha=1;ctx.imageSmoothingEnabled=false;
-  ctx.setTransform(dpr*(tr[0]-tl[0])/grid.width,dpr*(tr[1]-tl[1])/grid.width,dpr*(bl[0]-tl[0])/grid.height,dpr*(bl[1]-tl[1])/grid.height,dpr*tl[0],dpr*tl[1]);
-  ctx.drawImage(raster(grid),0,0);ctx.restore();
-  ctx.strokeStyle='#8c8c8c';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(tl[0],tl[1]);for(const p of [tr,br,bl])ctx.lineTo(p[0],p[1]);ctx.closePath();ctx.stroke();
+
+function drawCloud(project, width, height, scale) {
+  const size = Math.max(2, Math.min(4, scale * 0.032));
+  const visible = [];
+  for (const p of cloud?.points || []) {
+    const [x, y, depth] = project(p);
+    if (x >= -2 && y >= -2 && x < width && y < height) visible.push({x, y, depth, p});
+  }
+  visible.sort((a, b) => a.depth - b.depth);
+  for (const {x, y, p} of visible) {
+    ctx.fillStyle = 'rgb(' + p[3] + ',' + p[4] + ',' + p[5] + ')';
+    ctx.fillRect(x - size/2, y - size/2, size, size);
+  }
 }
-function drawBox(ctx,box,g,w,h){
-  const corners=box.corners_map;if(corners.length!==8)return;
-  const zlo=Math.min(...corners.map(p=>p[2])),zhi=Math.max(...corners.map(p=>p[2]));
-  const groups=[corners.filter(p=>Math.abs(p[2]-zlo)<.01),corners.filter(p=>Math.abs(p[2]-zhi)<.01)];
-  if(groups.some(a=>a.length!==4))return;
-  const cx=corners.reduce((s,p)=>s+p[0],0)/8,cy=corners.reduce((s,p)=>s+p[1],0)/8;
-  for(const group of groups)group.sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
-  ctx.strokeStyle='#00bd44';ctx.globalAlpha=.9;ctx.lineWidth=1.3;
-  for(const group of groups){ctx.beginPath();group.forEach((p,i)=>{const q=project(p,g,w,h);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1])});ctx.closePath();ctx.stroke()}
-  for(let i=0;i<4;i++){const a=project(groups[0][i],g,w,h),b=project(groups[1][i],g,w,h);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke()}
-  ctx.globalAlpha=1;
+
+// Order the two horizontal rings once per map update, not on every mouse move.
+function boxRings({corners_map: corners}) {
+  if (corners.length !== 8) return null;
+  const zs = corners.map(p => p[2]);
+  const rings = [Math.min(...zs), Math.max(...zs)].map(z =>
+    corners.filter(p => Math.abs(p[2] - z) < 0.01));
+  if (rings.some(r => r.length !== 4)) return null;
+  const cx = corners.reduce((s, p) => s + p[0], 0) / 8;
+  const cy = corners.reduce((s, p) => s + p[1], 0) / 8;
+  const angle = p => Math.atan2(p[1] - cy, p[0] - cx);
+  for (const ring of rings) ring.sort((a, b) => angle(a) - angle(b));
+  return rings;
 }
-function drawAnchor(ctx,a,g,w,h){
-  const start=project([a.position[0],a.position[1],.03],g,w,h);
-  const end=project([a.position[0]+Math.cos(a.yaw_rad)*.32,a.position[1]+Math.sin(a.yaw_rad)*.32,.03],g,w,h);
-  const color={fresh:'#248c36',unvisited:'#b87800',stale:'#c43b32'}[a.status]||'#555555';
-  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;
-  ctx.beginPath();ctx.moveTo(start[0],start[1]);ctx.lineTo(end[0],end[1]);ctx.stroke();
-  const angle=Math.atan2(end[1]-start[1],end[0]-start[0]);ctx.beginPath();ctx.moveTo(end[0],end[1]);ctx.lineTo(end[0]-7*Math.cos(angle-.45),end[1]-7*Math.sin(angle-.45));ctx.lineTo(end[0]-7*Math.cos(angle+.45),end[1]-7*Math.sin(angle+.45));ctx.closePath();ctx.fill();
-  ctx.beginPath();ctx.arc(start[0],start[1],5,0,Math.PI*2);ctx.fillStyle='#303030';ctx.fill();ctx.strokeStyle=color;ctx.stroke();
+
+function drawBoxes(project) {
+  ctx.strokeStyle = 'rgba(0, 153, 87, 0.78)';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  for (const rings of world.rings || []) {
+    const [lower, upper] = rings.map(r => r.map(project));
+    for (const ring of [lower, upper]) {
+      ctx.moveTo(ring[0][0], ring[0][1]);
+      for (const [x, y] of ring.slice(1)) ctx.lineTo(x, y);
+      ctx.closePath();
+    }
+    for (let i = 0; i < 4; i++) {
+      ctx.moveTo(lower[i][0], lower[i][1]);
+      ctx.lineTo(upper[i][0], upper[i][1]);
+    }
+  }
+  ctx.stroke();
 }
-function drawRobot(ctx,pose,g,w,h){
-  const start=project([pose.x,pose.y,.08],g,w,h);
-  const end=project([pose.x+Math.cos(pose.yaw_rad)*.55,pose.y+Math.sin(pose.yaw_rad)*.55,.08],g,w,h);
-  const angle=Math.atan2(end[1]-start[1],end[0]-start[0]);
-  const ux=Math.cos(angle),uy=Math.sin(angle),nx=-uy,ny=ux;
-  const length=Math.max(28,Math.min(44,Math.hypot(end[0]-start[0],end[1]-start[1])));
-  const tip=[start[0]+ux*length,start[1]+uy*length];
-  const neck=[tip[0]-ux*14,tip[1]-uy*14];
-  ctx.beginPath();ctx.moveTo(tip[0],tip[1]);
-  ctx.lineTo(neck[0]+nx*9,neck[1]+ny*9);
-  ctx.lineTo(neck[0]+nx*3,neck[1]+ny*3);
-  ctx.lineTo(start[0]+nx*3,start[1]+ny*3);
-  ctx.lineTo(start[0]-nx*3,start[1]-ny*3);
-  ctx.lineTo(neck[0]-nx*3,neck[1]-ny*3);
-  ctx.lineTo(neck[0]-nx*9,neck[1]-ny*9);
-  ctx.closePath();ctx.fillStyle='#1976d2';ctx.fill();ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();
-  ctx.beginPath();ctx.arc(start[0],start[1],9,0,Math.PI*2);ctx.fillStyle='#1976d2';ctx.fill();ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();
+
+function drawAnchor(anchor, project) {
+  const [x, y] = anchor.position, yaw = anchor.yaw_rad;
+  const [u, v] = project([x, y, 0.03]);
+  const [ex, ey] = project([x + Math.cos(yaw) * 0.32, y + Math.sin(yaw) * 0.32, 0.03]);
+  const color = {fresh: '#248c36', unvisited: '#b87800', stale: '#c43b32'}[anchor.status] || '#555';
+  const angle = Math.atan2(ey - v, ex - u);
+  ctx.strokeStyle = ctx.fillStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(u, v);
+  ctx.lineTo(ex, ey);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(ex - 7 * Math.cos(angle-0.45), ey - 7 * Math.sin(angle-0.45));
+  ctx.lineTo(ex - 7 * Math.cos(angle+0.45), ey - 7 * Math.sin(angle+0.45));
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(u, v, 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#23303b';
+  ctx.fill();
+  ctx.stroke();
 }
-function drawScene(){
-  const {ctx,width,height,dpr}=setupCanvas(),g=geometry(width,height);
-  if(!g){ctx.fillStyle='#dddddd';ctx.font='13px system-ui';ctx.textAlign='center';ctx.fillText('等待地图数据',width/2,height/2);return}
-  if(world?.grid)drawFloor(ctx,world.grid,g,width,height,dpr);
-  const points=(cloud?.points||[]).map(p=>({p,q:project(p,g,width,height)})).sort((a,b)=>a.q[2]-b.q[2]);
-  ctx.globalAlpha=1;
-  for(const {p,q} of points){const [x,y]=q;if(x<-3||y<-3||x>width+3||y>height+3)continue;ctx.fillStyle=`rgb(${p[3]},${p[4]},${p[5]})`;ctx.fillRect(x,y,2,2)}
-  ctx.globalAlpha=1;
-  for(const box of world?.objects?.boxes||[])drawBox(ctx,box,g,width,height);
-  for(const a of world?.anchors||[])drawAnchor(ctx,a,g,width,height);
-  if(world?.pose)drawRobot(ctx,world.pose,g,width,height);
+
+function drawRobot(pose, project) {
+  const {x, y, yaw_rad: yaw} = pose;
+  const [u, v] = project([x, y]);
+  ctx.save();
+  ctx.translate(u, v);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#1269da';
+  if (Number.isFinite(yaw)) {
+    const [ex, ey] = project([x + Math.cos(yaw) * 0.55, y + Math.sin(yaw) * 0.55]);
+    const length = Math.max(26, Math.min(42, Math.hypot(ex - u, ey - v)));
+    ctx.rotate(Math.atan2(ey - v, ex - u));
+    ctx.beginPath();
+    ctx.moveTo(length, 0);
+    ctx.lineTo(length - 15, 9);
+    ctx.lineTo(length - 15, 3);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(0, -3);
+    ctx.lineTo(length - 15, -3);
+    ctx.lineTo(length - 15, -9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, 9, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 }
-async function refreshWorld(){
-  if(document.hidden||worldBusy)return;worldBusy=true;
-  try{const res=await fetch('/api/world',{cache:'no-store'});if(!res.ok)throw Error(`HTTP ${res.status}`);world=await res.json();drawScene()}
-  catch(e){console.error('地图读取失败',e)}
-  finally{worldBusy=false}
+
+function showScale(pixelsPerMetre) {
+  const max = 110 / pixelsPerMetre;
+  const unit = 10 ** Math.floor(Math.log10(max));
+  const metres = [5, 2, 1].find(n => n * unit <= max) * unit;
+  const bar = byId('scale');
+  const label = metres < 1 ? Math.round(metres * 100) + ' cm' : metres + ' m';
+  if (bar.firstElementChild.textContent !== label) bar.firstElementChild.textContent = label;
+  bar.lastElementChild.style.width = (metres * pixelsPerMetre) + 'px';
 }
-async function refreshCloud(){
-  if(document.hidden||cloudBusy)return;cloudBusy=true;
-  try{const res=await fetch('/api/cloud',{cache:'no-store'});if(!res.ok)throw Error(`HTTP ${res.status}`);cloud=await res.json();drawScene()}
-  catch(e){console.error('点云读取失败',e)}
-  finally{cloudBusy=false}
+
+function drawScene() {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(width * dpr), h = Math.round(height * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#242e38';
+  ctx.fillRect(0, 0, width, height);
+  byId('follow').setAttribute('aria-pressed', camera.mode === 'follow');
+  byId('overhead').setAttribute('aria-pressed', camera.overhead);
+  byId('scale').hidden = !hasScene();
+  if (!hasScene()) {
+    ctx.fillStyle = '#e2e8ef';
+    ctx.font = '14px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('等待地图数据', width / 2, height / 2);
+    return;
+  }
+
+  const {project, scale} = camera.projection(width, height);
+  if (world.grid && byId('grid').checked) drawFloor(world.grid, project);
+  if (byId('cloud').checked) drawCloud(project, width, height, scale);
+  if (byId('boxes').checked) drawBoxes(project);
+  if (byId('anchors').checked) {
+    for (const a of world.anchors || []) drawAnchor(a, project);
+  }
+  if (validPose(world.pose)) drawRobot(world.pose, project);
+  showScale(scale);
 }
-async function refreshPose(){
-  if(document.hidden||poseBusy||!world)return;poseBusy=true;
-  try{const res=await fetch('/api/pose',{cache:'no-store'});if(!res.ok)throw Error(`HTTP ${res.status}`);world.pose=await res.json();drawScene()}
-  catch(e){world.pose=null;drawScene()}
-  finally{poseBusy=false}
+
+// All gestures below change only the view. Positions are CSS pixels relative to
+// the canvas, including on high-DPI displays and after a toolbar resize.
+const pointers = new Map();
+const center = () => [canvas.clientWidth / 2, canvas.clientHeight / 2];
+
+function localPoint(event) {
+  const rect = canvas.getBoundingClientRect();
+  return [event.clientX - rect.left, event.clientY - rect.top];
 }
-let drag=null;
-canvas.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,azimuth:orbit.azimuth,elevation:orbit.elevation};canvas.setPointerCapture(e.pointerId)});
-canvas.addEventListener('pointermove',e=>{if(!drag||e.buttons!==1)return;orbit.azimuth=drag.azimuth+(e.clientX-drag.x)*.008;orbit.elevation=Math.max(.1,Math.min(1.48,drag.elevation+(e.clientY-drag.y)*.008));drawScene()});
-canvas.addEventListener('pointerup',()=>drag=null);canvas.addEventListener('pointercancel',()=>drag=null);
-canvas.addEventListener('wheel',e=>{e.preventDefault();orbit.zoom=Math.max(.5,Math.min(4,orbit.zoom*(e.deltaY<0?1.12:1/1.12)));drawScene()},{passive:false});
-window.addEventListener('resize',drawScene);
-async function start(){
-  let intervals={map_refresh_s:10,cloud_refresh_s:30,pose_refresh_s:2};
-  try{const res=await fetch('/api/config',{cache:'no-store'});if(!res.ok)throw Error(`HTTP ${res.status}`);intervals=(await res.json()).refresh_intervals_s}
-  catch(e){console.error('可视化配置读取失败，使用默认刷新间隔',e)}
-  refreshWorld();refreshCloud();
-  setInterval(refreshPose,intervals.pose_refresh_s*1000);
-  setInterval(refreshWorld,intervals.map_refresh_s*1000);
-  setInterval(refreshCloud,intervals.cloud_refresh_s*1000);
+
+function move(from, to, factor = 1) {
+  camera.move(from, to, factor, canvas.clientWidth, canvas.clientHeight);
+  requestDraw();
 }
+
+function pair() {
+  const [a, b] = pointers.values();
+  return {
+    midpoint: [(a.x + b.x) / 2, (a.y + b.y) / 2],
+    distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+  };
+}
+
+canvas.addEventListener('pointerdown', event => {
+  if (event.button > 2 || pointers.size >= 2 || !hasScene()) return;
+  event.preventDefault();
+  canvas.focus({preventScroll: true});
+  canvas.setPointerCapture(event.pointerId);
+  const [x, y] = localPoint(event);
+  const rotate = event.button === 2 || event.shiftKey || (rotateTool && event.button === 0);
+  pointers.set(event.pointerId, {x, y, rotate});
+});
+
+canvas.addEventListener('pointermove', event => {
+  const previous = pointers.get(event.pointerId);
+  if (!previous) return;
+  const [x, y] = localPoint(event);
+  if (previous.x === x && previous.y === y) return;
+  const before = pointers.size === 2 ? pair() : null;
+  pointers.set(event.pointerId, {x, y, rotate: previous.rotate});
+  if (before) {
+    const after = pair();
+    move(before.midpoint, after.midpoint, after.distance / before.distance);
+  } else if (previous.rotate) {
+    camera.rotate(x - previous.x, y - previous.y);
+    requestDraw();
+  } else {
+    move([previous.x, previous.y], [x, y]);
+  }
+});
+
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, event => pointers.delete(event.pointerId));
+}
+window.addEventListener('blur', () => pointers.clear());
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+canvas.addEventListener('dblclick', event => {
+  if (hasScene()) move(localPoint(event), center());
+});
+canvas.addEventListener('wheel', event => {
+  event.preventDefault();
+  if (!hasScene()) return;
+  const unit = [1, 16, canvas.clientHeight][event.deltaMode] || 1;
+  const delta = Math.max(-400, Math.min(400, event.deltaY * unit));
+  const point = localPoint(event);
+  move(point, point, Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.002)));
+}, {passive: false});
+
+byId('layers').addEventListener('change', requestDraw);
+byId('locate').onclick = () => {
+  camera.locate(world.pose);
+  updateView();
+};
+byId('follow').onclick = () => {
+  if (camera.mode === 'follow') camera.mode = 'free';
+  else camera.locate(world.pose, true);
+  updateView();
+};
+byId('fit').onclick = () => {
+  camera.mode = 'full';
+  updateView();
+};
+byId('overhead').onclick = () => {
+  camera.toggleOverhead();
+  requestDraw();
+};
+byId('zoom-in').onclick = () => move(center(), center(), 1.4);
+byId('zoom-out').onclick = () => move(center(), center(), 1 / 1.4);
+
+function showTool() {
+  byId('rotate').setAttribute('aria-pressed', rotateTool);
+  canvas.dataset.tool = rotateTool ? 'rotate' : 'pan';
+  const touch = matchMedia('(pointer: coarse)').matches;
+  byId('drag-guide').textContent = (touch ? '单指' : '左键') + (rotateTool ? '旋转' : '平移');
+  byId('zoom-guide').textContent = touch ? '双指缩放' : '滚轮缩放';
+}
+byId('rotate').onclick = () => {
+  rotateTool = !rotateTool;
+  showTool();
+};
+showTool();
+matchMedia('(pointer: coarse)').addEventListener('change', showTool);
+
+window.addEventListener('keydown', event => {
+  if (event.metaKey || event.altKey || event.ctrlKey || !hasScene()) return;
+  const key = event.key.toLowerCase();
+  const actions = {r: 'locate', f: 'fit', t: 'overhead', '+': 'zoom-in', '=': 'zoom-in', '-': 'zoom-out'};
+  const steps = {arrowleft: [60, 0], arrowright: [-60, 0], arrowup: [0, 60], arrowdown: [0, -60]};
+  if (actions[key]) byId(actions[key]).click();
+  else if (steps[key]) move([0, 0], steps[key]);
+  else return;
+  event.preventDefault();
+});
+
+const busy = new Set();
+let requestId = 0, poseId = 0;
+async function read(path) {
+  const response = await fetch('/api/' + path, {cache: 'no-store'});
+  if (!response.ok) throw Error('HTTP ' + response.status);
+  return response.json();
+}
+
+async function refresh(path) {
+  if (document.hidden || busy.has(path)) return;
+  busy.add(path);
+  const id = ++requestId;
+  try {
+    const data = await read(path);
+    // A large world response can finish after a newer pose update.
+    if (path === 'cloud') cloud = data;
+    if (path === 'world') {
+      const rings = (data.objects?.boxes || []).map(boxRings).filter(Boolean);
+      world = {...data, rings, pose: world.pose};
+    }
+    if (path !== 'cloud' && id > poseId) {
+      poseId = id;
+      world.pose = path === 'world' ? data.pose : data;
+    }
+    updateView();
+  } catch (error) {
+    if (path === 'pose' && id > poseId) {
+      poseId = id;
+      world.pose = null;
+      updateView();
+    } else {
+      console.error('地图数据读取失败', path, error);
+    }
+  } finally {
+    busy.delete(path);
+  }
+}
+
+async function start() {
+  let intervals = {map_refresh_s: 10, cloud_refresh_s: 30, pose_refresh_s: 2};
+  try {
+    intervals = (await read('config')).refresh_intervals_s;
+  } catch (error) {
+    console.error('可视化配置读取失败，使用默认刷新间隔', error);
+  }
+  refresh('world');
+  refresh('cloud');
+  setInterval(() => refresh('pose'), intervals.pose_refresh_s * 1000);
+  setInterval(() => refresh('world'), intervals.map_refresh_s * 1000);
+  setInterval(() => refresh('cloud'), intervals.cloud_refresh_s * 1000);
+}
+
+new ResizeObserver(updateView).observe(canvas);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    refresh('world');
+    refresh('cloud');
+    refresh('pose');
+  }
+});
 start();
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshWorld();refreshCloud();refreshPose()}});
