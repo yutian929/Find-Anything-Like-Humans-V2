@@ -1,6 +1,7 @@
 """Single-exposure Valen or SigLIP2 search with same-frame depth projection."""
 from __future__ import annotations
 
+import base64
 from typing import Sequence
 
 import cv2
@@ -32,7 +33,7 @@ def search_frame(
             "image_present": answer["image_present"],
             "present": answer["present"],
         }
-    return _frame_result(frame, query, match, score=answer["present"], method="valen_instant",
+    return _frame_result(frame, image, query, match, score=answer["present"], method="valen_instant",
                          threshold=PREDICATE_THRESHOLD, eligible=int(bool(match)), scored=int(bool(match)),
                          output_root=output_root, expected_xyz=expected_xyz)
 
@@ -48,15 +49,18 @@ def search_frame_fast(frame: RGBDFrame, query: str, config: dict, *, threshold: 
     if score is not None and score > threshold:
         match = {"evidence": "siglip2_frame", "bbox_xyxy_px": best["bbox_xyxy_px"],
                  "bbox_confidence": best["bbox_confidence"]}
-    return _frame_result(frame, query, match, score=score, method="siglip2_instant", threshold=threshold,
+    image = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
+    return _frame_result(frame, image, query, match, score=score, method="siglip2_instant", threshold=threshold,
                          eligible=answer["eligible_count"], scored=answer["scored_count"],
                          output_root=output_root, expected_xyz=expected_xyz)
 
 
-def _frame_result(frame, query, match, *, score, method, threshold, eligible, scored, output_root, expected_xyz):
+def _frame_result(frame, image, query, match, *, score, method, threshold, eligible, scored, output_root, expected_xyz):
     rows = []
+    display, crop = image, None
     if match is not None:
         box = match["bbox_xyxy_px"]
+        display, crop = verification_pair(image, box)
         metadata = {
             "source": "live_frame",
             "frame_id": frame.frame_id,
@@ -88,15 +92,21 @@ def _frame_result(frame, query, match, *, score, method, threshold, eligible, sc
     result["success"] = search_success("instant", result)
     if expected_xyz is not None:
         result["region_observation"] = diagnose_region_in_frame(frame, expected_xyz)
-    if output_root is not None:
-        image = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR) if rows else None
 
+    # The caller gets this exposure even when exports are disabled or no box passed verification.
+    ok, png = cv2.imencode(".png", display)
+    if not ok:
+        raise RuntimeError("Cannot encode instant-search image as PNG")
+    result["image_type"] = "bbox" if result["success"] else "rgb"
+    result["image_base64"] = base64.b64encode(png).decode("ascii")
+
+    if output_root is not None:
         def read_evidence(ids):
             ok, data = cv2.imencode(".jpg", image)
             if not ok:
                 raise OSError("Cannot encode live frame")
             return {ids[0]: (data.tobytes(), metadata)}
 
-        pair = verification_pair(image, box) if rows else None
+        pair = (png.tobytes(), crop) if rows else None
         export_vector_result(output_root, read_evidence, query, result, kind="instant", verification_pair=pair)
     return result

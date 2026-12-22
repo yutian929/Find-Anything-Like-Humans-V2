@@ -69,13 +69,15 @@ def _annotate(rgb, bbox_path, query, row, metadata):
 
 
 def write_verification_pair(directory, pair):
-    """Save the exact marked scene and unmarked crop before Valen JPEG encoding."""
+    """Save the marked scene and unmarked crop, reusing any already encoded PNG."""
     import cv2
 
     paths = {}
     for name, pixels in zip(("bbox", "crop"), pair, strict=True):
         path = directory / f"{name}.png"
-        if not cv2.imwrite(str(path), pixels):
+        if isinstance(pixels, bytes):
+            path.write_bytes(pixels)
+        elif not cv2.imwrite(str(path), pixels):
             raise OSError(f"Cannot write verification image: {path}")
         paths[f"{name}_path"] = str(path)
     return paths

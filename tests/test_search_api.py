@@ -1,5 +1,6 @@
 """Exercise the actual search HTTP interface on ephemeral loopback ports."""
 
+import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -224,9 +225,11 @@ class SimulatedBackend(BaseHTTPRequestHandler):
 
 class SearchIntegrationTests(unittest.TestCase):
     def test_fast_search_through_both_http_servers_uses_only_the_requested_frame(self):
+        import cv2
         import msgpack
         import numpy as np
         from falhv2.capabilities.registry import CapabilityRegistry
+        from falhv2.capabilities.visual_search.service import _rainbow_box
         from falhv2.map_maintainer.object_map.instance_mapping.debug.http import serve_api
         from falhv2.map_maintainer.object_map.instance_mapping.semantics.search import LiveSearch
         from falhv2.robot_adapter.models import RGBDFrame, CameraIntrinsics
@@ -261,6 +264,10 @@ class SearchIntegrationTests(unittest.TestCase):
             self.assertEqual((hit["eligible_count"], hit["scored_count"]), (3, 2))
             row, = hit["results"]
             self.assertEqual(row["presence"]["bbox_xyxy_px"], [5, 5, 15, 15])
+            self.assertEqual(hit["image_type"], "bbox")
+            png = base64.b64decode(hit["image_base64"], validate=True)
+            np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR),
+                                          _rainbow_box(frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
             self.assertEqual(row["presence"]["frame_id"], 123)
             self.assertEqual(row["presence"]["evidence"], "siglip2_frame")
             self.assertNotIn("present", row["presence"])
@@ -276,13 +283,20 @@ class SearchIntegrationTests(unittest.TestCase):
             frame.depth_m.fill(0)
             code, no_depth = post(base, route, dict(q, threshold=.59))
             self.assertIs(no_depth["success"], True)
+            self.assertEqual(no_depth["image_type"], "bbox")
             self.assertFalse(no_depth["results"][0]["presence"]["localized"])
             self.assertIsNone(no_depth["results"][0]["box"]["center"])
             code, miss = post(base, route, dict(q, threshold=row["score"]))
             self.assertEqual((code, miss["success"], miss["results"], miss["matched_ids"]), (200, False, [], []))
+            self.assertEqual(miss["image_type"], "rgb")
+            png = base64.b64decode(miss["image_base64"], validate=True)
+            np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR),
+                                          frame.rgb[:, :, ::-1])
             detector.predict.return_value = ([], {})
             code, empty = post(base, route, dict(q, threshold=-1))
             self.assertEqual((code, empty["success"], empty["scored_count"]), (200, False, 0))
+            self.assertEqual(empty["image_type"], "rgb")
+            self.assertEqual(empty["image_base64"], miss["image_base64"])
             bad = msgpack.packb({"query": "cup", "height": 2, "width": 2, "rgb": b"x"})
             self.assertEqual(post(internal, "/v1/frame_query", bad, content_type="application/msgpack")[0], 400)
             self.assertEqual(post(internal, "/v1/frame_query", q)[0], 400)
@@ -290,6 +304,8 @@ class SearchIntegrationTests(unittest.TestCase):
             capture.side_effect = TimeoutError("no new frame")
             code, error = post(base, route, q)
             self.assertEqual((code, error["status"], error["success"]), (503, "frame_unavailable", False))
+            self.assertNotIn("image_type", error)
+            self.assertNotIn("image_base64", error)
 
     def test_l5_through_l4_using_isolated_stream_and_maps(self):
         from falhv2.capabilities.registry import CapabilityRegistry
@@ -315,6 +331,8 @@ class SearchIntegrationTests(unittest.TestCase):
                     code, live = post(base, "/v1/instant-search", q)
                     self.assertEqual(code, 200, live)
                     self.assertIs(live["success"], True)
+                    self.assertEqual(live["image_type"], "bbox")
+                    self.assertTrue(base64.b64decode(live["image_base64"], validate=True).startswith(b"\x89PNG"))
                     code, explicit = post(base, "/v1/instant-search", dict(q, mode="accurate"))
                     self.assertEqual((code, explicit["method"]), (200, live["method"]))
                     self.assertEqual(explicit["results"][0]["score"], live["results"][0]["score"])
@@ -327,7 +345,7 @@ class SearchIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(center), 3)
                     code, vector = post(base, "/v1/vector-search", q)
                     self.assertEqual(code, 200, vector)
-                    self.assertEqual(set(vector), set(live))
+                    self.assertEqual(set(vector), set(live) - {"image_type", "image_base64"})
                     self.assertIs(vector["success"], False)
                     self.assertEqual(vector["matched_ids"], [])
                     snapshots = SnapshotMapStore(ObjectMapStore(registry.db_path), registry.snapshot_db_path)
@@ -353,6 +371,13 @@ class SearchIntegrationTests(unittest.TestCase):
                         self.assertEqual(live["results"][0]["presence"][key], visual["match"][key])
                     self.assertEqual(visual["match"]["map_xyz_m_estimate"], center)
                     self.assertFalse(registry.outputs_dir.exists())
+                    code, instant = post(base, "/v1/instant-search", dict(q, export=True))
+                    self.assertEqual(code, 200)
+                    self.assertEqual(instant["image_type"], "bbox")
+                    report = json.loads(Path(instant["result_json_path"]).read_text())
+                    self.assertEqual(report["image_base64"], instant["image_base64"])
+                    bbox = Path(instant["results"][0]["evidence"]["bbox_path"])
+                    self.assertEqual(bbox.read_bytes(), base64.b64decode(instant["image_base64"], validate=True))
                     code, saved = post(base, "/v1/visual-search", dict(q, export=True))
                     self.assertEqual(code, 200, saved)
                     self.assertIs(saved["success"], True)
