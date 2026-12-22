@@ -12,7 +12,7 @@ from threading import Lock
 
 _FIELDS = {
     "/v1/visual-search": {"query", "export", "only_views"},
-    "/v1/instant-search": {"query", "export", "frame_timeout_s"},
+    "/v1/instant-search": {"query", "export", "frame_timeout_s", "mode", "threshold"},
     "/v1/vector-search": {"query", "export", "top_k", "threshold", "use_templates",
                           "include_absent", "include_candidates"},
 }
@@ -45,6 +45,11 @@ def _arguments(path, data):
             raise ValueError(f"{key} must be a boolean")
     if data.get("include_candidates"):
         raise ValueError("include_candidates is not supported")
+    if path == "/v1/instant-search":
+        if data.get("mode", "accurate") not in ("fast", "accurate"):
+            raise ValueError("mode must be fast or accurate")
+        if "threshold" in data and data.get("mode") != "fast":
+            raise ValueError("instant-search threshold is only supported in fast mode")
     if "top_k" in data and (type(data["top_k"]) is not int or not 1 <= data["top_k"] <= 100):
         raise ValueError("top_k must be an integer in [1, 100]")
     if "threshold" in data and (type(data["threshold"]) not in (int, float) or not -1 <= data["threshold"] <= 1):
@@ -117,6 +122,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(exc)})
         # Never forward arbitrary tool names or Python-only arguments.
         search, lock = self.server.searches[self.path]
+        if args.get("mode") == "fast":
+            lock = self.server.fast_lock
         if not lock.acquire(blocking=False):
             return self._json(429, {"error": "Search backend busy, retry later"})
         try:
@@ -132,6 +139,8 @@ class SearchHandler(BaseHTTPRequestHandler):
         finally:
             lock.release()
         status = result.get("status")
+        if status == "busy":
+            return self._json(429, {"error": "Search backend busy, retry later"})
         if status == "object_map_offline":
             return self._json(503, {"status": status, "error": "Object map service unavailable"})
         if status == "error":
@@ -148,6 +157,7 @@ def make_server(registry, host, port, *, token=""):
     server = ThreadingHTTPServer((host, port), SearchHandler)
     server.authorization = f"Bearer {token}".encode("ascii") if token else None
     valen = Lock()
+    server.fast_lock = Lock()
     server.searches = {
         "/v1/instant-search": (registry.instant_search, valen),
         "/v1/visual-search": (registry.valen_search, valen),

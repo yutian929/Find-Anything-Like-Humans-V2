@@ -4,6 +4,7 @@ from collections import Counter
 from fnmatch import fnmatchcase
 from pathlib import Path
 import re
+from threading import Lock
 
 import numpy as np
 import torch
@@ -155,15 +156,19 @@ class YOLOEPFDetector:
         self.predictor = BoxPredictor(overrides=overrides)
         self.predictor.setup_model(model.model, verbose=False)
         self.device = self.predictor.device
+        self._predict_lock = Lock()
 
     def predict(self, bgr: np.ndarray):
         """Return a list of boxes and postprocessing counts for one image."""
         if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3 or not bgr.size:
             raise ValueError("Expected a nonempty H×W×3 BGR uint8 image.")
-        result = self.predictor(source=bgr)[0]
+        # Mapping and fast instant-search share this stateful predictor.
+        with self._predict_lock:
+            result = self.predictor(source=bgr)[0]
+            boxes = result.boxes.data.float().cpu().numpy()
         height, width = bgr.shape[:2]
         candidates = []
-        for row in result.boxes.data.float().cpu().numpy():
+        for row in boxes:
             if not np.isfinite(row).all():
                 continue
             x1, y1, x2, y2 = row[:4].clip(0, [width, height, width, height]).tolist()

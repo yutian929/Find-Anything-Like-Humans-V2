@@ -48,7 +48,7 @@ Find-Anything-Like-Humans-V2/
 │   │   ├── world_view.py            # 双地图只读界面数据投影
 │   │   ├── anchor_planning/         # 2D 安全区 + 3D 物体覆盖的字典序 MILP 锚点规划
 │   │   ├── visual_search/           # Valen 存在判断、定位、双图复核及本地 CUDA 推理服务
-│   │   ├── instant_search.py        # Valen 单帧检索和地图坐标估计
+│   │   ├── instant_search.py        # Valen 或 SigLIP2 单帧检索和地图坐标估计
 │   │   ├── vector_search/           # SigLIP2 向量检索客户端（对接 :18761）
 │   │   ├── navigation/              # 基于 L2 ZMQ 请求的锚点/坐标导航与位姿查询
 │   │   └── workflows.py             # 主动找物体组合工作流
@@ -222,6 +222,7 @@ bash falhv2.sh up
 
 ```bash
 curl -sS http://127.0.0.1:18767/health
+curl -sS http://127.0.0.1:18767/v1/instant-search -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","mode":"fast"}'
 curl -sS http://127.0.0.1:18767/v1/instant-search -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
 curl -sS http://127.0.0.1:18767/v1/visual-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
 curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3}'
@@ -229,9 +230,12 @@ curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/
 
 三个检索接口均返回顶层布尔字段 `success`。HTTP 200 时，`true` 表示命中，`false` 表示未命中。HTTP 4xx 或 5xx 时也返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
 
-即时检索和快照检索共用 Valen 的三个步骤。先判断整图中是否有目标，再定位，最后把带彩虹框的整图和原图裁剪一起交给模型复核。两次判断都以概率 ≥ 0.5 为通过，框置信度仅供参考，无需配置阈值。
+即时检索通过 `mode` 选择一种模式，每次请求只返回一份 JSON。省略 `mode` 等同于 `"accurate"`。两种模式都只看最新有效帧，最多返回一个目标。
 
-即时检索只取当前一帧，命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，未命中时 `results` 为空。回放会话拒绝即时检索。HTTP 默认不保存图片，CLI 默认导出。
+- `fast` 使用本机 L3 常驻的 YOLOE 和 SigLIP2 检测并匹配当前画面中的候选框。只返回相似度最高且严格超过 `threshold` 的框，默认阈值为 0.10。分数是余弦相似度。
+- `accurate` 和快照检索共用 Valen 的三个步骤。先判断整图中是否有目标，再定位，最后把带彩虹框的整图和原图裁剪一起交给模型复核。两次判断都以概率 ≥ 0.5 为通过，框置信度仅供参考，无需配置阈值。
+
+即时检索命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，未命中时 `results` 为空。回放会话拒绝即时检索。HTTP 默认不保存图片，CLI 默认导出。
 
 > 实例建图配置位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
 
@@ -317,6 +321,7 @@ falhv2 visual-search "蓝色马克杯"
 
 # 用当前 L2 帧定位，默认最多等待 2 秒取帧
 falhv2 instant-search "蓝色马克杯" --no-export
+falhv2 instant-search "蓝色马克杯" --mode fast --threshold 0.10 --no-export
 
 # 查询当前机器人位姿
 falhv2 pose

@@ -472,28 +472,39 @@ class CapabilityRegistry:
         self,
         query: str,
         *,
+        mode: str = "accurate",
+        threshold: float | None = None,
         frame_timeout_s: float = 2.0,
         export: bool = True,
         expected_xyz: Sequence[float] | None = None,
         valen_client_override: Any = None,
     ) -> dict[str, Any]:
         from falhv2.robot_adapter.stream import latest_rgbd_pose
-        from .instant_search import search_frame
+        from .instant_search import search_frame, search_frame_fast
 
+        if mode not in ("fast", "accurate"):
+            raise ValueError("mode must be fast or accurate")
+        if threshold is not None and mode != "fast":
+            raise ValueError("instant-search threshold is only supported in fast mode")
+        if mode == "fast":
+            vector = self.cfg["vector-search"]
+            if threshold is None:
+                threshold = vector["default_threshold"]
+            if type(threshold) not in (int, float) or not -1 <= threshold <= 1:
+                raise ValueError("threshold must be a number in [-1, 1]")
         if self.replaying:
             return {"status": "replay_unavailable", "error": "instant-search requires a live L2 session"}
-        client = self._get_valen_client(query, valen_client_override)
+        if mode == "accurate":
+            client = self._get_valen_client(query, valen_client_override)
         try:
             frame = latest_rgbd_pose(self.system_config.l2, timeout_s=frame_timeout_s)
         except TimeoutError as exc:
             return {"status": "frame_unavailable", "error": str(exc)}
-        return search_frame(
-            frame,
-            query.strip(),
-            client,
-            output_root=self.outputs_dir if export else None,
-            expected_xyz=expected_xyz,
-        )
+        output_root = self.outputs_dir if export else None
+        if mode == "fast":
+            return search_frame_fast(frame, query.strip(), vector, threshold=threshold,
+                                     output_root=output_root, expected_xyz=expected_xyz)
+        return search_frame(frame, query.strip(), client, output_root=output_root, expected_xyz=expected_xyz)
 
     def valen_search(
         self,

@@ -6,7 +6,7 @@ L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健�
 | --- | --- | --- | --- | --- |
 | `POST /v1/visual-search` | `falhv2 visual-search "杯子"` | `valen_search` | 锚点快照，先最新、再历史 | 快照库、Valen |
 | `POST /v1/vector-search` | `falhv2 vector-search "杯子"` | `vector_query` | 3D 实例地图的 SigLIP2 向量 | L3 向量接口 |
-| `POST /v1/instant-search` | `falhv2 instant-search "杯子"` | `instant_search` | 当前视野的一帧 RGB-D | 实时 L2 和 Valen |
+| `POST /v1/instant-search` | `falhv2 instant-search "杯子"` | `instant_search` | 当前视野的一帧 RGB-D | 实时 L2，加上 Valen（默认）或本机 L3 向量服务（`fast`） |
 
 ## 启动与接入
 
@@ -14,9 +14,9 @@ L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健�
 
 `configs/L5_agent.yaml` 中的 `http.enabled`、`http.host`、`http.port` 默认值分别为 `true`、`127.0.0.1`、`18767`。旧配置缺少 `http` 时沿用这些默认值。顶层 `enabled` 单独控制 Agent。
 
-默认使用 `Valen-Team/Valen-Decision-1.5-4B`（`valen-4b`），快照检索和即时检索共用 Valen 服务。离线加载时，如果默认模型的本地缓存缺少 `refs/main`，且只有一个包含 `config.json` 的快照，程序会直接加载该快照。若有多个版本，可用 `falhv2 valen-serve --model-id /path/to/snapshot` 明确指定。
+默认使用 `Valen-Team/Valen-Decision-1.5-4B`（`valen-4b`），快照检索和 `accurate` 即时检索共用 Valen 服务。离线加载时，如果默认模型的本地缓存缺少 `refs/main`，且只有一个包含 `config.json` 的快照，程序会直接加载该快照。若有多个版本，可用 `falhv2 valen-serve --model-id /path/to/snapshot` 明确指定。
 
-只需即时检索时，先保证 L2 和 `falhv2 valen-serve` 已运行，再单独运行 `falhv2 api-serve`。它允许用 `--host`、`--port` 覆盖配置。独立进程由启动它的终端管理，避免在同一端口重复启动。
+单独运行 `falhv2 api-serve` 时，先启动 L2 和所选模式需要的后端。它允许用 `--host`、`--port` 覆盖配置。独立进程由启动它的终端管理，避免在同一端口重复启动。
 
 推荐开发电脑通过 SSH 转发访问机器人的回环地址。保持此终端开启。
 
@@ -29,6 +29,7 @@ ssh -N -L 18767:127.0.0.1:18767 realman
 ```bash
 base=http://127.0.0.1:18767
 curl -sS "$base/health"
+curl -sS "$base/v1/instant-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","mode":"fast","threshold":0.10}'
 curl -sS "$base/v1/instant-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","frame_timeout_s":2}'
 curl -sS "$base/v1/visual-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","only_views":[[0,1]]}'
 curl -sS "$base/v1/vector-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3,"threshold":0.1}'
@@ -45,11 +46,24 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
 | `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时将结果写到服务端的 `outputs/searches/` 对应子目录，路径为服务端本地路径 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
-| `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。Valen 推理另计 |
+| `mode` | instant | 仅支持 `accurate`（默认）和 `fast`，使用小写字符串 |
+| `threshold` | instant 的 `fast` 模式 | 可选，范围为 -1 至 1，默认读 L4 的 `vector-search.default_threshold`（当前 0.10） |
+| `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。模型推理另计 |
 | `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
 | `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
 
-## 即时检索和快照检索的共同流程
+## 即时检索模式
+
+每次请求只执行一种模式，返回一次 JSON。省略 `mode` 和显式传 `"mode":"accurate"` 完全相同。传入其他模式（包括 `parallel`）或给 `accurate` 传 `threshold` 都会收到 HTTP 400。所选后端不可用时直接返回错误，不会改用另一种模式。
+
+| 模式 | 返回的 `method` | 命中规则 | 结果的 `score` |
+| --- | --- | --- | --- |
+| `accurate` | `valen_instant` | 整图判断和双图复核均通过 | 双图复核概率 |
+| `fast` | `siglip2_instant` | 当帧最高分严格大于阈值 | 图文余弦相似度 |
+
+`fast` 将本次取得的 RGB 图像发给机器人本机 L3 向量服务。YOLOE 无需指定查询类别即可生成候选框，沿用前端的场景过滤设置。SigLIP2 在这张图上提取每个矩形框的特征，与查询文本向量逐一比较。这个过程跳过 SAM2、建图跟踪和历史多视角重排，且不调用 Valen。快照和物体地图里已有的命中不会参与评分。两种模式的分数不能直接比较。
+
+### `accurate` 和快照检索的共同流程
 
 1. **判断是否存在**。对每张原图单独询问 Valen “图中有「{query}」。”。如果判断为否，跳过该帧的定位和复核。
 2. **定位**。只对第一步通过的原图请求 `bbox`。保留框置信度，低置信度的框仍进入复核。空框跳过复核。
@@ -65,13 +79,13 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 | 接口 | `success` 为 `true` 的条件 | 调用方注意事项 |
 | --- | --- | --- |
-| `/v1/instant-search` | 当前帧有通过复核的目标，`results` 非空 | 使用三维坐标前还需确认 `results[0].presence.localized` 为 `true` |
+| `/v1/instant-search` | 当前帧有满足所选模式条件的目标，`results` 非空 | 使用三维坐标前还需确认 `results[0].presence.localized` 为 `true` |
 | `/v1/visual-search` | `status` 为 `found_latest` 或 `found_historical` | 历史命中仅表示曾拍到目标，不能据此判断它还在原处 |
 | `/v1/vector-search` | `matched_ids` 非空 | 仅有未超过阈值的候选时返回 `false` |
 
 ### 即时检索
 
-下例展示命中时的字段，数值仅用于说明。
+下例展示 `accurate` 命中时的字段，数值仅用于说明。
 
 ```json
 {
@@ -109,10 +123,10 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 每次请求临时订阅 `rgbd.pose`，在已到达的有效帧中取最新一帧。L2 默认接受帧龄不超过 500 毫秒、未来偏差不超过 100 毫秒的同步帧。即时检索不会遍历快照、查询向量库或写入地图。回放会话拒绝读取现场相机。通过脚本启动时自动继承会话，单独启动 API 或 CLI 时按项目约定传入 `FALHV2_SESSION=.run/map-session.json` 才会选择对应会话。
 
-1. 每次最多返回一个通过双图复核的目标。未命中时两个计数均为 0，`matched_ids` 和 `results` 均为空。
+1. 每次最多返回一个目标。未命中时 `matched_ids` 和 `results` 均为空。`accurate` 的两个计数均为命中数。`fast` 的 `eligible_count` 是当帧候选框数，`scored_count` 是有效向量数，即使未命中也可能大于 0。
 2. `results[0].box.center` 是地图系下以米为单位的 `[x,y,z]`。从框中心附近的有效深度取中位数，再用同帧内参和 `T_map_camera` 投影。这是可见表面的估计点，框偏差会影响位置。单帧无法恢复完整物体尺寸和朝向，因此 `size` 和 `yaw` 为 `null`。
-3. 若目标通过视觉复核，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
-4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
+3. 若目标已命中，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
+4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`fast` 的 `presence.evidence` 为 `siglip2_frame`，`score` 和 `raw_score` 为相似度，不含 Valen 概率字段。以下仅适用于 `accurate`。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
 5. 导出时可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。
 
 ### 向量检索
@@ -159,13 +173,14 @@ L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例�
 
 ```bash
 falhv2 instant-search "蓝色马克杯" --frame-timeout-s 2 --no-export
+falhv2 instant-search "蓝色马克杯" --mode fast --threshold 0.10 --no-export
 falhv2 visual-search "蓝色马克杯" --no-export
 falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
 ```
 
 CLI 默认导出，传 `--no-export` 关闭。即时检索在没有有效帧、回放冲突或推理失败时以非零状态退出并打印错误 JSON。
 
-HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和即时检索共用一个 Valen 请求名额，向量检索单独一个，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
+HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和 `accurate` 即时检索共用一个 Valen 请求名额。`fast` 即时检索和地图向量检索各有一个独立名额，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
 
 ## 单尺度向量检索
 

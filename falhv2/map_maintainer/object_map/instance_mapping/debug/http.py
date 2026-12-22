@@ -6,7 +6,10 @@ from errno import EADDRINUSE
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
-from threading import Thread
+from threading import Lock, Thread
+
+import msgpack
+import numpy as np
 
 from ..config import SearchOptions
 from ..storage.snapshot import _numpy_json
@@ -109,11 +112,26 @@ def vector_query_response(search, payload, settings=None, *, exporter=None):
     return result
 
 
+def _frame_request(body):
+    data = msgpack.unpackb(body, raw=False, max_map_len=4, max_array_len=0, max_str_len=2048)
+    if not isinstance(data, dict) or set(data) != {"query", "rgb", "height", "width"}:
+        raise ValueError("Expected query, rgb, height and width")
+    query, rgb = data["query"], data["rgb"]
+    height, width = data["height"], data["width"]
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 512:
+        raise ValueError("Expected a nonempty query of up to 512 characters")
+    if (type(height) is not int or type(width) is not int or not 1 <= min(height, width)
+            or max(height, width) > 4096 or not isinstance(rgb, bytes) or len(rgb) != height * width * 3):
+        raise ValueError("Invalid RGB dimensions or buffer")
+    return np.frombuffer(rgb, dtype=np.uint8).reshape(height, width, 3), query.strip()
+
+
 @contextmanager
-def serve_api(search, host, port, *, settings=None, vector_query=False, exporter=None):
+def serve_api(search, host, port, *, settings=None, vector_query=False, exporter=None, frame_detector=None):
     if settings and settings.complete_search and isinstance(search, SnapshotSearch):
         search.prepare_text()
     route = "/v1/vector_query" if vector_query else "/api/query"
+    frame_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -135,11 +153,23 @@ def serve_api(search, host, port, *, settings=None, vector_query=False, exporter
                 self.send_error(501, "Unsupported method ('GET')")
 
         def do_POST(self):
-            if self.path != route:
+            frame_request = (vector_query and frame_detector is not None and self.path == "/v1/frame_query")
+            if self.path != route and not frame_request:
                 self._json(404, {"error": "Unknown endpoint"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
+                if frame_request:
+                    if self.headers.get_content_type() != "application/msgpack" or not 0 < length <= 8 * 1024**2:
+                        raise ValueError("Expected a MessagePack RGB frame of up to 8 MiB")
+                    if not frame_lock.acquire(blocking=False):
+                        return self._json(429, {"error": "Frame search busy"})
+                    try:
+                        rgb, text = _frame_request(self.rfile.read(length))
+                        response = search.match_frame(frame_detector, rgb, text)
+                    finally:
+                        frame_lock.release()
+                    return self._json(200, response)
                 if not 0 < length <= 16384:
                     raise ValueError("Provide a JSON body of up to 16 KiB")
                 payload = json.loads(self.rfile.read(length))
@@ -172,7 +202,7 @@ def serve_api(search, host, port, *, settings=None, vector_query=False, exporter
         worker.start()
         print(f"Semantic query API: http://{host}:{server.server_port}{route}", flush=True)
         try:
-            yield
+            yield server
         finally:
             server.shutdown()
             worker.join()

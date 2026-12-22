@@ -77,7 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
     patrol.add_argument("--timeout-s", type=float, help="Navigation timeout per goal, in seconds")
 
     p_valen = sub.add_parser("valen-search", help="Check presence, locate and verify each marked snapshot and crop together")
-    p_instant = sub.add_parser("instant-search", help="Check presence, locate and verify on one fresh L2 RGB-D frame")
+    p_instant = sub.add_parser("instant-search", help="Search one fresh L2 RGB-D frame")
+    p_instant.add_argument("--mode", choices=("accurate", "fast"), default="accurate",
+                           help="Valen verification (default) or single-frame SigLIP2 matching")
+    p_instant.add_argument("--threshold", type=float, help="Fast mode only, defaults to the vector-search threshold")
     p_instant.add_argument("--frame-timeout-s", type=float, default=2.0, help="Wait up to 2 s by default (max 30)")
     for p in (p_valen, p_instant):
         p.add_argument("--query", "-q", required=True, help="Target object description")
@@ -239,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "instant-search":
         try:
             result = toolkit.instant_search(
-                args.query, frame_timeout_s=args.frame_timeout_s, export=not args.no_export,
+                args.query, mode=args.mode, threshold=args.threshold,
+                frame_timeout_s=args.frame_timeout_s, export=not args.no_export,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             result = {"status": "error", "error": str(exc)}

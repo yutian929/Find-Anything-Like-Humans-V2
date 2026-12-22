@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -116,6 +116,11 @@ class SearchHTTPTests(unittest.TestCase):
 
     def test_validation_precedes_dispatch(self):
         for route, fields in [
+            ("instant", {"mode": "parallel"}), ("instant", {"mode": None}),
+            ("instant", {"mode": ["fast"]}), ("instant", {"mode": "FAST"}),
+            ("instant", {"threshold": .11}), ("instant", {"mode": "accurate", "threshold": .11}),
+            ("instant", {"mode": "fast", "threshold": True}), ("instant", {"mode": "fast", "threshold": 2}),
+            ("vector", {"mode": "fast"}), ("visual", {"mode": "accurate"}),
             ("instant", {"valen_client_override": 1}), ("instant", {"only_views": []}),
             ("instant", {"predicate_min": .6}), ("instant", {"bbox_min": .7}),
             ("instant", {"threshold": .5}), ("instant", {"frame_timeout_s": 0}),
@@ -148,7 +153,14 @@ class SearchHTTPTests(unittest.TestCase):
             code, data = post(self.base, "/v1/instant-search", q)
             self.assertEqual(code, 429)
             self.assertIs(data["success"], False)
+            self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="accurate"))[0], 429)
+            self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="fast"))[0], 200)
             self.assertEqual(post(self.base, "/v1/vector-search", q)[0], 200)
+        with self.server.fast_lock:
+            self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="fast"))[0], 429)
+            self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 200)
+        self.registry.instant_search.return_value = {"status": "busy"}
+        self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="fast"))[0], 429)
         self.registry.instant_search.return_value = {"status": "frame_unavailable"}
         self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 503)
         self.registry.instant_search.return_value = {"status": "replay_unavailable"}
@@ -198,6 +210,74 @@ class SimulatedBackend(BaseHTTPRequestHandler):
 
 
 class SearchIntegrationTests(unittest.TestCase):
+    def test_fast_search_through_both_http_servers_uses_only_the_requested_frame(self):
+        import msgpack
+        import numpy as np
+        from falhv2.capabilities.registry import CapabilityRegistry
+        from falhv2.map_maintainer.object_map.instance_mapping.debug.http import serve_api
+        from falhv2.map_maintainer.object_map.instance_mapping.semantics.search import LiveSearch
+        from falhv2.robot_adapter.models import RGBDFrame, CameraIntrinsics
+
+        registry = CapabilityRegistry()
+        detector = Mock(spec=["predict"])
+        detector.predict.return_value = ([
+            {"score": .99, "xyxy": [0, 0, 6, 8]}, {"score": .4, "xyxy": [5.3, 5.1, 14.8, 14.9]},
+            {"score": .8, "xyxy": [1, 1, 20, 20]},
+        ], {})
+        encoder = Mock(spec=["encode", "encode_text"])
+        encoder.encode.return_value = np.array([[0., 1.], [.6, .8], [0., 0.]])
+        encoder.encode_text.return_value = np.array([[1., 0.]])
+        search = LiveSearch(encoder)
+        frame = RGBDFrame(123, 456, np.full((20, 20, 3), [7, 5, 3], dtype=np.uint8),
+                          np.full((20, 20), 2, dtype=np.float32),
+                          CameraIntrinsics(20, 20, 10, 10, 10, 10), np.eye(4), map_id="lab")
+        route = "/v1/instant-search"
+        q = {"query": "杯子", "mode": "fast"}
+        with (serve_api(search, "127.0.0.1", 0, vector_query=True, frame_detector=detector) as l3,
+              running(make_server(registry, "127.0.0.1", 0)) as base,
+              patch("falhv2.robot_adapter.stream.latest_rgbd_pose", return_value=frame) as capture,
+              patch.object(registry, "_get_valen_client", side_effect=AssertionError),
+              patch.object(search, "rank_text", side_effect=AssertionError)):
+            internal = f"http://127.0.0.1:{l3.server_port}"
+            registry.cfg["vector-search"].update(endpoint=internal + "/v1/vector_query", default_threshold=.11)
+            code, hit = post(base, route, q)
+            self.assertEqual(code, 200, hit)
+            self.assertIs(hit["success"], True)
+            self.assertEqual(hit["method"], "siglip2_instant")
+            self.assertEqual((hit["matched_ids"], hit["threshold"]), ([-1], .11))
+            self.assertEqual((hit["eligible_count"], hit["scored_count"]), (3, 2))
+            row, = hit["results"]
+            self.assertEqual(row["presence"]["bbox_xyxy_px"], [5, 5, 15, 15])
+            self.assertEqual(row["presence"]["frame_id"], 123)
+            self.assertEqual(row["presence"]["evidence"], "siglip2_frame")
+            self.assertNotIn("present", row["presence"])
+            self.assertAlmostEqual(row["score"], .6)
+            # The right and bottom edges are exclusive. The sampled pixel is (9, 9).
+            self.assertEqual(row["box"]["center"], [-.2, -.2, 2.])
+            capture.assert_called_once()
+            np.testing.assert_array_equal(detector.predict.call_args.args[0], frame.rgb[:, :, ::-1])
+            rgb, masks = encoder.encode.call_args.args
+            np.testing.assert_array_equal(rgb, frame.rgb)
+            self.assertEqual(int(masks[1].sum()), 100)
+            encoder.encode_text.assert_called_once_with("杯子")
+            frame.depth_m.fill(0)
+            code, no_depth = post(base, route, dict(q, threshold=.59))
+            self.assertIs(no_depth["success"], True)
+            self.assertFalse(no_depth["results"][0]["presence"]["localized"])
+            self.assertIsNone(no_depth["results"][0]["box"]["center"])
+            code, miss = post(base, route, dict(q, threshold=row["score"]))
+            self.assertEqual((code, miss["success"], miss["results"], miss["matched_ids"]), (200, False, [], []))
+            detector.predict.return_value = ([], {})
+            code, empty = post(base, route, dict(q, threshold=-1))
+            self.assertEqual((code, empty["success"], empty["scored_count"]), (200, False, 0))
+            bad = msgpack.packb({"query": "cup", "height": 2, "width": 2, "rgb": b"x"})
+            self.assertEqual(post(internal, "/v1/frame_query", bad, content_type="application/msgpack")[0], 400)
+            self.assertEqual(post(internal, "/v1/frame_query", q)[0], 400)
+            self.assertEqual(post(internal, "/v1/vector_query", b"x" * 16385)[0], 400)
+            capture.side_effect = TimeoutError("no new frame")
+            code, error = post(base, route, q)
+            self.assertEqual((code, error["status"], error["success"]), (503, "frame_unavailable", False))
+
     def test_l5_through_l4_using_isolated_stream_and_maps(self):
         from falhv2.capabilities.registry import CapabilityRegistry
         from falhv2.map_maintainer.object_map.store import ObjectMapStore
@@ -222,6 +302,9 @@ class SearchIntegrationTests(unittest.TestCase):
                     code, live = post(base, "/v1/instant-search", q)
                     self.assertEqual(code, 200, live)
                     self.assertIs(live["success"], True)
+                    code, explicit = post(base, "/v1/instant-search", dict(q, mode="accurate"))
+                    self.assertEqual((code, explicit["method"]), (200, live["method"]))
+                    self.assertEqual(explicit["results"][0]["score"], live["results"][0]["score"])
                     self.assertFalse(registry.snapshot_db_path.exists())
                     self.assertFalse(registry.db_path.exists())
                     self.assertEqual(live["matched_ids"], [-1])

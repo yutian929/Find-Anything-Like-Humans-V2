@@ -397,6 +397,39 @@ class LiveSearch(RankedSearch):
     def _encode_detail_prompts(self, texts):
         return self.encoder.encode_detail_text(texts)
 
+    def match_frame(self, detector, rgb, text):
+        """Rank only this exposure's prompt-free boxes, without consulting the map index."""
+        validate_query_text(text)
+        proposals, _ = detector.predict(np.ascontiguousarray(rgb[:, :, ::-1]))
+        result = {"eligible_count": len(proposals), "scored_count": 0, "match": None}
+        if not proposals:
+            return result
+
+        # One image pass, pooling features over each box. Skip SAM2, depth repair and tracking.
+        masks = np.zeros((len(proposals), *rgb.shape[:2]), dtype=bool)
+        boxes = []
+        for mask, proposal in zip(masks, proposals, strict=True):
+            x0, y0, x1, y1 = proposal["xyxy"]  # detector clips to original image bounds
+            box = [int(x0), int(y0), int(np.ceil(x1)), int(np.ceil(y1))]
+            boxes.append(box)
+            mask[box[1]:box[3], box[0]:box[2]] = True
+        features = self.encoder.encode(rgb, masks)
+        vector = self._text_vector(text, False)[0]
+        norms = np.linalg.norm(features, axis=1)
+        valid = np.isfinite(norms) & (norms > 1e-6)
+        result["scored_count"] = int(valid.sum())
+        if valid.any():
+            indices = np.flatnonzero(valid)
+            scores = (features[valid] @ vector) / norms[valid]
+            best = int(scores.argmax())
+            idx = indices[best]
+            result["match"] = {
+                "bbox_xyxy_px": boxes[idx],
+                "bbox_confidence": float(proposals[idx]["score"]),
+                "score": float(np.clip(scores[best], -1., 1.)),
+            }
+        return result
+
     def publish(self, tracker, *, load_geometry=True):
         instances, features, geometry, feature_confidences = [], {}, {}, {}
         detail_features = {}

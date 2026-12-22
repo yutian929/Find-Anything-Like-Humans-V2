@@ -2,9 +2,39 @@
 
 from __future__ import annotations
 
+from http.client import HTTPConnection, HTTPException
 import json
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+import msgpack
+
+
+def query_frame(config: dict, query: str, rgb) -> dict:
+    """Send one lossless RGB image to the local L3 detector. Keep depth and pose in L4."""
+    endpoint = urlsplit(config["endpoint"])
+    if endpoint.scheme != "http" or endpoint.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("Fast instant-search requires a local HTTP vector endpoint")
+    height, width = rgb.shape[:2]
+    data = msgpack.packb({"query": query, "height": height, "width": width, "rgb": rgb.tobytes()},
+                         use_bin_type=True)
+    # Direct loopback connection: never send frames through a proxy or follow redirects.
+    conn = HTTPConnection(endpoint.hostname, endpoint.port, timeout=float(config.get("timeout_s", 10)))
+    try:
+        conn.request("POST", "/v1/frame_query", body=data, headers={"Content-Type": "application/msgpack"})
+        response = conn.getresponse()
+        if response.status == 429:
+            return {"status": "busy", "error": "Frame search busy"}
+        if response.status in (404, 503):
+            raise ConnectionError("Fast frame search unavailable on the L3 vector service")
+        if response.status != 200:
+            raise RuntimeError(f"Frame search failed with HTTP {response.status}")
+        return json.load(response)
+    except (HTTPException, OSError) as exc:
+        raise ConnectionError("Fast frame search unavailable on the L3 vector service") from exc
+    finally:
+        conn.close()
 
 
 def query_vectors(config: dict, query: str, *, top_k: int | None = None,

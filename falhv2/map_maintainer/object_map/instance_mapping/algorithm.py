@@ -131,6 +131,7 @@ class InstanceMapAlgorithm:
                     exporter = partial(export_vector_result, self.output_root, read_evidence)
                     stack.enter_context(serve_api(
                         self.search, "127.0.0.1", search.vector_api_port, settings=search, vector_query=True, exporter=exporter,
+                        frame_detector=None if self.replaying else self.frontend.detector,
                     ))
             if search.viser_enabled:
                 from .debug.search_viewer import open_search

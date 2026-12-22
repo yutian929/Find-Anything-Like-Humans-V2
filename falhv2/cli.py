@@ -31,7 +31,7 @@ L4 capabilities:
   list-anchors              List planned anchor views and freshness status
   patrol-anchors            Refresh planned views (--all or --pending, --dry-run previews)
   visual-search <query>     Search anchor snapshots with Valen VLM (alias: valen-search)
-  instant-search <query>    Locate a target with Valen on one fresh L2 RGB-D frame
+  instant-search <query>    Search one live frame with --mode accurate (default) or fast
   vector-search <query>     Query configured vector service when installed (alias: vector-query)
   navigate                  Navigate to an anchor (--station/--yaw) or (--x/--y/--yaw-deg)
   pose                      Query current robot pose in map frame

@@ -87,6 +87,36 @@ class InstantSearchTests(unittest.TestCase):
         self.client.locate_batch.assert_not_called()
         self.client.verify_pairs_batch.assert_not_called()
 
+    def test_default_is_accurate_and_fast_never_falls_back(self):
+        self.assertEqual(self.search(), self.search(mode="accurate"))
+        with patch("falhv2.capabilities.instant_search.query_frame", side_effect=ConnectionError) as fast, \
+                patch.object(self.registry, "_get_valen_client", side_effect=AssertionError):
+            with self.assertRaises(ConnectionError):
+                self.search(mode="fast")
+            fast.assert_called_once()
+            self.registry.replaying = True
+            self.assertEqual(self.registry.instant_search("杯子", mode="fast")["status"], "replay_unavailable")
+            fast.assert_called_once()
+        for kwargs in ({"mode": "parallel"}, {"threshold": .1}, {"mode": "fast", "threshold": float("nan")}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.registry.instant_search("杯子", **kwargs)
+
+    def test_fast_cli_and_export(self):
+        answer = {"eligible_count": 2, "scored_count": 2,
+                  "match": {"bbox_xyxy_px": [5, 5, 15, 15], "bbox_confidence": .65, "score": .23}}
+        with TemporaryDirectory() as tmp, patch("falhv2.capabilities.instant_search.query_frame", return_value=answer):
+            self.registry.outputs_dir = Path(tmp)
+            hit = self.search(mode="fast", export=True)
+            self.assertEqual(hit["method"], "siglip2_instant")
+            self.assertEqual(hit["results"][0]["box"]["center"], [.8, 2.2, 5.0])
+            evidence = hit["results"][0]["evidence"]
+            self.assertEqual(evidence["frame_id"], self.frame.frame_id)
+            np.testing.assert_array_equal(cv2.imread(evidence["crop_path"]), self.frame.rgb[5:15, 5:15, ::-1])
+            self.assertEqual(json.loads(Path(hit["result_json_path"]).read_text()), hit)
+            with patch("falhv2.robot_adapter.stream.latest_rgbd_pose", return_value=self.frame), redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(["instant-search", "杯子", "--mode", "fast", "--threshold", ".24", "--no-export"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["results"], [])
+
     def test_empty_box_skips_verification_before_pixel_rounding(self):
         self.client.locate_batch.return_value[0]["bbox"] = [.27, .25, .27, .75]
         self.assertEqual(self.search()["matched_ids"], [])
