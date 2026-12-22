@@ -6,7 +6,7 @@ from typing import Sequence
 import cv2
 
 from falhv2.robot_adapter.models import RGBDFrame
-from falhv2.search_artifacts import export_vector_result
+from falhv2.search_artifacts import export_vector_result, search_success
 from .raw_vision import diagnose_region_in_frame
 from .vector_search.service import query_frame
 from .visual_search.service import PREDICATE_THRESHOLD, evaluate_frame, project_box_center, verification_pair
@@ -41,7 +41,7 @@ def search_frame_fast(frame: RGBDFrame, query: str, config: dict, *, threshold: 
                       output_root=None, expected_xyz=None) -> dict:
     answer = query_frame(config, query, frame.rgb)
     if answer.get("status") == "busy":
-        return answer
+        return {**answer, "success": False}
     best = answer["match"]
     match = None
     score = best["score"] if best is not None else None
@@ -85,6 +85,7 @@ def _frame_result(frame, query, match, *, score, method, threshold, eligible, sc
         "matched_ids": [row["id"] for row in rows],
         "results": rows,
     }
+    result["success"] = search_success("instant", result)
     if expected_xyz is not None:
         result["region_observation"] = diagnose_region_in_frame(frame, expected_xyz)
     if output_root is not None:

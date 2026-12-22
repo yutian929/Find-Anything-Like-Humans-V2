@@ -74,7 +74,9 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 ## 如何读取结果
 
-三个 L5 检索接口的 JSON 响应都包含顶层布尔字段 `success`。先检查 HTTP 状态码。HTTP 200 时，`success: true` 表示命中目标，`success: false` 表示没有命中。HTTP 4xx 或 5xx 时，`success` 也为 `false`，此时应读取 `error` 处理请求失败。健康检查 `GET /health` 和命令行输出保持不变。
+L4 统一判断检索是否命中。三种检索的命令行 JSON、HTTP 响应、Python `CapabilityRegistry` 返回字典和新导出的 `result.json` 都包含顶层布尔字段 `success`。即时检索的 `fast` 和 `accurate` 使用同一规则。开启导出时可从 `result_json_path` 读取文件路径。已有文件不会自动更新。
+
+先检查调用是否正常完成。命令行退出码 0 或 HTTP 200 时，`success: true` 表示命中目标，`success: false` 表示没有命中。检索接口的 HTTP 4xx、5xx 和命令行返回的错误 JSON 都有 `success: false`，请读取 `error`。Python 调用仍可能抛出参数或依赖异常，返回错误字典时也会带上 `success: false`。健康检查 `GET /health` 不含该字段。
 
 | 接口 | `success` 为 `true` 的条件 | 调用方注意事项 |
 | --- | --- | --- |
@@ -177,7 +179,7 @@ falhv2 visual-search "蓝色马克杯" --no-export
 falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
 ```
 
-CLI 默认导出，传 `--no-export` 关闭。即时检索在没有有效帧、回放冲突或推理失败时以非零状态退出并打印错误 JSON。
+CLI 默认导出，传 `--no-export` 关闭。检索正常执行但未命中时退出码为 0。检索后端报错、没有有效帧或发生回放冲突时以非零状态退出并打印错误 JSON。命令行语法错误仍由参数解析器报告。
 
 HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和 `accurate` 即时检索共用一个 Valen 请求名额。`fast` 即时检索和地图向量检索各有一个独立名额，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
 

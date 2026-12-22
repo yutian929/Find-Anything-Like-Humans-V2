@@ -102,9 +102,14 @@ class MapStoreTests(unittest.TestCase):
                 self.assertEqual(set(result["matched_ids"]), {1, 2})
                 report = Path(result["result_json_path"])
                 self.assertEqual(report.parent.parent.name, "vector")
-                self.assertEqual(json.loads(report.read_text())["matched_ids"], result["matched_ids"])
+                saved = json.loads(report.read_text())
+                self.assertEqual(saved["matched_ids"], result["matched_ids"])
+                self.assertIs(saved["success"], True)
                 for row in result["results"]:
                     self.assertTrue(Path(row["evidence"]["bbox_path"]).is_file())
+                miss = vector_query_response(search, {**payload, "threshold": 1.0}, exporter=exporter)
+                self.assertEqual(miss["matched_ids"], [])
+                self.assertIs(json.loads(Path(miss["result_json_path"]).read_text())["success"], False)
 
     def test_resume_preserves_features_and_verifies_first_observation(self):
         with TemporaryDirectory() as directory:

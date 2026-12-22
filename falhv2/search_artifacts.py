@@ -1,4 +1,4 @@
-"""Write search reports under the shared search output directory."""
+"""Shared search result semantics and report writers."""
 
 from datetime import datetime, timezone
 import json
@@ -10,6 +10,20 @@ from uuid import uuid4
 
 
 _LOG = logging.getLogger(__name__)
+
+
+def search_success(kind: str, result: dict) -> bool:
+    """Report a retrieval hit independently of depth availability or file export."""
+    if kind == "visual":
+        return result.get("status") in ("found_latest", "found_historical")
+    if result.get("status", "ok") != "ok":
+        return False
+    if kind == "instant":
+        return bool(result.get("results"))
+    if kind == "vector":
+        # Some backends include below-threshold candidates in results.
+        return bool(result.get("matched_ids"))
+    raise ValueError(f"Unknown search kind: {kind}")
 
 
 def create_result_dir(output_root, kind, query):
@@ -68,6 +82,9 @@ def write_verification_pair(directory, pair):
 
 
 def export_vector_result(output_root, read_evidence, query, result, *, kind="vector", verification_pair=None):
+    # The map daemon writes vector reports before L4 receives its response.
+    if kind == "vector":
+        result["success"] = search_success(kind, result)
     started = perf_counter()
     try:
         directory = create_result_dir(output_root, kind, query)

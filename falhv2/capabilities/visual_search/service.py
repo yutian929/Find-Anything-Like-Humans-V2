@@ -10,7 +10,7 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
-from falhv2.search_artifacts import create_result_dir, write_result, write_verification_pair
+from falhv2.search_artifacts import create_result_dir, search_success, write_result, write_verification_pair
 
 
 # A tie in a binary predicate counts as yes for both the full image and the pair.
@@ -247,6 +247,7 @@ def search_snapshots_in_db(
                 result["matches"] = all_hits
                 break
 
+    result["success"] = search_success("visual", result)
     if result_dir is not None:
         write_result(result_dir, result)
 

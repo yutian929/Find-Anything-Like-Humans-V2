@@ -493,13 +493,14 @@ class CapabilityRegistry:
             if type(threshold) not in (int, float) or not -1 <= threshold <= 1:
                 raise ValueError("threshold must be a number in [-1, 1]")
         if self.replaying:
-            return {"status": "replay_unavailable", "error": "instant-search requires a live L2 session"}
+            return {"status": "replay_unavailable", "success": False,
+                    "error": "instant-search requires a live L2 session"}
         if mode == "accurate":
             client = self._get_valen_client(query, valen_client_override)
         try:
             frame = latest_rgbd_pose(self.system_config.l2, timeout_s=frame_timeout_s)
         except TimeoutError as exc:
-            return {"status": "frame_unavailable", "error": str(exc)}
+            return {"status": "frame_unavailable", "success": False, "error": str(exc)}
         output_root = self.outputs_dir if export else None
         if mode == "fast":
             return search_frame_fast(frame, query.strip(), vector, threshold=threshold,

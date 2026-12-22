@@ -47,8 +47,9 @@ class InstantSearchTests(unittest.TestCase):
 
     def test_projection_and_vector_layout(self):
         result = self.search()
-        self.assertEqual(set(result), {"status", "method", "query_source", "threshold", "eligible_count",
+        self.assertEqual(set(result), {"status", "success", "method", "query_source", "threshold", "eligible_count",
                                        "scored_count", "matched_ids", "results"})
+        self.assertIs(result["success"], True)
         self.assertEqual(result["matched_ids"], [-1])
         row, = result["results"]
         self.assertEqual(set(row), {"key", "id", "state", "label", "box", "presence", "score", "raw_score"})
@@ -73,7 +74,9 @@ class InstantSearchTests(unittest.TestCase):
     def test_no_fabricated_depth(self):
         for value in (0, np.nan):
             self.frame.depth_m.fill(value)
-            row, = self.search()["results"]
+            result = self.search()
+            self.assertIs(result["success"], True)
+            row, = result["results"]
             self.assertIsNone(row["box"]["center"])
             self.assertFalse(row["presence"]["localized"])
         self.frame.depth_m.fill(1)
@@ -82,7 +85,9 @@ class InstantSearchTests(unittest.TestCase):
 
     def test_absent_ignores_proposed_box_and_skips_verification(self):
         self.client.presence_and_locate.return_value["image_present"] = .499
-        self.assertEqual(self.search()["results"], [])
+        result = self.search()
+        self.assertIs(result["success"], False)
+        self.assertEqual(result["results"], [])
         self.client.presence_and_locate.assert_called_once()
         self.client.verify_pairs_batch.assert_not_called()
 
@@ -94,11 +99,26 @@ class InstantSearchTests(unittest.TestCase):
                 self.search(mode="fast")
             fast.assert_called_once()
             self.registry.replaying = True
-            self.assertEqual(self.registry.instant_search("杯子", mode="fast")["status"], "replay_unavailable")
+            replay = self.registry.instant_search("杯子", mode="fast")
+            self.assertEqual(replay["status"], "replay_unavailable")
+            self.assertIs(replay["success"], False)
             fast.assert_called_once()
         for kwargs in ({"mode": "parallel"}, {"threshold": .1}, {"mode": "fast", "threshold": float("nan")}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.registry.instant_search("杯子", **kwargs)
+
+    def test_busy_fast_frame_and_cli_errors_are_unsuccessful(self):
+        with patch("falhv2.capabilities.instant_search.query_frame", return_value={"status": "busy", "error": "busy"}):
+            busy = self.search(mode="fast")
+            self.assertEqual(busy["status"], "busy")
+            self.assertIs(busy["success"], False)
+        for args in (["instant-search", "杯子", "--threshold", ".1"],
+                     ["vector-search", "杯子", "--top-k", "0"], ["visual-search", " "]):
+            with self.subTest(args=args), redirect_stdout(StringIO()) as out:
+                self.assertEqual(main([*args, "--no-export"]), 1)
+                error = json.loads(out.getvalue())
+                self.assertIs(error["success"], False)
+                self.assertTrue(error["error"])
 
     def test_fast_cli_and_export(self):
         answer = {"eligible_count": 2, "scored_count": 2,
@@ -106,6 +126,7 @@ class InstantSearchTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("falhv2.capabilities.instant_search.query_frame", return_value=answer):
             self.registry.outputs_dir = Path(tmp)
             hit = self.search(mode="fast", export=True)
+            self.assertIs(hit["success"], True)
             self.assertEqual(hit["method"], "siglip2_instant")
             self.assertEqual(hit["results"][0]["box"]["center"], [.8, 2.2, 5.0])
             evidence = hit["results"][0]["evidence"]
@@ -114,7 +135,9 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(json.loads(Path(hit["result_json_path"]).read_text()), hit)
             with patch("falhv2.robot_adapter.stream.latest_rgbd_pose", return_value=self.frame), redirect_stdout(StringIO()) as out:
                 self.assertEqual(main(["instant-search", "杯子", "--mode", "fast", "--threshold", ".24", "--no-export"]), 0)
-            self.assertEqual(json.loads(out.getvalue())["results"], [])
+            miss = json.loads(out.getvalue())
+            self.assertIs(miss["success"], False)
+            self.assertEqual(miss["results"], [])
 
     def test_empty_box_skips_verification_before_pixel_rounding(self):
         self.client.presence_and_locate.return_value["bbox"] = [.27, .25, .27, .75]
@@ -153,6 +176,8 @@ class InstantSearchTests(unittest.TestCase):
             result = self.search(export=True)
             report = Path(result["result_json_path"])
             self.assertEqual(list(report.parent.iterdir()), [report])
+            self.assertIs(result["success"], False)
+            self.assertEqual(json.loads(report.read_text()), result)
             self.assertEqual(result["export"]["image_bytes"], 0)
 
     def test_l2_subscription_and_replay_isolation(self):
@@ -168,6 +193,7 @@ class InstantSearchTests(unittest.TestCase):
             self.client.reset_mock()
             result = self.registry.instant_search("cup", valen_client_override=self.client, frame_timeout_s=.02)
             self.assertEqual(result["status"], "frame_unavailable")
+            self.assertIs(result["success"], False)
             self.client.presence_and_locate.assert_not_called()
             self.registry.replaying = True
             with patch("falhv2.robot_adapter.stream.latest_rgbd_pose") as capture:
@@ -205,9 +231,12 @@ class InstantSearchTests(unittest.TestCase):
                 self.assertEqual(main(["instant-search", "杯子", "--frame-timeout-s", "1", "--no-export"]), 0)
             self.assertEqual(capture.call_args.kwargs["timeout_s"], 1)
             result = self.registry.dispatch_tool("instant_search", {"query": "杯子", "export": False})
+            self.assertIs(result["success"], True)
             self.assertEqual(json.loads(out.getvalue()), result)
             capture.side_effect = TimeoutError("no frame")
             out = StringIO()
             with redirect_stdout(out):
                 self.assertEqual(main(["instant-search", "-q", "杯子", "--no-export"]), 1)
-            self.assertEqual(json.loads(out.getvalue())["status"], "frame_unavailable")
+            unavailable = json.loads(out.getvalue())
+            self.assertEqual(unavailable["status"], "frame_unavailable")
+            self.assertIs(unavailable["success"], False)

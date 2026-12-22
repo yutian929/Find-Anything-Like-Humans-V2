@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from falhv2.interfaces.search_api import make_server
+from falhv2.search_artifacts import search_success
 
 
 @contextmanager
@@ -57,9 +58,9 @@ class SearchStartupTests(unittest.TestCase):
 class SearchHTTPTests(unittest.TestCase):
     def setUp(self):
         self.registry = Mock()
-        self.registry.valen_search.return_value = {"status": "no_snapshots", "match": None}
-        self.registry.instant_search.return_value = {"status": "ok", "matched_ids": [], "results": []}
-        self.registry.vector_query.return_value = {"status": "ok", "matched_ids": [7]}
+        self.registry.valen_search.return_value = {"status": "no_snapshots", "match": None, "success": False}
+        self.registry.instant_search.return_value = {"status": "ok", "matched_ids": [], "results": [], "success": False}
+        self.registry.vector_query.return_value = {"status": "ok", "matched_ids": [7], "success": True}
         self.server = make_server(self.registry, "127.0.0.1", 0)
         ctx = running(self.server)
         self.base = ctx.__enter__()
@@ -68,15 +69,15 @@ class SearchHTTPTests(unittest.TestCase):
     def test_routes_and_parameter_delegation(self):
         query = {"query": "杯子"}
         self.assertEqual(post(self.base, "/v1/visual-search", dict(query, only_views=[[0, 1]])),
-                         (200, {**self.registry.valen_search.return_value, "success": False}))
+                         (200, self.registry.valen_search.return_value))
         self.registry.valen_search.assert_called_once_with(**query, only_views=[[0, 1]], export=False)
         vector = dict(query, top_k=3, threshold=.11, use_templates=True, include_absent=True, export=True)
         self.assertEqual(post(self.base, "/v1/vector-search", vector),
-                         (200, {**self.registry.vector_query.return_value, "success": True}))
+                         (200, self.registry.vector_query.return_value))
         self.registry.vector_query.assert_called_once_with(**vector)
         single = dict(query, frame_timeout_s=1)
         self.assertEqual(post(self.base, "/v1/instant-search", single),
-                         (200, {**self.registry.instant_search.return_value, "success": False}))
+                         (200, self.registry.instant_search.return_value))
         self.registry.instant_search.assert_called_once_with(**single, export=False)
 
     def test_success_reports_a_match_independently_of_depth_or_candidates(self):
@@ -94,12 +95,17 @@ class SearchHTTPTests(unittest.TestCase):
         ]
         for route, search, result, expected in cases:
             with self.subTest(route=route, result=result):
-                search.return_value = result
+                self.assertIs(search_success(route, result), expected)
+                search.return_value = {**result, "success": expected}
                 code, data = post(self.base, f"/v1/{route}-search", {"query": "cup"})
                 self.assertEqual(code, 200)
                 self.assertIs(data.pop("success"), expected)
-                self.assertNotIn("success", result)
                 self.assertEqual(data, result)
+
+    def test_http_forwards_l4_success_without_recomputing_it(self):
+        self.registry.instant_search.return_value = {"status": "ok", "success": True}
+        self.assertEqual(post(self.base, "/v1/instant-search", {"query": "cup"}),
+                         (200, self.registry.instant_search.return_value))
 
     def test_search_errors_return_false_and_keep_http_error_details(self):
         q = {"query": "cup"}
@@ -328,6 +334,9 @@ class SearchIntegrationTests(unittest.TestCase):
                     anchor = dict(station_index=0, position=[0, 0], observations=[dict(yaw_index=0, yaw_rad=0)])
                     snapshots.publish_anchor_plan({"anchors": [anchor]}, grid_revision_used=1,
                                                   object_revision_used=0, map_id="mock")
+                    empty = registry.valen_search("杯子", export=False)
+                    self.assertEqual(empty["status"], "no_snapshots")
+                    self.assertIs(empty["success"], False)
                     frame = latest_rgbd_pose(registry.system_config.l2)
                     snapshots.record_snapshot(0, 0, "visit", frame, simulated=True)
                     code, visual = post(base, "/v1/visual-search", q)
@@ -346,6 +355,11 @@ class SearchIntegrationTests(unittest.TestCase):
                     self.assertFalse(registry.outputs_dir.exists())
                     code, saved = post(base, "/v1/visual-search", dict(q, export=True))
                     self.assertEqual(code, 200, saved)
+                    self.assertIs(saved["success"], True)
+                    self.assertIs(json.loads(Path(saved["result_json_path"]).read_text())["success"], True)
+                    miss = registry.valen_search("杯子", only_views=[[99, 0]], export=True)
+                    self.assertIs(miss["success"], False)
+                    self.assertIs(json.loads(Path(miss["result_json_path"]).read_text())["success"], False)
                     for key in ("rgb_path", "bbox_path", "crop_path"):
                         self.assertTrue(Path(saved["match"][key]).is_file())
             finally:

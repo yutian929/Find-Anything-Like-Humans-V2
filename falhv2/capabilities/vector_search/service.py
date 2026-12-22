@@ -10,6 +10,8 @@ from urllib.request import Request, urlopen
 
 import msgpack
 
+from falhv2.search_artifacts import search_success
+
 
 def query_frame(config: dict, query: str, rgb) -> dict:
     """Send one lossless RGB image to the local L3 detector. Keep depth and pose in L4."""
@@ -56,10 +58,11 @@ def query_vectors(config: dict, query: str, *, top_k: int | None = None,
         with urlopen(request, timeout=float(config.get("timeout_s", 10.0))) as response:
             result = json.load(response)
             result["status"] = "ok"
+            result["success"] = search_success("vector", result)
             return result
     except HTTPError as exc:
-        return {"status": "error", "endpoint": endpoint,
+        return {"status": "error", "success": False, "endpoint": endpoint,
                 "error": f"HTTP {exc.code}: {exc.read(300).decode(errors='replace')}"}
     except (URLError, TimeoutError) as exc:
-        return {"status": "object_map_offline", "endpoint": endpoint,
+        return {"status": "object_map_offline", "success": False, "endpoint": endpoint,
                 "error": f"Object map vector endpoint unreachable ({exc}); start `bash falhv2.sh up`."}

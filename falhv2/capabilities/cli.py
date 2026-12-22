@@ -239,30 +239,25 @@ def main(argv: list[str] | None = None) -> int:
                                 return_home=args.return_home, timeout_s=args.timeout_s)
         _print_json(result)
         return 0 if result["status"] in ("completed", "dry_run", "nothing_pending") else 1
-    elif cmd == "instant-search":
+    elif cmd in ("instant-search", "valen-search", "vector-query"):
         try:
-            result = toolkit.instant_search(
-                args.query, mode=args.mode, threshold=args.threshold,
-                frame_timeout_s=args.frame_timeout_s, export=not args.no_export,
-            )
-        except (OSError, ValueError, RuntimeError) as exc:
-            result = {"status": "error", "error": str(exc)}
+            if cmd == "instant-search":
+                result = toolkit.instant_search(
+                    args.query, mode=args.mode, threshold=args.threshold,
+                    frame_timeout_s=args.frame_timeout_s, export=not args.no_export,
+                )
+            elif cmd == "valen-search":
+                result = toolkit.valen_search(args.query, export=not args.no_export)
+            else:
+                result = toolkit.vector_query(
+                    args.query, top_k=args.top_k, threshold=args.threshold,
+                    use_templates=args.use_templates, include_absent=args.include_absent,
+                    include_candidates=args.include_candidates, export=not args.no_export,
+                )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            result = {"status": "error", "success": False, "error": str(exc)}
         _print_json(result)
-        return 0 if result["status"] == "ok" else 1
-    elif cmd == "valen-search":
-        _print_json(toolkit.valen_search(args.query, export=not args.no_export))
-    elif cmd == "vector-query":
-        _print_json(
-            toolkit.vector_query(
-                args.query,
-                top_k=args.top_k,
-                threshold=args.threshold,
-                use_templates=args.use_templates,
-                include_absent=args.include_absent,
-                include_candidates=args.include_candidates,
-                export=not args.no_export,
-            )
-        )
+        return 1 if "error" in result else 0
     elif cmd == "pose":
         _print_json(toolkit.get_robot_pose())
     elif cmd == "navigate":

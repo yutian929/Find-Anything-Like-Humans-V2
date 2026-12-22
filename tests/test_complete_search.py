@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 import numpy as np
 from falhv2.capabilities.vector_search import service
 from falhv2.config import load_config as system_config
@@ -112,6 +113,19 @@ class CompleteSearchTests(TestCase):
             out = self.live.rank_text("cup", complete_search=True, include_absent=True)
             by_id = {row["id"]: row for row in out}
             self.assertAlmostEqual(by_id[1]["adjustments"]["fragment"], expected, places=5)
+
+    def test_l4_vector_success_uses_matches_and_handles_backend_errors(self):
+        with patch.object(service, "urlopen") as req:
+            for ids, expected in (([0], True), ([], False)):
+                data = {"matched_ids": ids, "results": [{"id": 0}], "success": not expected}
+                req.return_value.__enter__.return_value.read.return_value = json.dumps(data).encode()
+                self.assertIs(service.query_vectors({}, "cup", export=False)["success"], expected)
+            for exc, status in ((URLError("offline"), "object_map_offline"),
+                                (HTTPError("http://localhost/", 400, "bad query", {}, None), "error")):
+                req.side_effect = exc
+                result = service.query_vectors({}, "cup", export=False)
+                self.assertEqual(result["status"], status)
+                self.assertIs(result["success"], False)
 
     def test_l4_passes_only_requested_limit(self):
         with patch.object(service, "urlopen") as req:

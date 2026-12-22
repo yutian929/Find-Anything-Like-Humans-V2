@@ -228,7 +228,7 @@ curl -sS http://127.0.0.1:18767/v1/visual-search  -H 'Content-Type: application/
 curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3}'
 ```
 
-三个检索接口均返回顶层布尔字段 `success`。HTTP 200 时，`true` 表示命中，`false` 表示未命中。HTTP 4xx 或 5xx 时也返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
+三种检索都由 L4 判断是否命中。命令行 JSON、HTTP 响应、Python 返回字典和新导出的 `result.json` 都有顶层布尔字段 `success`。正常完成时，`true` 表示命中，`false` 表示未命中。命令行退出码 0 或 HTTP 200 只说明请求执行完成。检索报错的 JSON 也会返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
 
 即时检索通过 `mode` 选择一种模式，每次请求只返回一份 JSON。省略 `mode` 等同于 `"accurate"`。两种模式都只看最新有效帧，最多返回一个目标。
 
