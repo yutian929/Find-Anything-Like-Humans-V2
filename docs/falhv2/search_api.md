@@ -86,16 +86,18 @@ L4 统一判断检索是否命中。三种检索的命令行 JSON、HTTP 响应�
 
 ### 即时检索
 
-`fast` 和 `accurate` 正常完成时都在顶层返回一张本次检索所用的全分辨率图片。`image_base64` 是 PNG 文件的标准 Base64 字符串，不带 `data:image/png;base64,` 前缀。`image_type` 表示图片内容。
+`fast` 和 `accurate` 正常完成时都在顶层返回本次检索的原图。检测到目标时还会返回同一帧的标框图。两张图都是全分辨率 PNG，使用标准 Base64 编码，不带 `data:image/png;base64,` 前缀。
 
-| `success` | `image_type` | `image_base64` 解码后的图片 |
-| --- | --- | --- |
-| `true` | `bbox` | 在原图上标出最终命中框。即使无法定位三维坐标也保留标注 |
-| `false` | `rgb` | 同一帧的原始彩色图。没有候选、分数未过阈值或复核未通过时均不画框 |
+| `success` | `image_type` | `image_base64` | `bbox_base64` |
+| --- | --- | --- | --- |
+| `true` | `rgb` | 无标注的原始彩色图 | 带最终命中框的整图，即使三维定位失败也返回 |
+| `false` | `rgb` | 无标注的原始彩色图 | `null`，包括无候选、分数未过阈值或复核未通过 |
 
-HTTP 的 `export: false`、CLI 的 `--no-export` 和 Python 的 `export=False` 仅关闭文件导出。开启导出时 `result.json` 也包含这两个字段。取帧失败、服务忙或其他请求错误时没有图片字段，请先检查 HTTP 状态码或 `status`。终端和日志需要简短输出时可跳过打印 `image_base64`。
+旧版客户端若要保持命中时显示标框图、未命中时显示原图的效果，改用 `result.get("bbox_base64") or result["image_base64"]`。判断是否命中请读 `success`，`image_type` 现在固定为 `rgb`。
 
-以下 Python 示例将 HTTP 返回的图片保存到调用方本机。直接调用 `CapabilityRegistry.instant_search`、解析命令行 JSON 或读取 `result.json` 后，也可以用最后两行解码。
+HTTP 的 `export: false`、CLI 的 `--no-export` 和 Python 的 `export=False` 仅关闭文件导出。开启导出时 `result.json` 也包含上述字段。取帧失败、服务忙或其他请求错误时没有图片字段，请先检查 HTTP 状态码或 `status`。
+
+以下 Python 示例将原图和可用的标框图保存到调用方本机。直接调用 `CapabilityRegistry.instant_search`、解析命令行 JSON 或读取 `result.json` 后，也可以按相同方式解码。
 
 ```python
 import base64
@@ -107,8 +109,9 @@ response = requests.post("http://127.0.0.1:18767/v1/instant-search",
                          json={"query": "蓝色马克杯", "mode": "fast"}, timeout=60)
 response.raise_for_status()
 result = response.json()
-png = base64.b64decode(result["image_base64"], validate=True)
-Path(f'{result["image_type"]}.png').write_bytes(png)
+Path("rgb.png").write_bytes(base64.b64decode(result["image_base64"], validate=True))
+if result["bbox_base64"] is not None:
+    Path("bbox.png").write_bytes(base64.b64decode(result["bbox_base64"], validate=True))
 ```
 
 下例展示 `accurate` 命中时的字段。数值仅用于说明，图片数据已截短。
@@ -117,8 +120,9 @@ Path(f'{result["image_type"]}.png').write_bytes(png)
 {
   "status": "ok",
   "success": true,
-  "image_type": "bbox",
+  "image_type": "rgb",
   "image_base64": "iVBORw0KGgo...",
+  "bbox_base64": "iVBORw0KGgo...",
   "method": "valen_instant",
   "query_source": "text",
   "threshold": 0.5,
@@ -155,7 +159,7 @@ Path(f'{result["image_type"]}.png').write_bytes(png)
 2. `results[0].box.center` 是地图系下以米为单位的 `[x,y,z]`。从框中心附近的有效深度取中位数，再用同帧内参和 `T_map_camera` 投影。这是可见表面的估计点，框偏差会影响位置。单帧无法恢复完整物体尺寸和朝向，因此 `size` 和 `yaw` 为 `null`。
 3. 若目标已命中，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
 4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`fast` 的 `presence.evidence` 为 `siglip2_frame`，`score` 和 `raw_score` 为相似度，不含 Valen 概率字段。以下仅适用于 `accurate`。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
-5. 命中且开启导出时，可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。其中 `bbox.png` 与 `image_base64` 解码得到的 PNG 完全一致。未命中时只写 `result.json`，可从其中直接取出原图。
+5. 命中且开启导出时，可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。其中 `rgb.jpg` 是原图的 JPEG 版本，`bbox.png` 与 `bbox_base64` 解码得到的 PNG 完全一致。未命中时只写 `result.json`，可从 `image_base64` 取出原图。
 
 ### 向量检索
 

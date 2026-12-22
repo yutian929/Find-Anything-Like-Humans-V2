@@ -55,12 +55,20 @@ def search_frame_fast(frame: RGBDFrame, query: str, config: dict, *, threshold: 
                          output_root=output_root, expected_xyz=expected_xyz)
 
 
+def _encode_png(image) -> bytes:
+    ok, png = cv2.imencode(".png", image)
+    if not ok:
+        raise RuntimeError("Cannot encode instant-search image as PNG")
+    return png.tobytes()
+
+
 def _frame_result(frame, image, query, match, *, score, method, threshold, eligible, scored, output_root, expected_xyz):
     rows = []
-    display, crop = image, None
+    bbox_png = crop = None
     if match is not None:
         box = match["bbox_xyxy_px"]
-        display, crop = verification_pair(image, box)
+        marked, crop = verification_pair(image, box)
+        bbox_png = _encode_png(marked)
         metadata = {
             "source": "live_frame",
             "frame_id": frame.frame_id,
@@ -88,17 +96,13 @@ def _frame_result(frame, image, query, match, *, score, method, threshold, eligi
         "scored_count": scored,
         "matched_ids": [row["id"] for row in rows],
         "results": rows,
+        "image_type": "rgb",
+        "image_base64": base64.b64encode(_encode_png(image)).decode("ascii"),
+        "bbox_base64": base64.b64encode(bbox_png).decode("ascii") if bbox_png is not None else None,
     }
     result["success"] = search_success("instant", result)
     if expected_xyz is not None:
         result["region_observation"] = diagnose_region_in_frame(frame, expected_xyz)
-
-    # The caller gets this exposure even when exports are disabled or no box passed verification.
-    ok, png = cv2.imencode(".png", display)
-    if not ok:
-        raise RuntimeError("Cannot encode instant-search image as PNG")
-    result["image_type"] = "bbox" if result["success"] else "rgb"
-    result["image_base64"] = base64.b64encode(png).decode("ascii")
 
     if output_root is not None:
         def read_evidence(ids):
@@ -107,6 +111,6 @@ def _frame_result(frame, image, query, match, *, score, method, threshold, eligi
                 raise OSError("Cannot encode live frame")
             return {ids[0]: (data.tobytes(), metadata)}
 
-        pair = (png.tobytes(), crop) if rows else None
+        pair = (bbox_png, crop) if bbox_png is not None else None
         export_vector_result(output_root, read_evidence, query, result, kind="instant", verification_pair=pair)
     return result

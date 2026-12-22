@@ -46,17 +46,25 @@ class InstantSearchTests(unittest.TestCase):
         capture.assert_called_once()
         return result
 
-    def assert_image(self, result, kind, expected_bgr):
-        self.assertEqual(result["image_type"], kind)
-        png = base64.b64decode(result["image_base64"], validate=True)
+    def assert_png(self, encoded, expected_bgr):
+        png = base64.b64decode(encoded, validate=True)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         pixels = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
         np.testing.assert_array_equal(pixels, expected_bgr)
 
+    def assert_images(self, result, marked=None):
+        self.assertEqual(result["image_type"], "rgb")
+        self.assert_png(result["image_base64"], self.frame.rgb[:, :, ::-1])
+        if marked is None:
+            self.assertIsNone(result["bbox_base64"])
+        else:
+            self.assert_png(result["bbox_base64"], marked)
+
     def test_projection_and_vector_layout(self):
         result = self.search()
         self.assertEqual(set(result), {"status", "success", "method", "query_source", "threshold", "eligible_count",
-                                       "scored_count", "matched_ids", "results", "image_type", "image_base64"})
+                                       "scored_count", "matched_ids", "results", "image_type", "image_base64",
+                                       "bbox_base64"})
         self.assertIs(result["success"], True)
         self.assertEqual(result["matched_ids"], [-1])
         row, = result["results"]
@@ -76,7 +84,7 @@ class InstantSearchTests(unittest.TestCase):
         np.testing.assert_array_equal(image, self.frame.rgb[:, :, ::-1])
         (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
         np.testing.assert_array_equal(marked, _rainbow_box(image, [5, 5, 15, 15]))
-        self.assert_image(result, "bbox", marked)
+        self.assert_images(result, marked)
         np.testing.assert_array_equal(crop, image[5:15, 5:15])
         json.dumps(result, allow_nan=False)
 
@@ -85,7 +93,7 @@ class InstantSearchTests(unittest.TestCase):
             self.frame.depth_m.fill(value)
             result = self.search()
             self.assertIs(result["success"], True)
-            self.assertEqual(result["image_type"], "bbox")
+            self.assert_images(result, _rainbow_box(self.frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
             row, = result["results"]
             self.assertIsNone(row["box"]["center"])
             self.assertFalse(row["presence"]["localized"])
@@ -98,7 +106,7 @@ class InstantSearchTests(unittest.TestCase):
         result = self.search()
         self.assertIs(result["success"], False)
         self.assertEqual(result["results"], [])
-        self.assert_image(result, "rgb", self.frame.rgb[:, :, ::-1])
+        self.assert_images(result)
         self.client.presence_and_locate.assert_called_once()
         self.client.verify_pairs_batch.assert_not_called()
 
@@ -114,6 +122,7 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(replay["status"], "replay_unavailable")
             self.assertIs(replay["success"], False)
             self.assertNotIn("image_base64", replay)
+            self.assertNotIn("bbox_base64", replay)
             fast.assert_called_once()
         for kwargs in ({"mode": "parallel"}, {"threshold": .1}, {"mode": "fast", "threshold": float("nan")}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
@@ -125,6 +134,7 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(busy["status"], "busy")
             self.assertIs(busy["success"], False)
             self.assertNotIn("image_base64", busy)
+            self.assertNotIn("bbox_base64", busy)
         for args in (["instant-search", "杯子", "--threshold", ".1"],
                      ["vector-search", "杯子", "--top-k", "0"], ["visual-search", " "]):
             with self.subTest(args=args), redirect_stdout(StringIO()) as out:
@@ -141,10 +151,10 @@ class InstantSearchTests(unittest.TestCase):
             hit = self.search(mode="fast", export=True)
             self.assertIs(hit["success"], True)
             self.assertEqual(hit["method"], "siglip2_instant")
-            self.assert_image(hit, "bbox", _rainbow_box(self.frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
+            self.assert_images(hit, _rainbow_box(self.frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
             self.assertEqual(hit["results"][0]["box"]["center"], [.8, 2.2, 5.0])
             evidence = hit["results"][0]["evidence"]
-            self.assertEqual(Path(evidence["bbox_path"]).read_bytes(), base64.b64decode(hit["image_base64"]))
+            self.assertEqual(Path(evidence["bbox_path"]).read_bytes(), base64.b64decode(hit["bbox_base64"]))
             self.assertEqual(evidence["frame_id"], self.frame.frame_id)
             np.testing.assert_array_equal(cv2.imread(evidence["crop_path"]), self.frame.rgb[5:15, 5:15, ::-1])
             self.assertEqual(json.loads(Path(hit["result_json_path"]).read_text()), hit)
@@ -153,11 +163,14 @@ class InstantSearchTests(unittest.TestCase):
             miss = json.loads(out.getvalue())
             self.assertIs(miss["success"], False)
             self.assertEqual(miss["results"], [])
-            self.assert_image(miss, "rgb", self.frame.rgb[:, :, ::-1])
+            self.assert_images(miss)
+            self.assertEqual(miss["image_base64"], hit["image_base64"])
 
     def test_empty_box_skips_verification_before_pixel_rounding(self):
         self.client.presence_and_locate.return_value["bbox"] = [.27, .25, .27, .75]
-        self.assertEqual(self.search()["matched_ids"], [])
+        result = self.search()
+        self.assertEqual(result["matched_ids"], [])
+        self.assert_images(result)
         self.client.verify_pairs_batch.assert_not_called()
 
     def test_both_predicates_accept_ties_but_negative_pair_rejects(self):
@@ -195,12 +208,12 @@ class InstantSearchTests(unittest.TestCase):
             report = Path(result["result_json_path"])
             self.assertEqual(list(report.parent.iterdir()), [report])
             self.assertIs(result["success"], False)
-            self.assert_image(result, "rgb", original[:, :, ::-1])
+            self.assert_images(result)
             np.testing.assert_array_equal(self.frame.rgb, original)
             self.assertEqual(json.loads(report.read_text()), result)
             self.assertEqual(result["export"]["image_bytes"], 0)
 
-    def test_inline_image_survives_failed_export(self):
+    def test_inline_images_survive_failed_export(self):
         with TemporaryDirectory() as tmp:
             self.registry.outputs_dir = Path(tmp)
             with patch("falhv2.search_artifacts.create_result_dir", side_effect=OSError("no space")), \
@@ -208,7 +221,7 @@ class InstantSearchTests(unittest.TestCase):
                 result = self.search(export=True)
         self.assertIn("export_error", result)
         self.assertIs(result["success"], True)
-        self.assert_image(result, "bbox", _rainbow_box(self.frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
+        self.assert_images(result, _rainbow_box(self.frame.rgb[:, :, ::-1], [5, 5, 15, 15]))
 
     def test_l2_subscription_and_replay_isolation(self):
         with TemporaryDirectory() as tmp:
@@ -225,6 +238,7 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(result["status"], "frame_unavailable")
             self.assertIs(result["success"], False)
             self.assertNotIn("image_base64", result)
+            self.assertNotIn("bbox_base64", result)
             self.assertNotIn("image_type", result)
             self.client.presence_and_locate.assert_not_called()
             self.registry.replaying = True

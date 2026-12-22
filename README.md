@@ -235,7 +235,7 @@ curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/
 - `fast` 使用本机 L3 常驻的 YOLOE 和 SigLIP2 检测并匹配当前画面中的候选框。只返回相似度最高且严格超过 `threshold` 的框，默认阈值为 0.10。分数是余弦相似度。
 - `accurate` 第一次将原图交给 Valen，同时判断目标是否存在并预测目标框。存在概率达到 0.5 且框有效时，第二次将带彩虹框的整图和原图裁剪一起交给模型复核。复核概率达到 0.5 才命中。快照检索仍先批量筛选原图，再给通过的快照定位和复核。
 
-即时检索正常完成时，`image_base64` 始终包含本次检索用的整帧图片，格式为无损 PNG 的纯 Base64。命中时 `image_type` 为 `bbox`，图片带目标框。未命中时为 `rgb`，图片保留原始像素。HTTP 默认不写文件，CLI 默认导出。关闭导出仍会收到图片，解码示例见[即时检索说明](docs/falhv2/search_api.md#即时检索)。
+即时检索正常完成时，`image_base64` 始终返回本帧原图，`image_type` 固定为 `rgb`。命中时，`bbox_base64` 另含同一帧的标框图，未命中时为 `null`。两张图都采用全分辨率 PNG 的纯 Base64 编码。HTTP 默认不写文件，CLI 默认导出。关闭导出仍会收到图片，解码示例见[即时检索说明](docs/falhv2/search_api.md#即时检索)。
 
 命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，仍返回带框图片。未命中时 `results` 为空。回放会话拒绝即时检索。
 
