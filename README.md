@@ -227,6 +227,8 @@ curl -sS http://127.0.0.1:18767/v1/visual-search  -H 'Content-Type: application/
 curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3}'
 ```
 
+三个检索接口均返回顶层布尔字段 `success`。HTTP 200 时，`true` 表示命中，`false` 表示未命中。HTTP 4xx 或 5xx 时也返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
+
 即时检索和快照检索共用 Valen 的三个步骤。先判断整图中是否有目标，再定位，最后把带彩虹框的整图和原图裁剪一起交给模型复核。两次判断都以概率 ≥ 0.5 为通过，框置信度仅供参考，无需配置阈值。
 
 即时检索只取当前一帧，命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，未命中时 `results` 为空。回放会话拒绝即时检索。HTTP 默认不保存图片，CLI 默认导出。

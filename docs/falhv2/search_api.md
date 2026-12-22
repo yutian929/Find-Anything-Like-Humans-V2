@@ -61,6 +61,14 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 
 ## 如何读取结果
 
+三个 L5 检索接口的 JSON 响应都包含顶层布尔字段 `success`。先检查 HTTP 状态码。HTTP 200 时，`success: true` 表示命中目标，`success: false` 表示没有命中。HTTP 4xx 或 5xx 时，`success` 也为 `false`，此时应读取 `error` 处理请求失败。健康检查 `GET /health` 和命令行输出保持不变。
+
+| 接口 | `success` 为 `true` 的条件 | 调用方注意事项 |
+| --- | --- | --- |
+| `/v1/instant-search` | 当前帧有通过复核的目标，`results` 非空 | 使用三维坐标前还需确认 `results[0].presence.localized` 为 `true` |
+| `/v1/visual-search` | `status` 为 `found_latest` 或 `found_historical` | 历史命中仅表示曾拍到目标，不能据此判断它还在原处 |
+| `/v1/vector-search` | `matched_ids` 非空 | 仅有未超过阈值的候选时返回 `false` |
+
 ### 即时检索
 
 下例展示命中时的字段，数值仅用于说明。
@@ -68,6 +76,7 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 ```json
 {
   "status": "ok",
+  "success": true,
   "method": "valen_instant",
   "query_source": "text",
   "threshold": 0.5,

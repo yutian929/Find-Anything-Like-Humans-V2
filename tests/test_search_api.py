@@ -68,15 +68,51 @@ class SearchHTTPTests(unittest.TestCase):
     def test_routes_and_parameter_delegation(self):
         query = {"query": "杯子"}
         self.assertEqual(post(self.base, "/v1/visual-search", dict(query, only_views=[[0, 1]])),
-                         (200, self.registry.valen_search.return_value))
+                         (200, {**self.registry.valen_search.return_value, "success": False}))
         self.registry.valen_search.assert_called_once_with(**query, only_views=[[0, 1]], export=False)
         vector = dict(query, top_k=3, threshold=.11, use_templates=True, include_absent=True, export=True)
-        self.assertEqual(post(self.base, "/v1/vector-search", vector), (200, self.registry.vector_query.return_value))
+        self.assertEqual(post(self.base, "/v1/vector-search", vector),
+                         (200, {**self.registry.vector_query.return_value, "success": True}))
         self.registry.vector_query.assert_called_once_with(**vector)
         single = dict(query, frame_timeout_s=1)
         self.assertEqual(post(self.base, "/v1/instant-search", single),
-                         (200, self.registry.instant_search.return_value))
+                         (200, {**self.registry.instant_search.return_value, "success": False}))
         self.registry.instant_search.assert_called_once_with(**single, export=False)
+
+    def test_success_reports_a_match_independently_of_depth_or_candidates(self):
+        unlocalized = {"presence": {"localized": False}, "box": {"center": None}}
+        cases = [
+            ("instant", self.registry.instant_search, {"status": "ok", "results": [unlocalized]}, True),
+            ("instant", self.registry.instant_search, {"status": "ok", "results": []}, False),
+            ("visual", self.registry.valen_search, {"status": "found_historical",
+                                                    "match": {"matched": True, "map_xyz_m_estimate": None}}, True),
+            ("visual", self.registry.valen_search, {"status": "not_found_in_snapshots", "match": None}, False),
+            ("visual", self.registry.valen_search, {"status": "no_snapshots", "match": None}, False),
+            ("vector", self.registry.vector_query, {"status": "ok", "matched_ids": [0]}, True),
+            ("vector", self.registry.vector_query, {"status": "ok", "matched_ids": [],
+                                                    "results": [{"id": 7, "score": 0.01}]}, False),
+        ]
+        for route, search, result, expected in cases:
+            with self.subTest(route=route, result=result):
+                search.return_value = result
+                code, data = post(self.base, f"/v1/{route}-search", {"query": "cup"})
+                self.assertEqual(code, 200)
+                self.assertIs(data.pop("success"), expected)
+                self.assertNotIn("success", result)
+                self.assertEqual(data, result)
+
+    def test_search_errors_return_false_and_keep_http_error_details(self):
+        q = {"query": "cup"}
+        code, data = post(self.base, "/v1/instant-search", {"query": ""})
+        self.assertEqual(code, 400)
+        self.assertIs(data["success"], False)
+        self.assertIn("error", data)
+        self.registry.instant_search.return_value = {"status": "frame_unavailable", "error": "no fresh frame"}
+        code, data = post(self.base, "/v1/instant-search", q)
+        self.assertEqual(code, 503)
+        self.assertEqual(data["status"], "frame_unavailable")
+        self.assertEqual(data["error"], "no fresh frame")
+        self.assertIs(data["success"], False)
 
     def test_validation_precedes_dispatch(self):
         for route, fields in [
@@ -109,7 +145,9 @@ class SearchHTTPTests(unittest.TestCase):
     def test_busy_and_unavailable_backends(self):
         q = {"query": "cup"}
         with self.server.searches["/v1/visual-search"][1]:
-            self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 429)
+            code, data = post(self.base, "/v1/instant-search", q)
+            self.assertEqual(code, 429)
+            self.assertIs(data["success"], False)
             self.assertEqual(post(self.base, "/v1/vector-search", q)[0], 200)
         self.registry.instant_search.return_value = {"status": "frame_unavailable"}
         self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 503)
@@ -118,6 +156,7 @@ class SearchHTTPTests(unittest.TestCase):
         self.registry.vector_query.return_value = {"status": "object_map_offline", "endpoint": "private"}
         code, data = post(self.base, "/v1/vector-search", q)
         self.assertEqual(code, 503)
+        self.assertIs(data["success"], False)
         self.assertNotIn("private", str(data))
         self.registry.valen_search.side_effect = ConnectionError("private")
         self.assertEqual(post(self.base, "/v1/visual-search", q)[0], 503)
@@ -182,6 +221,7 @@ class SearchIntegrationTests(unittest.TestCase):
                     q = {"query": "杯子"}
                     code, live = post(base, "/v1/instant-search", q)
                     self.assertEqual(code, 200, live)
+                    self.assertIs(live["success"], True)
                     self.assertFalse(registry.snapshot_db_path.exists())
                     self.assertFalse(registry.db_path.exists())
                     self.assertEqual(live["matched_ids"], [-1])
@@ -192,6 +232,7 @@ class SearchIntegrationTests(unittest.TestCase):
                     code, vector = post(base, "/v1/vector-search", q)
                     self.assertEqual(code, 200, vector)
                     self.assertEqual(set(vector), set(live))
+                    self.assertIs(vector["success"], False)
                     self.assertEqual(vector["matched_ids"], [])
                     snapshots = SnapshotMapStore(ObjectMapStore(registry.db_path), registry.snapshot_db_path)
                     anchor = dict(station_index=0, position=[0, 0], observations=[dict(yaw_index=0, yaw_rad=0)])
@@ -202,6 +243,7 @@ class SearchIntegrationTests(unittest.TestCase):
                     code, visual = post(base, "/v1/visual-search", q)
                     self.assertEqual(code, 200, visual)
                     self.assertEqual(visual["status"], "found_latest")
+                    self.assertIs(visual["success"], True)
                     self.assertNotIn("predicate_min", visual)
                     self.assertNotIn("bbox_min", visual)
                     self.assertEqual(visual["match"]["image_present"], .54)

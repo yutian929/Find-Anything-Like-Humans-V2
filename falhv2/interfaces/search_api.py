@@ -19,6 +19,18 @@ _FIELDS = {
 _LOG = logging.getLogger(__name__)
 
 
+def _has_match(path: str, result: dict) -> bool:
+    """A search hit does not require a valid depth or 3D position."""
+    if path == "/v1/visual-search":
+        return result.get("status") in ("found_latest", "found_historical")
+    if path == "/v1/instant-search":
+        return bool(result.get("results"))
+    if path == "/v1/vector-search":
+        # Some backends also return below-threshold candidates in results.
+        return bool(result.get("matched_ids"))
+    return False
+
+
 def _arguments(path, data):
     if not isinstance(data, dict) or data.keys() - _FIELDS[path]:
         raise ValueError("Expected a JSON object with supported search parameters")
@@ -55,6 +67,8 @@ class SearchHandler(BaseHTTPRequestHandler):
         super().setup()
 
     def _json(self, code, data):
+        if self.path in _FIELDS:
+            data = {**data, "success": code == 200 and _has_match(self.path, data)}
         body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
