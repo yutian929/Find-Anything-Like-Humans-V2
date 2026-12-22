@@ -50,8 +50,8 @@ def _open_room_grid(width_cells: int = 40, height_cells: int = 30, res: float = 
 
 
 class _AbsentValenClient:
-    def presence_batch(self, images, query):
-        return [0.1] * len(images)
+    def presence_and_locate(self, image, query):
+        return dict(image_present=.1, bbox=[0, 0, 0, 0], bbox_confidence=0.)
 
 
 class L4ActiveSkillsTests(unittest.TestCase):

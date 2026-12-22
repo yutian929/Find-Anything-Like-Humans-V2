@@ -137,6 +137,45 @@ class ValenBatchTests(unittest.TestCase):
         self.assertEqual([row["present"] for row in rows], [.6, None, .2])
         self.assertEqual([row["matched"] for row in rows], [True, False, False])
 
+    def test_live_presence_and_location_share_one_image_and_one_request(self):
+        from falhv2.capabilities.visual_search.service import evaluate_frame
+
+        client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
+        requests = []
+        def respond(request, timeout):
+            payload, = json.loads(request.data)["requests"]
+            requests.append(payload)
+            answers = ([
+                {"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .01},
+                {"name": "present", "type": "predicate", "probability": .5},
+            ] if len(requests) == 1 else [
+                {"name": "identity", "type": "predicate", "probability": .8},
+            ])
+            return BytesIO(json.dumps({"responses": [{"answers": answers}]}).encode())
+
+        image = np.full((32, 48, 3), 77, np.uint8)
+        with patch("falhv2.capabilities.visual_search.valen_client.urlopen", side_effect=respond):
+            row = evaluate_frame(client, "牛奶", image)
+        first, review = requests
+        self.assertEqual(first["questions"], [
+            {"name": "present", "type": "predicate", "instructions": "图中有「牛奶」。"},
+            {"name": "region", "type": "bbox", "image": 0,
+             "instructions": "Locate the object described in this request: 牛奶"},
+        ])
+        self.assertEqual([len(r["input"][0]["content"]) for r in requests], [1, 2])
+        self.assertEqual([q["name"] for q in review["questions"]], ["identity"])
+        self.assertEqual(row["bbox_xyxy_px"], [12, 8, 36, 24])
+        self.assertEqual((row["image_present"], row["present"], row["matched"]), (.5, .8, True))
+
+    def test_live_combined_response_requires_both_answers(self):
+        client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
+        image = np.zeros((32, 48, 3), np.uint8)
+        data = {"responses": [{"answers": [{"name": "present", "type": "predicate", "probability": .9}]}]}
+        with patch("falhv2.capabilities.visual_search.valen_client.urlopen",
+                   return_value=BytesIO(json.dumps(data).encode())):
+            with self.assertRaisesRegex(ValueError, "region"):
+                client.presence_and_locate(image, "牛奶")
+
     def test_pair_stays_in_one_message_even_on_http_batch_fallback(self):
         client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
         requests = []

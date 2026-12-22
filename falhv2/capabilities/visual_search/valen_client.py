@@ -90,13 +90,27 @@ class _BaseValenMixin:
             raise ValueError("Valen returned malformed xyxy bounds")
         return {"bbox": box, "bbox_confidence": _bounded(a["region"]["confidence"])}
 
+    @staticmethod
+    def _presence_prompt(target: str) -> str:
+        return f"图中有「{target}」。"
+
     def _predicate_batch(self, inputs: list[Any], name: str, instructions: str) -> list[float]:
         questions = [{"name": name, "type": "predicate", "instructions": instructions}]
         jobs = [(images, questions) for images in inputs]
         return [_bounded(a[name]["probability"]) for a in self.decisions_batch(jobs)]
 
     def presence_batch(self, images_bgr: list[Any], target: str) -> list[float]:
-        return self._predicate_batch(images_bgr, "present", f"图中有「{target}」。")
+        return self._predicate_batch(images_bgr, "present", self._presence_prompt(target))
+
+    def presence_and_locate(self, image_bgr: Any, target: str) -> dict[str, Any]:
+        """Share one image and one Decisions state between the two original questions."""
+        questions = [
+            {"name": "present", "type": "predicate", "instructions": self._presence_prompt(target)},
+            self._region_question(target),
+        ]
+        answers, = self.decisions_batch([(image_bgr, questions)])
+        return {"image_present": _bounded(answers["present"]["probability"]),
+                **self._region_answer(answers)}
 
     def locate_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
         questions = [self._region_question(target)]

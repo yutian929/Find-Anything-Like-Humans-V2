@@ -31,9 +31,9 @@ def exposure():
 class InstantSearchTests(unittest.TestCase):
     def setUp(self):
         self.registry = CapabilityRegistry()
-        self.client = Mock(spec=["presence_batch", "locate_batch", "verify_pairs_batch"])
-        self.client.presence_batch.return_value = [.54]
-        self.client.locate_batch.return_value = [dict(bbox=[.25, .25, .75, .75], bbox_confidence=.02)]
+        self.client = Mock(spec=["presence_and_locate", "verify_pairs_batch"])
+        self.client.presence_and_locate.return_value = dict(
+            image_present=.54, bbox=[.25, .25, .75, .75], bbox_confidence=.02)
         self.client.verify_pairs_batch.return_value = [.9]
         self.frame = exposure()
 
@@ -60,11 +60,10 @@ class InstantSearchTests(unittest.TestCase):
         self.assertEqual(row["presence"]["present"], .9)
         self.assertEqual((row["score"], row["raw_score"], result["threshold"]), (.9, .9, .5))
         self.assertEqual([c[0] for c in self.client.method_calls],
-                         ["presence_batch", "locate_batch", "verify_pairs_batch"])
+                         ["presence_and_locate", "verify_pairs_batch"])
         for call in self.client.method_calls:
             self.assertEqual(call.args[1], "蓝杯")
-        image, = self.client.presence_batch.call_args.args[0]
-        self.assertIs(self.client.locate_batch.call_args.args[0][0], image)
+        image = self.client.presence_and_locate.call_args.args[0]
         np.testing.assert_array_equal(image, self.frame.rgb[:, :, ::-1])
         (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
         np.testing.assert_array_equal(marked, _rainbow_box(image, [5, 5, 15, 15]))
@@ -81,10 +80,10 @@ class InstantSearchTests(unittest.TestCase):
         self.frame.depth_m[:, 10:] = 3
         self.assertIsNone(self.search()["results"][0]["box"]["center"])
 
-    def test_absent_skips_location_and_verification(self):
-        self.client.presence_batch.return_value = [.499]
+    def test_absent_ignores_proposed_box_and_skips_verification(self):
+        self.client.presence_and_locate.return_value["image_present"] = .499
         self.assertEqual(self.search()["results"], [])
-        self.client.locate_batch.assert_not_called()
+        self.client.presence_and_locate.assert_called_once()
         self.client.verify_pairs_batch.assert_not_called()
 
     def test_default_is_accurate_and_fast_never_falls_back(self):
@@ -118,12 +117,12 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())["results"], [])
 
     def test_empty_box_skips_verification_before_pixel_rounding(self):
-        self.client.locate_batch.return_value[0]["bbox"] = [.27, .25, .27, .75]
+        self.client.presence_and_locate.return_value["bbox"] = [.27, .25, .27, .75]
         self.assertEqual(self.search()["matched_ids"], [])
         self.client.verify_pairs_batch.assert_not_called()
 
     def test_both_predicates_accept_ties_but_negative_pair_rejects(self):
-        self.client.presence_batch.return_value = [.5]
+        self.client.presence_and_locate.return_value["image_present"] = .5
         self.client.verify_pairs_batch.return_value = [.5]
         self.assertEqual(self.search()["matched_ids"], [-1])
         self.client.verify_pairs_batch.return_value = [.499]
@@ -169,7 +168,7 @@ class InstantSearchTests(unittest.TestCase):
             self.client.reset_mock()
             result = self.registry.instant_search("cup", valen_client_override=self.client, frame_timeout_s=.02)
             self.assertEqual(result["status"], "frame_unavailable")
-            self.client.presence_batch.assert_not_called()
+            self.client.presence_and_locate.assert_not_called()
             self.registry.replaying = True
             with patch("falhv2.robot_adapter.stream.latest_rgbd_pose") as capture:
                 self.assertEqual(self.registry.instant_search("cup")["status"], "replay_unavailable")

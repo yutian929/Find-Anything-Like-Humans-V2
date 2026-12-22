@@ -9,7 +9,7 @@ from falhv2.robot_adapter.models import RGBDFrame
 from falhv2.search_artifacts import export_vector_result
 from .raw_vision import diagnose_region_in_frame
 from .vector_search.service import query_frame
-from .visual_search.service import PREDICATE_THRESHOLD, evaluate_batch, project_box_center, verification_pair
+from .visual_search.service import PREDICATE_THRESHOLD, evaluate_frame, project_box_center, verification_pair
 
 
 def search_frame(
@@ -22,7 +22,7 @@ def search_frame(
 ) -> dict:
     """Use the vector response layout, with a request-local ID and a measured point."""
     image = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
-    answer, = evaluate_batch(client, query, [image])
+    answer = evaluate_frame(client, query, image)
     match = None
     if answer["matched"]:
         match = {

@@ -193,6 +193,13 @@ class SimulatedBackend(BaseHTTPRequestHandler):
             return self._reply(vector_query_response(LiveSearch(None), data))
 
         def answers(request):
+            if [q["type"] for q in request["questions"]] == ["predicate", "bbox"]:
+                assert [q["name"] for q in request["questions"]] == ["present", "region"]
+                assert len(request["input"][0]["content"]) == 1
+                return {"answers": [
+                    {"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .03},
+                    {"name": "present", "type": "predicate", "probability": .54},
+                ]}
             if [q["type"] for q in request["questions"]] == ["bbox"]:
                 return {"answers": [{"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .03}]}
             if [q["type"] for q in request["questions"]] == ["predicate"]:

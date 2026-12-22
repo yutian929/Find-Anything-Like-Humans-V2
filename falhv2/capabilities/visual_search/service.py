@@ -90,6 +90,14 @@ def verification_pair(image: np.ndarray, box: Sequence[int]) -> tuple[np.ndarray
     return _rainbow_box(image, box), image[y0:y1, x0:x1]
 
 
+def evaluate_frame(client: Any, target: str, image: np.ndarray) -> dict[str, Any]:
+    """Ask both first-pass questions together on a single live exposure."""
+    row = dict(client.presence_and_locate(image, target), bbox_xyxy_px=None, present=None, matched=False)
+    if row["image_present"] >= PREDICATE_THRESHOLD:
+        _verify_regions(client, target, [(row, image)])
+    return row
+
+
 def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[dict[str, Any]]:
     """Evaluate one batch of BGR images in order, independent of their source."""
     presence = client.presence_batch(images, target)
@@ -104,14 +112,20 @@ def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[d
         return rows
 
     regions = client.locate_batch([image for _, image in positives], target)
-    candidates, pairs = [], []
-    for (row, image), region in zip(positives, regions, strict=True):
+    for (row, _), region in zip(positives, regions, strict=True):
         row.update(region)
+    _verify_regions(client, target, positives)
+    return rows
+
+
+def _verify_regions(client: Any, target: str, positives: list[tuple[dict, np.ndarray]]) -> None:
+    candidates, pairs = [], []
+    for row, image in positives:
         # Check before rounding: an empty fractional box can round outwards to a pixel.
-        x0, y0, x1, y1 = region["bbox"]
+        x0, y0, x1, y1 = row["bbox"]
         if x0 >= x1 or y0 >= y1:
             continue
-        box = _pixel_box(image, region["bbox"])
+        box = _pixel_box(image, row["bbox"])
         row["bbox_xyxy_px"] = box
         pairs.append(verification_pair(image, box))
         candidates.append(row)
@@ -120,7 +134,6 @@ def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[d
         for row, score in zip(candidates, scores, strict=True):
             row["present"] = score
             row["matched"] = score >= PREDICATE_THRESHOLD
-    return rows
 
 
 def _snapshot_row(item: dict[str, Any], evaluation: dict[str, Any]) -> dict[str, Any]:
