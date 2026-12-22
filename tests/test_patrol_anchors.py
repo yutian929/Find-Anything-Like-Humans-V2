@@ -72,6 +72,9 @@ class PatrolTests(unittest.TestCase):
         rc, out = self.cli("--all", "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertEqual([s["station_index"] for s in out["route"]], [5, 1])
+        self.assertEqual(out["planned_views"], 3)
+        self.assertEqual(out["reachability_check"], "on_navigation")
+        self.assertEqual(out["distance_metric"], "euclidean")
         self.assertEqual(out["reachable_views"], 3)
         self.assertAlmostEqual(out["estimated_distance_m"], 4.)
         self.robot.navigate_to_pose.assert_not_called()
@@ -91,17 +94,58 @@ class PatrolTests(unittest.TestCase):
         self.reg.snapshots.mark_all_stale("test")
         self.assertEqual(self.cli("--resume")[1]["refreshed"], 3)
 
-    def test_disconnected_keeps_reachable_and_reports_partial(self):
+    def test_tight_start_is_not_snapped_or_rejected_and_return_uses_actual_pose(self):
+        # x=6.3 is only 30 cm from the wall, inside the old inflation radius.
+        pose = self.robot.config["pose"] = dict(self.start, x=6.3)
+        self.publish()
+        with patch.object(self.robot, "get_robot_spec", side_effect=AssertionError("local clearance check")):
+            rc, preview = self.cli("--all", "--return-home", "--dry-run")
+            self.assertEqual(rc, 0, preview)
+            self.assertEqual(preview["start_pose"], pose)
+            self.assertEqual(preview["planned_views"], 3)
+            self.assertAlmostEqual(preview["estimated_distance_m"], 8.4)
+            self.robot.navigate_to_pose.assert_not_called()
+            rc, out = self.cli("--all", "--return-home")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["refreshed"], 3)
+        self.assertEqual(self.robot.navigate_to_pose.call_count, 4)
+        self.assertEqual(self.robot.get_pose(), pose)
+
+    def test_first_goal_rejected_by_navigation_stops_patrol_and_return(self):
+        self.robot.config["pose"] = dict(self.start, x=6.3)
+        self.publish()
+        self.robot.navigate_to_pose.side_effect = None
+        self.robot.navigate_to_pose.return_value = {"status": "rejected", "error": "No valid path"}
+        rc, out = self.cli("--pending", "--return-home")
+        self.assertEqual((rc, out["status"], out["refreshed"]), (1, "navigation_failed", 0))
+        self.assertEqual(out["failed_view"]["nav_status"], "rejected")
+        self.assertEqual(out["failed_view"]["details"]["error"], "No valid path")
+        self.robot.navigate_to_pose.assert_called_once()
+        self.assertNotIn("return_status", out)
+
+    def test_local_wall_does_not_filter_goals_accepted_by_navigation(self):
         self.plan["anchors"].append({"station_index": 9, "region_id": 2, "position": [8.1, 2.5],
                                      "observations": [{"yaw_index": 0, "yaw_rad": 0., "object_ids": []}]})
         self.publish()
+        rc, preview = self.cli("--all", "--dry-run")
+        self.assertEqual(rc, 0, preview)
+        self.assertEqual([s["station_index"] for s in preview["route"]], [5, 1, 9])
+        self.robot.navigate_to_pose.assert_not_called()
         rc, out = self.cli("--all")
-        self.assertEqual(rc, 1)
-        self.assertEqual(out["status"], "partial")
-        self.assertEqual(out["unreachable"], [{"station_index": 9, "yaw_indices": [0]}])
-        self.assertEqual(self.robot.navigate_to_pose.call_count, 3)
-        self.assertEqual(self.cli("--pending")[1]["status"], "unreachable")
-        self.assertEqual(self.robot.navigate_to_pose.call_count, 3)
+        self.assertEqual((rc, out["status"], out["refreshed"]), (0, "completed", 4))
+        self.assertEqual(out["unreachable"], [])
+        self.assertEqual(self.robot.navigate_to_pose.call_count, 4)
+        self.assertEqual(self.cli("--pending")[1]["status"], "nothing_pending")
+
+    def test_invalid_anchor_geometry_never_reaches_navigation(self):
+        self.publish()
+        for invalid in ({"position": [math.inf, 1.]}, {"yaw_rad": math.nan}):
+            views = self.reg.list_anchors()
+            views["views"][-1].update(invalid)
+            with patch.object(self.reg, "list_anchors", return_value=views):
+                rc, out = self.cli("--all")
+            self.assertEqual((rc, out["status"]), (1, "error"))
+        self.robot.navigate_to_pose.assert_not_called()
 
     def test_stop_on_no_snapshot_then_resume(self):
         self.publish()
@@ -123,6 +167,106 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual((rc, out["status"], out["refreshed"]), (1, "navigation_failed", 1))
         self.assertEqual(self.robot.navigate_to_pose.call_count, 2)
         self.assertEqual(self.cli("--pending")[1]["refreshed"], 2)
+
+    def test_retry_same_heading_once_then_continue_without_double_counting(self):
+        self.publish()
+
+        def abort_second(*args, **kwargs):
+            if self.robot.navigate_to_pose.call_count == 2:
+                return {"status": "aborted", "yaw_error_deg": 57.44}
+            return self.drive(*args, **kwargs)
+
+        self.robot.navigate_to_pose.side_effect = abort_second
+        with patch("falhv2.capabilities.patrol.time.sleep") as pause:
+            rc, out = self.cli("--all", "--timeout-s", "42")
+        self.assertEqual((rc, out["status"], out["refreshed"]), (0, "completed", 3))
+        pause.assert_called_once_with(1.0)
+        calls = self.robot.navigate_to_pose.call_args_list
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[1], calls[2])
+        self.assertEqual(calls[2].kwargs["timeout_s"], 42)
+        self.assertEqual(len(out["visits"]), 3)
+        visit = out["visits"][1]
+        self.assertEqual([a["status"] for a in visit["attempts"]], ["aborted", "succeeded"])
+        self.assertEqual(visit["attempts"][0]["yaw_error_deg"], 57.44)
+        self.assertEqual(visit["nav_status"], "succeeded")
+        self.assertTrue(visit["snapshot_refreshed"])
+
+    def test_repeated_abort_stops_without_another_goal_or_return(self):
+        self.publish()
+        self.robot.navigate_to_pose.side_effect = [
+            {"status": "aborted"}, {"status": "aborted", "error": "Could not plan"}]
+        with patch("falhv2.capabilities.patrol.time.sleep") as pause:
+            rc, out = self.cli("--pending", "--return-home")
+        pause.assert_called_once_with(1.0)
+        self.assertEqual((rc, out["status"], out["refreshed"]), (1, "navigation_failed", 0))
+        self.assertEqual(self.robot.navigate_to_pose.call_count, 2)
+        self.assertEqual(len(out["visits"]), 1)
+        self.assertEqual(len(out["failed_view"]["attempts"]), 2)
+        self.assertEqual(out["failed_view"]["details"]["error"], "Could not plan")
+        self.assertNotIn("return_status", out)
+
+    def test_no_retry_on_opt_out_or_unconfirmed_outcome(self):
+        self.publish()
+        for status in ("aborted", "timeout", "canceled", "rejected", "unknown"):
+            with self.subTest(status=status), patch("falhv2.capabilities.patrol.time.sleep") as pause:
+                self.robot.navigate_to_pose.reset_mock()
+                self.robot.navigate_to_pose.side_effect = [{"status": status}]
+                flags = ["--no-retry"] if status == "aborted" else []
+                rc, out = self.cli("--all", *flags)
+                self.assertEqual((rc, out["status"]), (1, "navigation_failed"))
+                self.robot.navigate_to_pose.assert_called_once()
+                pause.assert_not_called()
+
+    def test_retry_checks_map_after_waiting(self):
+        self.publish()
+        self.robot.navigate_to_pose.side_effect = [{"status": "aborted"}]
+
+        def change_map(_seconds):
+            self.robot.config["grid"]["content_sha256"] = "changed"
+
+        with patch("falhv2.capabilities.patrol.time.sleep", side_effect=change_map):
+            rc, out = self.cli("--all")
+        self.assertEqual(rc, 1)
+        self.assertIn("grid changed", out["error"])
+        self.robot.navigate_to_pose.assert_called_once()
+
+    def test_interruption_during_retry_delay_prevents_resend(self):
+        self.publish()
+        self.robot.navigate_to_pose.side_effect = [{"status": "aborted"}]
+        with patch("falhv2.capabilities.patrol.time.sleep", side_effect=KeyboardInterrupt):
+            rc, out = self.cli("--all", "--return-home")
+        self.assertEqual((rc, out["status"]), (1, "interrupted"))
+        self.robot.navigate_to_pose.assert_called_once()
+
+    def test_rpc_timeout_does_not_resend_a_possibly_active_goal(self):
+        self.publish()
+        self.robot.navigate_to_pose.side_effect = TimeoutError("No reply")
+        with patch("falhv2.capabilities.patrol.time.sleep") as pause:
+            rc, out = self.cli("--all")
+        self.assertEqual((rc, out["status"], out["error"]), (1, "error", "No reply"))
+        self.robot.navigate_to_pose.assert_called_once()
+        pause.assert_not_called()
+
+    def test_return_home_retries_original_pose_without_repeating_views(self):
+        self.publish()
+
+        def abort_first_return(*args, **kwargs):
+            if self.robot.navigate_to_pose.call_count == 4:
+                return {"status": "aborted"}
+            return self.drive(*args, **kwargs)
+
+        self.robot.navigate_to_pose.side_effect = abort_first_return
+        with patch("falhv2.capabilities.patrol.time.sleep") as pause:
+            rc, out = self.cli("--all", "--return-home")
+        pause.assert_called_once_with(1.0)
+        self.assertEqual((rc, out["status"], out["refreshed"]), (0, "completed", 3))
+        self.assertEqual([a["status"] for a in out["return_attempts"]], ["aborted", "succeeded"])
+        self.assertEqual(out["return_status"], "succeeded")
+        calls = self.robot.navigate_to_pose.call_args_list
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[-1], calls[-2])
+        self.assertEqual(self.robot.get_pose(), self.start)
 
     def test_plan_change_aborts(self):
         self.publish()

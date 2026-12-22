@@ -314,6 +314,9 @@ falhv2 snap
 # 查看所有锚点视角及快照新鲜度（fresh / stale / unvisited）
 falhv2 list-anchors
 
+# 预览全部锚点的访问顺序，不下发导航目标
+falhv2 patrol-anchors --all --dry-run
+
 # 查询当前物体地图的语义向量（由 map-daemon 提供）
 falhv2 vector-search "蓝色马克杯"
 # 只输出 JSON 时加 --no-export
@@ -342,6 +345,14 @@ falhv2 map-reset
 # L5 自然语言指令入口（接入 LLM 后可用，当前提示未配置）
 falhv2 cmd "帮我找蓝色马克杯"
 ```
+
+#### 遍历锚点
+
+先用 `falhv2 patrol-anchors --all --dry-run` 查看 `route` 和计划拍摄的视角数 `planned_views`。FALHv2 按直线距离估算访问顺序，同一站的各个方向连续拍摄。预览不验证能否通行。执行时由 RealMan 的 Nav2 判断能否从当前位置到达目标，并负责路径规划和避障。
+
+**以下命令会驱动底盘**。全量重拍用 `falhv2 patrol-anchors --all`，只补拍未访问或已过期的视角用 `falhv2 patrol-anchors --pending`。
+
+巡检和返航时，底层明确返回 `aborted` 后，FALHv2 默认等待 1 秒，核对地图和计划后重试同一目标一次。加 `--no-retry` 可关闭。重试失败、其他导航失败或未确认抓拍时停止巡检。每个视角的尝试记录见 `visits[].attempts`，详见[巡检说明](docs/falhv2/patrol_anchors.md)。
 
 #### 手动设置锚点快照
 

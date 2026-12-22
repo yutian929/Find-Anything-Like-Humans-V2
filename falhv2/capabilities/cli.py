@@ -66,15 +66,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--station", type=int, help="Show only this station's headings")
 
     patrol = sub.add_parser("patrol-anchors", allow_abbrev=False,
-                            help="Visit all or pending planned views in grid-distance order",
-                            description="Drives the robot unless --dry-run is specified. Stops on navigation or snapshot failure.")
+                            help="Schedule all or pending anchor views by straight-line distance",
+                            description="Drives the robot unless --dry-run is specified. The robot checks reachability "
+                                        "during navigation. Retries an aborted goal once, then stops on failure.")
     scope = patrol.add_mutually_exclusive_group(required=True)
     scope.add_argument("--all", action="store_true", help="Refresh every planned view, including fresh ones")
     scope.add_argument("--pending", "--resume", action="store_true",
                        help="Only visit unvisited and stale views")
-    patrol.add_argument("--dry-run", action="store_true", help="Preview route without sending navigation goals")
+    patrol.add_argument("--dry-run", action="store_true", help="Preview visit order without navigation or path checks")
     patrol.add_argument("--return-home", action="store_true", help="Finish at the starting pose")
-    patrol.add_argument("--timeout-s", type=float, help="Navigation timeout per goal, in seconds")
+    patrol.add_argument("--timeout-s", type=float, help="Navigation timeout per attempt, in seconds")
+    patrol.add_argument("--no-retry", dest="retry_aborted", action="store_false",
+                        help="Disable the single retry 1 second after an aborted patrol or return goal")
 
     p_valen = sub.add_parser("valen-search", help="Check presence, locate and verify each marked snapshot and crop together")
     p_instant = sub.add_parser("instant-search", help="Search one fresh L2 RGB-D frame")
@@ -236,7 +239,8 @@ def main(argv: list[str] | None = None) -> int:
         from .patrol import patrol_anchors
 
         result = patrol_anchors(toolkit, pending=args.pending, dry_run=args.dry_run,
-                                return_home=args.return_home, timeout_s=args.timeout_s)
+                                return_home=args.return_home, timeout_s=args.timeout_s,
+                                retry_aborted=args.retry_aborted)
         _print_json(result)
         return 0 if result["status"] in ("completed", "dry_run", "nothing_pending") else 1
     elif cmd in ("instant-search", "valen-search", "vector-query"):

@@ -9,7 +9,6 @@ import math
 import sys
 import time
 
-from .navigation.grid_routing import build_safe_grid, dijkstra_from_cell
 from falhv2.robot_adapter.client import RobotAdapterClient
 
 
@@ -44,36 +43,27 @@ def _order(nodes, start, end, cost):
         solve.cache_clear()
 
 
-def plan_route(views, pose, grid, spec, return_home=False):
-    """Optimize safe-grid travel first, then group and order the yaw goals at each stop."""
-    built = build_safe_grid(grid, spec)
-    if built is None:
-        raise ValueError("Cannot build a traversable grid from L2")
-    world, _, safe, _ = built
+def plan_route(views, pose, grid=None, spec=None, return_home=False):
+    """Order stations and headings. Only the navigation backend decides feasibility.
+
+    Legacy callers may still pass grid and spec. Neither is used for scheduling.
+    """
     origin = -1  # Station indices in anchor plans are zero-based.
     positions = {origin: (pose["x"], pose["y"])}
     groups = defaultdict(dict)
     for v in views:
         s = v["station_index"]
         xy = tuple(v["position"])
+        if len(xy) != 2 or not all(math.isfinite(n) for n in (*xy, v["yaw_rad"])):
+            raise ValueError(f"Invalid anchor pose at station {s}")
         if positions.setdefault(s, xy) != xy:
             raise ValueError(f"Inconsistent positions at station {s}")
         groups[s][v["yaw_index"]] = v["yaw_rad"]
-    cells = {s: world.world_to_cell(*p) for s, p in positions.items()}
-    if not safe[cells[origin]]:
-        raise ValueError("Current pose outside the traversable area. Check localization and clearance.")
-    dist, _ = dijkstra_from_cell(world, safe, cells[origin])
-    reachable = [s for s in groups if math.isfinite(dist[cells[s]])]
-    skipped = [{"station_index": s, "yaw_indices": list(groups[s])}
-               for s in groups if s not in reachable]
-    distances = {origin: {s: float(dist[cells[s]]) for s in reachable}}
-    for s in reachable:
-        field, _ = dijkstra_from_cell(world, safe, cells[s])
-        distances[s] = {t: float(field[cells[t]]) for t in reachable}
-        distances[s][origin] = distances[origin][s]
-    order = _order(reachable, origin, origin if return_home else None,
-                   lambda i, j: distances[i][j]) if reachable else []
 
+    def distance(i, j):
+        return math.dist(positions[i], positions[j])
+
+    order = _order(groups, origin, origin if return_home else None, distance)
     route = []
     prev, heading = origin, pose["yaw_rad"]
     for i, s in enumerate(order):
@@ -91,10 +81,11 @@ def plan_route(views, pose, grid, spec, return_home=False):
         yaws = _order(angles, -1, -2 if exit_angle is not None else None,
                       lambda a, b: abs(math.remainder(targets[b] - targets[a], math.tau)))
         route.append({"station_index": s, "position": [x, y], "yaw_indices": yaws,
-                      "leg_m": round(distances[prev][s], 3)})
+                      "leg_m": round(distance(prev, s), 3)})
         prev, heading = s, angles[yaws[-1]]
-    home_m = distances[origin][prev] if order and return_home else 0.0
-    return {"route": route, "unreachable": skipped,
+    home_m = distance(prev, origin) if return_home else 0.0
+    return {"route": route, "unreachable": [], "reachability_check": "on_navigation",
+            "distance_metric": "euclidean",
             "solver": "held_karp" if len(order) <= 12 else "nearest_neighbor",
             "return_leg_m": round(home_m, 3),
             "estimated_distance_m": round(sum(s["leg_m"] for s in route) + home_m, 3)}
@@ -112,11 +103,12 @@ def _check_writer(reg):
     raise RuntimeError("No map-daemon for this map. Check bash falhv2.sh status and FALHV2_SESSION.")
 
 
-def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, timeout_s=None):
+def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, timeout_s=None,
+                   retry_aborted=True):
     """Do not dispatch another goal until navigation and capture both succeed."""
     t0 = time.monotonic()
     report = {"status": "error", "dry_run": dry_run, "mode": "pending" if pending else "all",
-              "return_home": return_home, "refreshed": 0, "visits": []}
+              "return_home": return_home, "retry_aborted": retry_aborted, "refreshed": 0, "visits": []}
     db = reg.snapshots
     client = reg.robot_client
     token = db.anchor_plan_change_token()
@@ -130,7 +122,20 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
         db.validate_active_plan(live_map_id=grid["map_id"], live_grid_sha256=grid["content_sha256"])
         if not dry_run and isinstance(client, RobotAdapterClient):
             _check_writer(reg)
-        return grid
+
+    def navigate_goal(attempts, **target):
+        # A timeout can leave a goal active. Only retry an explicitly aborted goal.
+        for attempt in range(2 if retry_aborted else 1):
+            if attempt:
+                print("  Navigation aborted. Retrying the same goal once in 1 s.", file=sys.stderr, flush=True)
+                time.sleep(1.0)
+                check_map()
+            result = reg.navigate_to(timeout_s=timeout_s, **target)
+            attempts.append({k: result[k] for k in ("status", "elapsed_s", "error", "xy_error_m", "yaw_error_deg")
+                             if k in result})
+            if result.get("status") != "aborted":
+                break
+        return result
 
     try:
         if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0):
@@ -145,7 +150,7 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
             views = [v for v in views if v["status"] in ("unvisited", "stale")]
         report["requested"] = len(views)
         if not views:
-            report.update(status="nothing_pending", route=[], unreachable=[], estimated_distance_m=0)
+            report.update(status="nothing_pending", route=[], planned_views=0, unreachable=[], estimated_distance_m=0)
             return report
         if isinstance(client, RobotAdapterClient):
             try:
@@ -156,32 +161,31 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
                 if dry_run:
                     report["offline_views"] = [[v["station_index"], v["yaw_index"]] for v in views]
                 raise RuntimeError("L2 grid/RGB-D not ready. Check bash robot.sh status. No route without live pose.")
-        grid = check_map()
+        check_map()
         pose = reg.get_robot_pose()
         if not all(math.isfinite(pose[k]) for k in ("x", "y", "yaw_rad")):
             raise ValueError("Cannot patrol with an invalid robot pose")
         report["start_pose"] = {k: pose[k] for k in ("x", "y", "yaw_rad")}
-        report.update(plan_route(views, pose, grid, client.get_robot_spec(), return_home))
+        report.update(plan_route(views, pose, return_home=return_home))
         route = report["route"]
         count = sum(len(stop["yaw_indices"]) for stop in route)
-        report.update(reachable_views=count, station_count=len(route))
+        # Keep reachable_views as a compatibility alias for the scheduled count.
+        report.update(planned_views=count, reachable_views=count, station_count=len(route))
+        if count != len(views):
+            raise ValueError("Incomplete patrol schedule. Check anchor positions and view indices.")
         if dry_run:
-            report["status"] = "dry_run" if route else "unreachable"
+            report["status"] = "dry_run"
             return report
-        if not route:
-            report["status"] = "unreachable"
-            return report
-        print(f"Patrol: {count}/{len(views)} views, {len(route)} stations, "
-              f"{report['estimated_distance_m']:.2f} m, skipped {report['unreachable']}", file=sys.stderr)
+        print(f"Patrol: {count} views, {len(route)} stations, "
+              f"{report['estimated_distance_m']:.2f} m straight-line estimate", file=sys.stderr)
         for stop in route:
             s = stop["station_index"]
             for y in stop["yaw_indices"]:
                 check_map()
                 print(f"[{report['refreshed']+1}/{count}] station={s} yaw={y}", file=sys.stderr, flush=True)
-                visit = {"station_index": s, "yaw_index": y}
+                visit = {"station_index": s, "yaw_index": y, "attempts": []}
                 report["visits"].append(visit)
-                res = reg.navigate_to(station_index=s, yaw_index=y, timeout_s=timeout_s,
-                                      wait_for_snapshot=True)
+                res = navigate_goal(visit["attempts"], station_index=s, yaw_index=y, wait_for_snapshot=True)
                 visit.update(nav_status=res.get("status"), snapshot_refreshed=bool(res.get("snapshot_refreshed")))
                 if res.get("status") != "succeeded" or not visit["snapshot_refreshed"]:
                     visit["details"] = {k: res[k] for k in ("error", "xy_error_m", "yaw_error_deg") if k in res}
@@ -195,13 +199,14 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
         if return_home:
             check_map()
             print("Returning to start pose", file=sys.stderr, flush=True)
-            res = reg.navigate_to(x=pose["x"], y=pose["y"], yaw_deg=math.degrees(pose["yaw_rad"]),
-                                  timeout_s=timeout_s, wait_for_snapshot=False)
+            report["return_attempts"] = []
+            res = navigate_goal(report["return_attempts"], x=pose["x"], y=pose["y"],
+                                yaw_deg=math.degrees(pose["yaw_rad"]), wait_for_snapshot=False)
             report["return_status"] = res.get("status")
             if res.get("status") != "succeeded":
                 report["status"] = "return_failed"
                 return report
-        report["status"] = "partial" if report["unreachable"] else "completed"
+        report["status"] = "completed"
     except KeyboardInterrupt:
         report.update(status="interrupted", error="No further goals. An active Nav2 goal may still be running.")
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
