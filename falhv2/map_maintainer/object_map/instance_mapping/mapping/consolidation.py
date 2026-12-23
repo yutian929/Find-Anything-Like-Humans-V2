@@ -317,6 +317,10 @@ class Consolidator:
                 and not (motion and (motion.verified or motion.side or motion.angle or motion.pending is not None))
                 and track.surface.measured_count >= 7 and track.surface.measured_fraction >= .65)
 
+    def independent_views(self, first, second):
+        """True for separately measured masks, not a one-way containment vote."""
+        return self._pair_key(first, second) in self._independent
+
     def distinct_views(self, first, second):
         key = self._pair_key(first, second)
         return key in self._independent or key in self._separate

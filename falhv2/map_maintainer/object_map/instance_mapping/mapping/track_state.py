@@ -167,6 +167,7 @@ class _View:
     observer: np.ndarray
     forward: np.ndarray | None = None
     outline_top: float | None = None
+    recovered_match: bool = False
 
     @cached_property
     def support(self):
@@ -247,6 +248,8 @@ class Track:
     resume_pending: bool = False
     # Per reference slot: azimuth, elevation, camera heading, range bin, quality.
     reference_views: list[tuple] = field(default_factory=list, repr=False)
+
+    registration_pending: bool = False
 
     @property
     def key(self):

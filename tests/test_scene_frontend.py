@@ -1,7 +1,9 @@
 """Regression tests for false object proposals and detached depth islands."""
 import unittest
+from pathlib import Path
 
 import numpy as np
+import yaml
 
 from falhv2.map_maintainer.object_map.instance_mapping.frontend.inference import excluded_yolo_labels
 from falhv2.map_maintainer.object_map.instance_mapping.frontend.instance_geometry import (
@@ -12,10 +14,22 @@ from falhv2.map_maintainer.object_map.instance_mapping.frontend.rgbd import Came
 
 class SceneFrontendTests(unittest.TestCase):
     def test_scene_filter_is_optional_and_preserves_physical_objects(self):
+        config = Path(__file__).resolve().parents[1] / "configs" / "L3_map_maintainer.yaml"
+        detector = yaml.safe_load(config.read_text(encoding="utf-8"))["object_map"]["frontend"]["yolo"]
+        phrases = detector["scene_labels"]
         effects = {"Glow", "lens flare", "sunshine", "home interior", "salon"}
         objects = {"light", "glow stick", "salon chair", "interior door", "floor fan"}
-        self.assertEqual(excluded_yolo_labels(effects | objects, True, []), effects)
-        self.assertEqual(excluded_yolo_labels(effects | objects, False, ["lens*"]), {"lens flare"})
+        self.assertEqual(excluded_yolo_labels(effects | objects, True, [], scene_labels=phrases), effects)
+        self.assertEqual(excluded_yolo_labels(effects | objects, False, ["lens*"], scene_labels=phrases),
+                         {"lens flare"})
+        self.assertEqual(excluded_yolo_labels(effects | {"bathroom"}, True, []), {"bathroom"})
+
+    def test_scene_phrases_match_all_words_in_custom_vocabularies(self):
+        labels = {"Blue_Aura", "aura", "blue aura lamp", "蓝光", "蓝光灯", "灯", "灯 blue aura"}
+        self.assertEqual(excluded_yolo_labels(labels, True, [], scene_labels=["blue aura", "蓝光"]),
+                         {"Blue_Aura", "蓝光"})
+        with self.assertRaises(ValueError):
+            excluded_yolo_labels(labels, True, [], scene_labels="aura")
 
     def test_detached_layers_with_intermediate_speckles(self):
         core = np.linspace(2., 2.4, 1000)

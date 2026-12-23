@@ -46,12 +46,21 @@ def refresh_region(track, view, frame, free):
     # for small corrections demand agreement of both depth sources and a
     # strongly matched, complete observation of the surviving core.
     quorum = max(5, .015 * len(previous.xyz))
-    allow_sparse = (not view.observation.box.partial and current.measured_fraction >= .75
-                    and frame.depth_hint is not None and previous.measured_count >= 24)
-    if len(free) < quorum and not allow_sparse:
+    # Sparse pruning protects large extents from distant outliers.
+    # Compact items still changing shape need the normal clearance quorum.
+    # Promoting a sparse prune to their anchor can expand an unrelated edge
+    # and prevent the next pair of compact views from refining the fit.
+    allow_sparse = (max(track.box.size) > .40 and not view.observation.box.partial
+                    and current.measured_fraction >= .75 and frame.depth_hint is not None
+                    and previous.measured_count >= 24)
+    if len(free) < max(5, .018 * len(previous.xyz)) and not allow_sparse:
         return None
     removed = corroborated_rows(previous, free, frame)
-    if not len(removed) or len(removed) > .65 * len(previous.xyz):
+    # union_extent needs two cleared samples to contract an edge. A lone
+    # ray cannot shrink any edge, but promoting its refit to the anchor can
+    # expand the envelope and turn a compact item into a support surface.
+    # Leave singletons to the normal multi-frame free-space checks.
+    if len(removed) < 2 or len(removed) > .65 * len(previous.xyz):
         return None
     if len(removed) < quorum:
         if not allow_sparse:

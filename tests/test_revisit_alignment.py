@@ -88,6 +88,23 @@ class AlignmentTests(unittest.TestCase):
             self.assertAlmostEqual(item.box.yaw, obs.box.yaw)
             self.assertIs(item.pixels, obs.pixels)
 
+    def test_continuous_pan_cannot_trigger_a_false_revisit(self):
+        from unittest.mock import patch
+        from falhv2.map_maintainer.object_map.instance_mapping.mapping import revisit_alignment
+
+        def view(i, angle, shift=(0., 0.)):
+            return replace(self.frame, stamp_ns=(i+1)*1_000_000_000,
+                           T_map_camera=transform(angle, shift) @ self.frame.T_map_camera)
+        for away in (view(13, 1.8), view(13, 0., (1.2, .3))):
+            align = RevisitAlignment()
+            with patch.object(revisit_alignment, "_match", return_value=transform()) as match:
+                for i in range(13):
+                    self.assertIsNone(align.correction(view(i, i*.06)))
+                match.assert_not_called()
+                self.assertIsNone(align.correction(away))
+                self.assertIsNotNone(align.correction(view(14, 0.)))
+                match.assert_called_once()
+
     def test_partial_overlap_can_bridge_one_turn_but_cannot_chain(self):
         from unittest.mock import patch
         from falhv2.map_maintainer.object_map.instance_mapping.mapping import revisit_alignment

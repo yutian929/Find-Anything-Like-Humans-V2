@@ -19,12 +19,6 @@ SCENE_NOUNS = frozenset({
     "room", "ballroom", "bathroom", "bedroom", "classroom", "playroom", "restroom", "showroom",
     "floor", "flooring", "flloor",
 })
-# These labels describe the whole view or illumination, not a surface that
-# can be backprojected. Match the complete label to preserve e.g. glow sticks.
-NON_OBJECT_LABELS = frozenset({
-    "home interior", "salon", "glow", "lens flare", "sunshine", "sunlight",
-    "glare", "reflection", "shadow", "illuminate", "hall", "barber shop", "art studio",
-})
 INDOOR_SCENE_LABELS = frozenset({"hospital", "studio", "tea party"})
 
 
@@ -34,14 +28,22 @@ class BoxPredictor(DetectionPredictor):
         return super().postprocess(preds[0], img, orig_imgs, **kwargs)
 
 
-def excluded_yolo_labels(labels, scene_filter, patterns):
+def excluded_yolo_labels(labels, scene_filter, patterns, *, scene_labels=()):
+    """Match complete detector phrases separately from explicit exclusion globs."""
+    if not isinstance(scene_labels, (list, tuple)) or not all(isinstance(s, str) for s in scene_labels):
+        raise ValueError("frontend.yolo.scene_labels must be a list of strings")
+
+    def words(text):
+        return tuple(re.findall(r"[^\W_]+", text.casefold()))
+
+    phrases = {words(s) for s in scene_labels}
     exclusions = set()
     patterns = [pattern.casefold() for pattern in patterns]
     for label in labels:
         name = label.casefold()
-        words = re.findall(r"[a-z0-9]+", name)
-        is_scene = scene_filter and (
-            " ".join(words) in NON_OBJECT_LABELS or (words and words[-1].removesuffix("s") in SCENE_NOUNS)
+        tokens = words(name)
+        is_scene = scene_filter and tokens and (
+            tokens in phrases or tokens[-1].removesuffix("s") in SCENE_NOUNS
         )
         if is_scene or any(fnmatchcase(name, pattern) for pattern in patterns):
             exclusions.add(label)
@@ -109,6 +111,7 @@ class YOLOEPFDetector:
         nms_iou=0.55,
         max_det=48,
         scene_filter=True,
+        scene_labels=(),
         exclude=(),
         indoor=True,
     ):
@@ -143,7 +146,8 @@ class YOLOEPFDetector:
         head = model.model.model[-1]
         if model.task != "segment" or not hasattr(head, "lrpc"):
             raise ValueError(f"Expected a YOLOE prompt-free segmentation checkpoint: {self.weights}")
-        self.excluded_labels = excluded_yolo_labels(model.names.values(), scene_filter, exclude)
+        self.excluded_labels = excluded_yolo_labels(model.names.values(), scene_filter, exclude,
+                                                   scene_labels=scene_labels)
         candidate_limit = max(max_det, head.max_det) if nms_iou or self.excluded_labels or indoor else max_det
         overrides = {
             "task": "segment",

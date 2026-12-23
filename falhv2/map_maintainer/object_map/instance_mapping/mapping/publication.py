@@ -424,7 +424,7 @@ def _same_component(a, b):
     return best >= (.70 if brief else .95)
 
 
-def _review_components(candidates, parents, index, blocked, stamp):
+def _review_components(candidates, parents, index, blocked, stamp, separate):
     # Two masks of a component can have different extents even when their
     # common detail is nearly exact. Keep the stronger ID AND its parent.
     components = [t for t in candidates if (t.global_id in parents or t.hits <= 6)
@@ -439,7 +439,7 @@ def _review_components(candidates, parents, index, blocked, stamp):
             peer = parents[key][0]
             if (key not in blocked and peer.last_seen_ns > old.last_seen_ns
                     and peer.hits >= 1.5 * old.hits and not _verified_face(peer)
-                    and _same_component(old, peer)):
+                    and _same_component(old, peer) and not (separate and separate(old, peer))):
                 peers.append(peer)
         if len(peers) != 1:
             continue
@@ -760,7 +760,7 @@ def _review_copies(candidates, blocked, stamp, sparse=(), separate=None):
                 if names.isdisjoint(labels) and not (
                         glimpse and parent.surface.measured_count >= 2 * child.surface.measured_count):
                     continue
-                if _duplicate(child, parent):
+                if _duplicate(child, parent) and not (separate and separate(child, parent)):
                     matches.append(parent)
                     if len(matches) > 1:
                         break
@@ -770,7 +770,7 @@ def _review_copies(candidates, blocked, stamp, sparse=(), separate=None):
         if not child.box.partial and child.hits >= 12:
             index.add(child)
             parents[child.global_id] = child, names
-    _review_components(candidates, parents, index, blocked, stamp)
+    _review_components(candidates, parents, index, blocked, stamp, separate)
     _review_obscured(candidates, parents, index, blocked, stamp, separate)
     # The extra sparse returns are never allowed to act as parents. Recheck
     # current geometry each time, so an independent sighting restores the ID.
@@ -779,7 +779,8 @@ def _review_copies(candidates, blocked, stamp, sparse=(), separate=None):
                 or old.box_review_reason not in (None, FRAGMENT_REASON)
                 or stamp - old.last_seen_ns < 1_000_000_000):
             continue
-        if sum(_small_copy(old, parents[key][0]) for key in index.nearby(old)
+        if sum(_small_copy(old, parents[key][0]) and not (separate and separate(old, parents[key][0]))
+               for key in index.nearby(old)
                if key not in blocked) == 1:
             blocked[old.global_id] = FRAGMENT_REASON
 
@@ -829,7 +830,8 @@ def publication_checks(tracks, stamp, *, check_panels=True, motion_gap_s=1.8, se
             if ((old.hits > 12 and not old.box.partial) or old.state == "present"
                     or old.global_id in blocked or stamp - old.last_seen_ns < 1_000_000_000):
                 continue
-            if sum(_covered_fragment(old, t) or _clipped_patch(old, t) for t in nearby(old)
+            if sum((_covered_fragment(old, t) or _clipped_patch(old, t)) and not (separate and separate(old, t))
+                   for t in nearby(old)
                    if t.global_id not in blocked and not t.box_review_reason) == 1:
                 blocked[old.global_id] = FRAGMENT_REASON
     # Only suppress an old, unconfirmed copy against a better supported panel.
@@ -842,7 +844,8 @@ def publication_checks(tracks, stamp, *, check_panels=True, motion_gap_s=1.8, se
             continue
         for current in nearby(old):
             if ((current.state == "present" or held)
-                    and current.last_seen_ns > old.last_seen_ns and _same_panel(old, current)):
+                    and current.last_seen_ns > old.last_seen_ns and _same_panel(old, current)
+                    and not (separate and separate(old, current))):
                 blocked[old.global_id] = PANEL_REASON
                 break
     _review_copies(candidates, blocked, stamp, sparse, separate)

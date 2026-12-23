@@ -147,6 +147,31 @@ def _continues(body, edge, separate, use_view=False):
             and _shared_corner(edge, body, side, end, half, use_view))
 
 
+def _confirmed_corner(body, edge, separate):
+    """A verified resting plane is not evidence of a pivot.
+
+    When a planar reference exists, require both the fused surface and
+    the source observation to continue the same two faces. A single
+    abutting face cannot establish common ownership.
+    """
+    if not _continues(body, edge, separate):
+        return False
+    if edge.articulation is None or not edge.articulation.verified:
+        return True
+    view = edge.last_view
+    patch = getattr(view, "surface", None)
+    if (edge.motion_origin is not None or patch is None or patch is edge.surface
+            or patch.measured_count < 200 or patch.measured_fraction < .90
+            or view.feature is None or view.feature.shape != body.semantic_feature.shape
+            or not (body.semantic_feature @ view.feature >= .76)):
+        return False
+    for source, target in ((edge.surface, patch), (patch, edge.surface)):
+        distances = target.measured_tree.query(source.measured_xyz, distance_upper_bound=.055)[0]
+        if np.isfinite(distances).mean() < .75:
+            return False
+    return _continues(body, replace(edge, surface=patch), separate)
+
+
 def complementary_edges(tracks, stamp, separate, config):
     """Offer unique matches when a well-observed clipped end comes back into view."""
     tracks = tuple(tracks)
@@ -162,7 +187,7 @@ def complementary_edges(tracks, stamp, separate, config):
     matches = []
     for a in bodies:
         for b in edges:
-            if (b.articulation is None or not b.articulation.verified) and _continues(a, b, separate):
+            if _confirmed_corner(a, b, separate):
                 matches.append((a, b, b.surface))
             elif min(b.box.size[:2]) <= .10 and _continues(a, b, separate, use_view=True):
                 matches.append((a, b, b.last_view.surface))

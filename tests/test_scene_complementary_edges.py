@@ -105,6 +105,30 @@ class ComplementaryEdgeTests(TestCase):
             bad = SimpleNamespace(**(vars(view) | dict(surface=patch)))
             self.assertFalse(matches(body, replace(edge, last_view=bad)))
 
+    def test_stationary_reference_requires_two_faces_in_both_surfaces(self):
+        for angle, sign in [(.33, -1.), (-1.28, 1.)]:
+            body, edge = pair(angle, sign)
+            body.labels = Counter({"surface": 9})
+            edge.labels = Counter({"unrelated name": 7})
+            # Differing sample densities, independent of class or global ID.
+            patch = _Surface(edge.xyz[::2], edge.colors[::2], edge.surface.measured[::2])
+            view = SimpleNamespace(observer=edge.last_view.observer, surface=patch,
+                                   feature=edge.semantic_feature)
+            hinge = dict(verified=True, whole=True, angle=0., side=0, pending=None,
+                         moving_points=None, point_surface=None, interior=None)
+            edge = replace(edge, last_view=view, articulation=SimpleNamespace(**hinge))
+            self.assertEqual(len(matches(body, edge)), 1)
+            self.assertFalse(matches(body, edge, separate=True))
+            for changes in (dict(side=1), dict(angle=.3), dict(pending=SimpleNamespace(side=1)),
+                            dict(whole=False), dict(moving_points=np.array([1])), dict(interior=patch)):
+                changed = SimpleNamespace(**(hinge | changes))
+                self.assertFalse(matches(body, replace(edge, articulation=changed)))
+            plane = _Surface(patch.xyz[160:], patch.colors[160:], patch.measured[160:])
+            for other in (None, plane, edge.surface, replace(patch, xyz=patch.xyz + [0., 0., .25])):
+                bad = SimpleNamespace(**(vars(view) | dict(surface=other)))
+                self.assertFalse(matches(body, replace(edge, last_view=bad)))
+            self.assertFalse(matches(body, replace(edge, motion_origin=edge.box)))
+
     def test_narrow_top_needs_distinct_corroborating_samples_inside_the_inset(self):
         body, edge = pair(yaw=0.)
         origin = body.box.center

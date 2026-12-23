@@ -173,6 +173,13 @@ class RepeatedSurfaceTests(unittest.TestCase):
         self.full = self.body(1, self.points)
         self.part = self.body(2, self.points[::2] + [.003, -.004, .001], hits=25)
 
+    def test_independent_observations_veto_duplicate_suppression(self):
+        tracks = [self.full, self.part]
+        self.assertEqual(publication_checks(tracks, self.stamp), {2: FRAGMENT_REASON})
+        self.assertEqual(publication_checks(tracks, self.stamp, separate=lambda a, b: True), {})
+        self.part.box_review_reason = FRAGMENT_REASON
+        self.assertEqual(publication_checks(reversed(tracks), self.stamp, separate=lambda a, b: True), {})
+
     def test_repeated_body_survives_reload_and_does_not_mutate_parent(self):
         tracks = [self.part, self.full]
         expected = {2: FRAGMENT_REASON}

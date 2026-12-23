@@ -52,6 +52,23 @@ class SceneRefresh(unittest.TestCase):
         self.assertAlmostEqual(kept.xyz[:, 0].min(), 2.)
         self.assertAlmostEqual(kept.xyz[:, 0].max(), 2.2)
 
+    def test_single_ray_does_not_trigger_an_immediate_extent_change(self):
+        prior = self.append(self.track.surface, [[1.71, .1, .41]], True)
+        self.track.surface = prior
+        kept, cleared = self.tracker._fusion._prune_surface(self.track, self.view, self.frame)
+        self.assertIsNone(cleared)
+        self.assertIs(kept, prior)
+
+    def test_sparse_prune_waits_for_independent_compact_refit(self):
+        from falhv2.map_maintainer.object_map.instance_mapping.mapping.refresh import refresh_region
+        t = self.track
+        t.surface = self.append(t.surface, [[1.71, .1, .41], [1.73, .2, .39]], True)
+        t.box = t.anchor = replace(t.box, size=np.array([.12, .28, .08]))
+        t.support = None
+        self.assertFalse(t.has_established_extent)
+        rows = np.arange(len(t.xyz)-2, len(t.xyz))
+        self.assertIsNone(refresh_region(t, self.view, self.frame, rows))
+
     def test_repeated_repair_cannot_extend_a_measured_panel(self):
         # Padding admits a strip just outside the old plane, but those
         # samples have no raw support in either subsequent exposure.

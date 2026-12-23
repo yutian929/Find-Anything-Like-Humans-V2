@@ -14,8 +14,13 @@ from .association import (
 from .box_review import large_box, large_clear_volume, support_fit, upright_candidate, upright_fits, weak_box_support
 from .cleared_strip import ClearedStripReview, STRIP_REASON
 from .complementary_edges import complementary_edges
+from .empty_region import DEPARTED_REASON, EMPTY_REASON, review_departures, review_empty_regions
+from .extent_review import compact_refit, review_shared_ends
 from .facade_review import FRONT_REASON, review_fronts, stationary_front_fit
 from .structural_review import STRUCTURE_REASON, structural_checks, structural_refit
+from .range_review import review_range_fragments
+from .small_revisit import review_small_revisits
+from .shared_surface import NestedViews, review_shared_surfaces
 from .publication import DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, publication_checks
 from .consolidation import Consolidator
 from .observed_geometry import (
@@ -36,7 +41,9 @@ from .reference_features import (
     _MAX_SEMANTIC_VIEWS, _keep_reference, _merge_features, _normalized, _reference_confidences,
     _remember_feature,
 )
+from .registration_consistency import DisputedViews
 from .relocation import relocated_surface_clearance
+from .sheet_fragments import SheetFragments
 from .shape import covers_extent
 from .support import support_cleared, support_footprint
 from .surface_fusion import (
@@ -45,7 +52,9 @@ from .surface_fusion import (
 )
 from .surface_updates import MeasuredSurfaceMap
 from .track_state import Track, TrackerConfig, Update, _Pair, _Projected, _Surface, _View
+from .view_completion import reobserved_volumes
 from .view_surface import AdaptiveSurfaceMap, ViewSurfaceMap
+from .compact_evidence import displaced_neighbours, continued_neighbours
 from .view_consistency import shared_motion, recover_compact, already_supported, refit_compact
 
 
@@ -57,8 +66,14 @@ class MapTracker:
         self._matcher = ObservationMatcher(self.config)
         self._fusion = SurfaceFusion(self.config)
         self._strip_review = ClearedStripReview()
+        self._disputed = DisputedViews()
+        self._sheet_fragments = SheetFragments()
         self._frame_intervals = deque(maxlen=7)
-        self._depth_history = deque(maxlen=4 if self.config.semantic_relocation_m else 1)
+        self._distinct_masks = set()
+        self._small_neighbours = {}
+        self._nested = NestedViews()
+        history_size = 4 if self.config.semantic_relocation_m else (2 if self.config.fast_clearance else 1)
+        self._depth_history = deque(maxlen=history_size)
         self._recent_departures = set()
         self._motion_gap_s = .90 if self.config.move_max_gap_s is None else self.config.move_max_gap_s
         self.tracks: dict[int, Track] = {}
@@ -110,6 +125,9 @@ class MapTracker:
             # A partial view can verify an existing closed face even if the
             # detector does not return another whole-object mask.
             for track in self.tracks.values():
+                if track.state != "out_of_view" and compact_refit(track, frame, self.config.voxel_m):
+                    result.changed_tracks.add(track.local_track_id)
+                    result.events.append(dict(type="compact_end_refit", track=track.key))
                 hinge = track.articulation
                 if (track.global_id is None or track.state in ("absent", "moving") or hinge is None
                         or hinge.pending_ns != frame.stamp_ns or track.negative_hits):
@@ -134,11 +152,26 @@ class MapTracker:
                                               self._consolidation.distinct_views))
             review_fronts(self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views,
                           self.config, withheld, result)
+            if self.config.fast_clearance:
+                previous = (self._depth_history[-2] if len(self._depth_history) >= 2
+                            and self._depth_history[-1].stamp_ns == frame.stamp_ns else None)
+                review_empty_regions(self.tracks.values(), frame, previous, withheld)
+                review_departures(self.tracks.values(), frame, previous, self._nested, withheld)
+            review_shared_ends(self.tracks.values(), frame.stamp_ns, self.config.voxel_m, withheld, result)
+            review_shared_surfaces(self.tracks.values(), frame.stamp_ns,
+                                   self._consolidation.distinct_views, withheld, self._distinct_masks,
+                                   self._nested, self._consolidation.independent_views)
+            self._disputed.review(self.tracks.values(), frame, self._separate, withheld)
+            review_range_fragments(self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views,
+                                   withheld, self._distinct_masks)
+            review_small_revisits(self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views,
+                                  withheld, self._distinct_masks, self._small_neighbours)
         for track in self.tracks.values():
             if track.global_id is None or track.state == "absent":
                 continue
             reason = track.box_review_reason
-            if (reason in (DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, STRIP_REASON, STRUCTURE_REASON, FRONT_REASON)
+            if (reason in (DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, STRIP_REASON,
+                           STRUCTURE_REASON, FRONT_REASON, EMPTY_REASON, DEPARTED_REASON)
                     or (reason is None and track.global_id in withheld)):
                 new_reason = withheld.get(track.global_id)
             elif not large_box(track.box):
@@ -332,6 +365,7 @@ class MapTracker:
         stamp = frame.stamp_ns
         obs = view.observation
         if moved:
+            track.registration_pending = False
             track.articulation = None
             track.face_checked_anchor = None
         elif track.articulation is not None and track.articulation.angle:
@@ -809,7 +843,11 @@ class MapTracker:
         result.events.append(dict(type="consolidated", track=keeper.key, retired=retired.key,
                                   combined_faces=assembled is not None or merged_support is not None))
 
-    def _join_revisits(self, frame, projections, result):
+    def _separate(self, a, b):
+        return (self._consolidation.distinct_views(a, b)
+                or tuple(sorted((a.local_track_id, b.local_track_id))) in self._distinct_masks)
+
+    def _join_revisits(self, frame, projections, result, views=()):
         """Retain the first global ID and transfer the newest observation atomically."""
         horizon = self.config.removal_evidence_window_s or self.config.candidate_timeout_s
         pairs = self._consolidation.revisited_bodies(
@@ -862,6 +900,20 @@ class MapTracker:
                 self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views, self.config):
             self._consolidation._retire(body, piece, frame.T_map_camera[:3, 3], remember_faces=True)
             self._combine_tracks(body, piece, result, fused=fused)
+
+        for body, copy, admit in reobserved_volumes(
+                self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views):
+            merged = _merge_surface(body.surface, copy.surface, admit, self.config)
+            self._consolidation._retire(body, copy, frame.T_map_camera[:3, 3], remember_faces=False)
+            self._combine_tracks(body, copy, result, fused=(merged, body.box, body.combined_span))
+
+        unassigned = [v for v in views if v.observation.local_id not in result.assignments]
+        for body, piece, fused in self._sheet_fragments.joins(
+                self.tracks.values(), frame.stamp_ns, self._separate, self.config, unassigned):
+            self._consolidation._retire(body, piece, frame.T_map_camera[:3, 3], remember_faces=True)
+            body.articulation = body.face_checked_anchor = None
+            self._combine_tracks(body, piece, result, fused=fused)
+            result.events[-1]["sheet_join"] = True
 
     def project_active(self, frame):
         """Read only the last committed surfaces and the incoming camera geometry."""
@@ -923,8 +975,22 @@ class MapTracker:
         confirmed_thin_evidence = {local_id for local_id, item in thin_evidence.items()
                                    if item["evidence"] == "thin_surface_replaced"}
         assignable = [track for track in tracks if track.local_track_id not in confirmed_thin_evidence]
-        matches, deferred = self._matcher.match(views, assignable, projections, result)
+        matches, deferred = self._matcher.match(views, assignable, projections, result, frame)
+        displaced = set()
         if self.config.refine_compact and self.config.check_replacement:
+            for row, old in list(displaced_neighbours(assignable, matches, deferred, views, frame)):
+                matches[row] = old
+                displaced.add(old.local_track_id)
+                for pair in result.associations:
+                    if pair["local_id"] == views[row].observation.local_id:
+                        pair["selected"] = pair["track"] == old.key
+                result.events.append(dict(type="compact_neighbour", track=old.key,
+                                          local_id=views[row].observation.local_id))
+            for row, old in continued_neighbours(assignable, matches, deferred, views, frame, self._previous_frame_ns):
+                matches[row] = old
+                views[row] = replace(views[row], recovered_match=True)
+                result.events.append(dict(type="compact_continued", track=old.key,
+                                          local_id=views[row].observation.local_id))
             for row, old in recover_compact(assignable, matches, deferred, views, frame):
                 matches[row] = old
                 result.events.append(dict(type="compact_revisit", track=old.key,
@@ -1002,7 +1068,7 @@ class MapTracker:
                 if row in reconciliation.stationary_reobservations:
                     track.motion_step = None
                 self._integrate(track, views[row], frame, result, hold_geometry=True)
-            elif track.local_track_id in measured_faces:
+            elif track.local_track_id in measured_faces or track.local_track_id in displaced:
                 self._integrate(track, views[row], frame, result, hold_geometry=True)
             elif row in shared and not self._recent_motion(track, stamp):
                 track.motion_step = None
@@ -1111,7 +1177,7 @@ class MapTracker:
                 self._remember_presence(track, view.observation, frame)
                 result.assignments[view.observation.local_id] = track.key
         if self._consolidation is not None and self.config.refresh_surfaces and result.assignments:
-            self._join_revisits(frame, projections, result)
+            self._join_revisits(frame, projections, result, views)
         if self.measured_surface is not None:
             self.measured_surface_delta = self.measured_surface.update(frame)
         if self.config.semantic_relocation_m or self.config.fast_clearance:
