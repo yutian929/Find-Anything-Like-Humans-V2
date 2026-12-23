@@ -188,7 +188,8 @@ class RerunVisualizer:
             ("Geometry", (("instance_refinement", "Mask refinement"), ("projection", "Projection"),
                           ("instance_geometry", "3D geometry"), ("bbox_quality", "Box quality"))),
             ("Mapping", (("input", "Input prep"), ("observations", "Observations"), ("textregion", "TextRegion"),
-                         ("textregion_detail", "TextRegion detail"), ("tracking", "Tracking"))),
+                         ("textregion_detail", "TextRegion detail"), ("tracking", "Tracking"),
+                         ("revisit_alignment", "Alignment within tracking"))),
             ("Output", (("box_review", "Box review"), ("box_output", "Box packaging"), ("checkpoint_submit", "Checkpoint submit"),
                         ("search_publish", "Search index"))),
         )

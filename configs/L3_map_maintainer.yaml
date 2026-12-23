@@ -9,6 +9,14 @@ snapshot_maintainer:
   xy_tol_m: 0.10
   yaw_tol_deg: 10.0
 object_map:
+  # With frontend.instance_refinement enabled, false skips floor markings,
+  # flat mats and thresholds when nearby raw depth confirms the same level.
+  # Raised objects and candidates lacking local floor evidence pass this check.
+  # Set true or omit this key for legacy behavior. Existing glare checks still apply.
+  build_floor_patterns: false
+  # Align revisited views only with distributed RGB-D support. The correction
+  # stays inside the object mapper and never changes the L2 navigation pose.
+  align_revisits: true
   blas_threads: 1  # Small geometry operations share CPU cores with the robot services.
   weights:
     yoloe: yolo/yoloe-26l-seg-pf.pt

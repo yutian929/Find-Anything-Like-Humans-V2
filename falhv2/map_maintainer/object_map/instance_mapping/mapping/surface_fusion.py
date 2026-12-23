@@ -5,6 +5,8 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .box_review import loses_face_support, supported_upright, upright_candidate
+from .layer_trim import trim_background_layer
 from .observed_geometry import (
     _box_support, _clear_view, _different_surface_color, _fit_box, _free_space, _mutual_overlap, _subset,
     _translated, _visible_outside_mask, _voxel_rows,
@@ -110,7 +112,8 @@ def _combine_faces(first, second, config):
     combined = _merge_surface(first.surface, second.surface, np.ones(len(second.xyz), dtype=bool), config)
     if combined is first.surface:
         return None
-    box = _fit_box(combined, first.box.yaw, first.box.partial and second.box.partial)
+    upright = config.refresh_surfaces and supported_upright(first, combined, first.box.yaw)
+    box = _fit_box(combined, first.box.yaw, first.box.partial and second.box.partial, upright=upright)
     if box.diagonal > limit:
         return None
     return combined, box, largest if first.combined_span is None else first.combined_span
@@ -260,7 +263,10 @@ class SurfaceFusion:
         yaw = footprint_yaw(track.xyz, track.box, self.config.voxel_m)
         if yaw is None or not covers_extent(track.anchor, track.xyz, 0.82):
             return False
-        fitted = _fit_box(track.surface, yaw, track.box.partial)
+        if self.config.refresh_surfaces and upright_candidate(track) and loses_face_support(track, yaw):
+            return False
+        upright = self.config.refresh_surfaces and supported_upright(track, track.surface, yaw)
+        fitted = _fit_box(track.surface, yaw, track.box.partial, upright=upright)
         if track.box.partial and np.prod(fitted.size[:2]) > .72 * np.prod(track.box.size[:2]):
             return False
         track.anchor = track.box = fitted
@@ -275,6 +281,13 @@ class SurfaceFusion:
         if not self.config.prune_free_space or not _clear_view(view):
             track.free_cells.clear()
             return base, None
+        if self.config.refresh_surfaces:
+            update = trim_background_layer(track, view, frame, self.config)
+            if update is not None:
+                # A stale, unverified face may span both depth layers.
+                track.articulation = track.face_checked_anchor = None
+                track.free_cells.clear()
+                return update
         free = _free_space(base, current, frame, measured_only=False)
         if self.config.refresh_surfaces:
             update = refresh_region(track, view, frame, free)
@@ -519,7 +532,8 @@ class SurfaceFusion:
         if surface is not track.surface:
             track.surface = surface
             partial = anchor.partial if growth is None else anchor.partial and observed.partial
-            fitted = _fit_box(surface, anchor.yaw, partial)
+            upright = config.refresh_surfaces and supported_upright(track, surface, anchor.yaw)
+            fitted = _fit_box(surface, anchor.yaw, partial, upright=upright)
             extent_changed = growth is not None or cleared is not None
             if extent_changed or track.has_established_extent:
                 track.box = union_extent(anchor, fitted, partial=partial, cleared=cleared)

@@ -2,6 +2,7 @@
 from dataclasses import replace
 import numpy as np
 
+from .observations import refit_subset
 from .rgbd import camera_rays
 
 
@@ -74,11 +75,65 @@ def _compact_orientation(obs, raw, guide, people, origin):
     return replace(obs, box=box)
 
 
+def _trim_depth_seam(obs, raw, guide, mask):
+    """Keep measured interiors on either side of an upright occluding edge.
+
+    At a depth step, stereo can lock onto a neighbour even several pixels
+    inside the colour mask. Require both a mask boundary and a jump across
+    it. A clean foreground silhouette or continuous sloping face survives.
+    """
+    size = obs.box.size
+    if (len(obs.xyz) < 200 or size[2] < .85 or min(size[:2]) < .18
+            or size[2] < max(size[:2])):
+        return obs
+
+    width = raw.shape[1]
+    y, x = np.divmod(obs.pixels, width)
+    reach = 6
+    rows = np.flatnonzero((x >= reach) & (x < width - reach))
+    u, v = x[rows], y[rows]
+    left = mask[v, u - reach].astype(bool)
+    right = mask[v, u + reach].astype(bool)
+    edge = left ^ right
+    if not edge.any():
+        return obs
+
+    rows = rows[edge]
+    u, v = x[rows], y[rows]
+    step = np.where(left[edge], -reach, reach)
+    inside, outside = raw[v, u + step], raw[v, u - step]
+    depth = raw[v, u]
+    valid = (inside > .1) & (outside > .1) & np.isfinite(inside) & np.isfinite(outside)
+    jump = outside - inside
+    # Reject a return pulled towards the neighbouring surface, or a
+    # transition with a well supported interior range.
+    delta = depth - inside
+    guided = guide[v, u + step]
+    towards = (delta * jump > 0) & (np.abs(delta) > .045 + .012 * inside)
+    reject = valid & (np.abs(jump) > .12 + .02 * inside) & towards
+    reject &= ((np.abs(depth - outside) < np.abs(delta)) |
+               ((guided > .1) & (np.abs(inside - guided) < .06 + .02 * inside)))
+    # Preserve a smooth depth ramp up to the silhouette. Only trust a
+    # local gradient measured on the interior side of the same mask.
+    inner = u + 2 * step
+    in_image = (inner >= 0) & (inner < width)
+    inner = inner.clip(0, width - 1)
+    baseline = raw[v, inner]
+    reliable = in_image & mask[v, inner].astype(bool) & (baseline > .1) & np.isfinite(baseline)
+    reject &= ~reliable | (np.abs(delta - (inside - baseline)) > .035 + .01 * inside)
+    if not reject.any() or reject.sum() > .15 * len(obs.xyz):
+        return obs
+    keep = np.ones(len(obs.xyz), bool)
+    keep[rows[reject]] = False
+    return refit_subset(obs, keep)
+
+
 def fuse_observation(obs, raw, guide, mask, people, rgb, K, pose, limits):
     """Use a local offset, never a camera-wide calibration from a single mask."""
-    size = obs.box.size
     if guide is None or obs.box.partial:
         return obs
+    obs = _trim_depth_seam(obs, raw, guide, mask)
+    size = obs.box.size
     if max(size) <= .25:
         return _compact_orientation(obs, raw, guide, people, pose[:3, 3])
     if (len(obs.xyz) < 150 or max(size[:2]) < .45

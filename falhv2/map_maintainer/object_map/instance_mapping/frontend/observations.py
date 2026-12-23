@@ -55,6 +55,12 @@ def trim_range_tail(obs, origin, raw, guide):
     consistent = valid & (np.abs(predicted - sensor) < .06 + .04 * sensor)
     if consistent[keep].mean() < .6 or consistent[keep].mean() < consistent[~keep].mean():
         return obs
+    return refit_subset(obs, keep)
+
+
+def refit_subset(obs, keep):
+    """Update measured extents at the original heading, retaining the RGB mask."""
+    box = obs.box
     c, s = np.cos(box.yaw), np.sin(box.yaw)
     rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     points = obs.xyz[keep]

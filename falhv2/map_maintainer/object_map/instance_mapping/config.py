@@ -114,8 +114,14 @@ class AppConfig:
     map_database: MapDatabaseOptions = field(default_factory=MapDatabaseOptions)
     visualization: ViewOptions = field(default_factory=ViewOptions)
     blas_threads: int | None = None
+    build_floor_patterns: bool = True
+    align_revisits: bool = False
 
     def __post_init__(self):
+        if type(self.align_revisits) is not bool:
+            raise ValueError("object_map.align_revisits must be boolean")
+        if type(self.build_floor_patterns) is not bool:
+            raise ValueError("object_map.build_floor_patterns must be boolean")
         if self.blas_threads is not None and (type(self.blas_threads) is not int or self.blas_threads < 1):
             raise ValueError("object_map.blas_threads must be a positive integer or null")
         if self.textregion_detail.enabled and not self.textregion.enabled:
