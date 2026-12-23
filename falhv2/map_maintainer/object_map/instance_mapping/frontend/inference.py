@@ -19,6 +19,12 @@ SCENE_NOUNS = frozenset({
     "room", "ballroom", "bathroom", "bedroom", "classroom", "playroom", "restroom", "showroom",
     "floor", "flooring", "flloor",
 })
+# These labels describe the whole view or illumination, not a surface that
+# can be backprojected. Match the complete label to preserve e.g. glow sticks.
+NON_OBJECT_LABELS = frozenset({
+    "home interior", "salon", "glow", "lens flare", "sunshine", "sunlight",
+    "glare", "reflection", "shadow", "illuminate", "hall", "barber shop", "art studio",
+})
 INDOOR_SCENE_LABELS = frozenset({"hospital", "studio", "tea party"})
 
 
@@ -34,7 +40,9 @@ def excluded_yolo_labels(labels, scene_filter, patterns):
     for label in labels:
         name = label.casefold()
         words = re.findall(r"[a-z0-9]+", name)
-        is_scene = scene_filter and bool(words) and words[-1].removesuffix("s") in SCENE_NOUNS
+        is_scene = scene_filter and (
+            " ".join(words) in NON_OBJECT_LABELS or (words and words[-1].removesuffix("s") in SCENE_NOUNS)
+        )
         if is_scene or any(fnmatchcase(name, pattern) for pattern in patterns):
             exclusions.add(label)
     return exclusions

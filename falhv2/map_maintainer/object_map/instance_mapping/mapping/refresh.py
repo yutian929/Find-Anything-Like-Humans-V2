@@ -38,16 +38,34 @@ def corroborated_rows(base, rows, frame):
 def refresh_region(track, view, frame, free):
     """Keep an overlapping core. Replace only the part now seen through."""
     previous, current = track.surface, view.surface
-    if (len(free) < max(5, .018 * len(previous.xyz)) or current.measured_count < 24
+    if (not len(free) or current.measured_count < 24
             or track.support is not None or track.articulation is not None):
         return None
+    # A few flying voxels can set the entire depth extent of a dense cloud.
+    # Don't require a percentage of the cloud to disappear at once. Instead,
+    # for small corrections demand agreement of both depth sources and a
+    # strongly matched, complete observation of the surviving core.
+    quorum = max(5, .015 * len(previous.xyz))
+    allow_sparse = (not view.observation.box.partial and current.measured_fraction >= .75
+                    and frame.depth_hint is not None and previous.measured_count >= 24)
+    if len(free) < quorum and not allow_sparse:
+        return None
     removed = corroborated_rows(previous, free, frame)
-    if not max(5, .015 * len(previous.xyz)) <= len(removed) <= .65 * len(previous.xyz):
+    if not len(removed) or len(removed) > .65 * len(previous.xyz):
         return None
-    # A clipped patch may be far smaller than the whole instance.
-    z = previous.tree.query(current.measured_xyz, distance_upper_bound=.06)[0]
-    if np.isfinite(z).mean() < .46:
-        return None
+    if len(removed) < quorum:
+        if not allow_sparse:
+            return None
+        # Bound the cost of the extra overlap check for large observations.
+        step = (current.measured_count + 127) // 128
+        core = previous.measured_tree.query(current.measured_xyz[::step], distance_upper_bound=.05)[0]
+        if np.isfinite(core).mean() < .75:
+            return None
+    else:
+        # A clipped patch may be far smaller than the whole instance.
+        core = previous.tree.query(current.measured_xyz, distance_upper_bound=.06)[0]
+        if np.isfinite(core).mean() < .46:
+            return None
     keep = np.ones(len(previous.xyz), dtype=bool)
     keep[removed] = False
     track.free_cells.clear()

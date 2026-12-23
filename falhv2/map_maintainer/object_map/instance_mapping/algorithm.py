@@ -24,6 +24,7 @@ from .config import AppConfig, load_config
 from .frontend.observations import collect_observations, mask_cells, select_measured_plane, trim_range_tail
 from .frontend.fusion import fuse_observation
 from .frontend.rgbd import Camera, Capture
+from .mapping.scene_geometry import check_scene
 from .mapping.shape import axes, box_corners
 from .mapping.tracker import MapTracker, TrackerConfig
 from .models import Frame
@@ -307,6 +308,14 @@ class InstanceMapAlgorithm:
         observations, observation_timings = self._observation_frame(frame, capture, result, index)
         timings.update(observation_timings)
         started = perf_counter()
+        refinement = self.config.frontend.get("instance_refinement", {})
+        if refinement.get("enabled", True):
+            floor = refinement.get("floor_z_m", 0.)
+            aligned_grid = grid if grid is not None and grid.map_id == map_id else None
+            observations = replace(observations, observations=[
+                checked for obs in observations.observations
+                if (checked := check_scene(obs, observations, aligned_grid, floor)) is not None
+            ])
         update = self.tracker.update(observations, projections=projections)
         timings["tracking"] = (perf_counter() - started) * 1000
         started = perf_counter()

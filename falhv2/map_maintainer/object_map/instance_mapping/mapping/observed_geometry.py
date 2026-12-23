@@ -11,6 +11,25 @@ from .shape import axes, connected_horizontal_extent, split_depth_layers
 from .track_state import _Projected, _Surface, _View
 
 
+def matches_measured_patch(parent, child, *, radius, min_overlap):
+    """Require spatial and colour agreement with a single measured surface."""
+    if child.measured_count < 20 or child.measured_fraction < .65:
+        return False
+    rows = np.flatnonzero(child.measured)[::max(1, (child.measured_count + 191) // 192)]
+    points = child.xyz[rows]
+    distances, indices = parent.measured_tree.query(points, distance_upper_bound=radius)
+    supported = np.isfinite(distances)
+    if supported.mean() < min_overlap:
+        return False
+    nearest = indices[supported]
+    # Reject adjacent panels even when they have identical color and label.
+    offsets = parent.measured_xyz[nearest] - points[supported]
+    if np.linalg.norm(np.median(offsets, axis=0)) > .018:
+        return False
+    colors = parent.colors[parent.measured][nearest].astype(np.int16)
+    return np.median(np.max(np.abs(colors - child.colors[rows[supported]]), axis=1)) <= 32
+
+
 def _voxel_rows(xyz, measured, voxel_m):
     keys = np.floor(xyz / voxel_m).astype(np.int32)
     if len(keys) <= 1:

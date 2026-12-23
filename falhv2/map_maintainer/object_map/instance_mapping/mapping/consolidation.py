@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .observed_geometry import matches_measured_patch
 from .shape import panel_normal
 
 
@@ -136,6 +137,31 @@ def _surface_patch(parent, parent_box, child, child_box, mask_overlap):
     color = parent.colors[parent.measured][nearest].astype(np.int16)
     difference = np.max(np.abs(color - child.colors[rows[supported]]), axis=1)
     return np.median(difference) < 36
+
+
+def _measured_strip(track, view, projected, frame):
+    """A slit between occluders can expose a tall, thin slice of a known body.
+
+    A long strip has a large diagonal despite covering very little area. Check
+    it against the actual surface, not the enclosing box or label alone.
+    """
+    parent, child = track.surface, view.surface
+    if (not track.labels.get(view.observation.label) or track.box.diagonal < 0.50
+            or track.box.partial or track.box_review_reason or track.replacement is not None
+            or child.measured_count < 20 or child.measured_fraction < 0.65
+            or child.measured_count > 0.40 * parent.measured_count
+            or view.observation.box.diagonal > track.box.diagonal
+            or track.label != view.observation.label
+            or _contained_fraction(parent, child, 0.045) < 0.90):
+        return False
+    if not matches_measured_patch(parent, child, radius=.045, min_overlap=.80):
+        return False
+    # Count distinct cells, not projected samples: the back and side of the
+    # parent may project onto the same narrow strip behind the visible face.
+    visible = projected.measured & view.cell_support[projected.cells]
+    errors = frame.raw_depth.flat[projected.pixels[visible]] - projected.depth[visible]
+    cells = projected.cells[visible][np.abs(errors) < 0.05]
+    return len(np.unique(cells)) >= max(6, 0.40 * np.count_nonzero(view.cell_support))
 
 
 def _plane_normal(box):
@@ -503,11 +529,12 @@ class Consolidator:
         return pairs
 
     @staticmethod
-    def _redirect_compact_fragments(frame, views, static, projections, matches, output, retired_ids, credited):
-        """Reuse a compact instance when a small mask observes its measured surface."""
-        compact = [track for track in static if track.global_id is not None
-                   and track.local_track_id not in retired_ids and track.hits >= 6
-                   and track.support is None and track.box.size[2] >= 0.065 and track.box.diagonal <= 0.32]
+    def _redirect_fragments(frame, views, static, projections, matches, output, retired_ids, credited):
+        """Reuse a stable instance without replacing its geometry with a fragment."""
+        stable = [track for track in static if track.global_id is not None
+                  and track.local_track_id not in retired_ids and track.hits >= 6
+                  and track.support is None and track.box.size[2] >= 0.065]
+        compact = [track for track in stable if track.box.diagonal <= 0.32]
         by_track = {}
         for row, view in enumerate(views):
             owner = matches.get(row)
@@ -515,7 +542,14 @@ class Consolidator:
                 continue
             surface = view.surface
             scale = view.observation.box.diagonal
-            if scale > 0.20 or len(surface.measured_xyz) < max(5, 0.55 * len(surface.xyz)):
+            if scale > 0.20:
+                nearby = [track for track in stable if track.local_track_id not in credited
+                          and _measured_strip(track, view, projections[track.local_track_id], frame)]
+                if len(nearby) == 1:
+                    keeper = nearby[0]
+                    by_track.setdefault(keeper.local_track_id, (keeper, []))[1].append(row)
+                continue
+            if len(surface.measured_xyz) < max(5, 0.55 * len(surface.xyz)):
                 continue
             nearby = []
             for track in compact:
@@ -891,7 +925,7 @@ class Consolidator:
                 if _surface_patch(owner.surface, owner.box, view.surface, view.observation.box, covered):
                     output.suppressed.add(row)
                     break
-        self._redirect_compact_fragments(frame, views, static, projections, matches, output, retired_ids, credited)
+        self._redirect_fragments(frame, views, static, projections, matches, output, retired_ids, credited)
         final_matches = dict(matches)
         final_matches.update(output.redirected)
         for row, track in final_matches.items():

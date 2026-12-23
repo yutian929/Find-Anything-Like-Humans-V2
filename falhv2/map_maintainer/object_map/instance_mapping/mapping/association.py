@@ -127,11 +127,15 @@ class ObservationMatcher:
         mask_support = np.count_nonzero(view.cell_support[cells]) / len(cells) if len(cells) else 0.0
         anchor = track.anchor
         box = view.observation.box
-        if (self.config.guard_part_identity and anchor is not None and not anchor.partial
-                and not box.partial and mask_support < 0.32
-                and box.diagonal < 0.48 * anchor.diagonal):
-            # The image support veto is independent of the surface distances.
-            return None
+        if self.config.guard_part_identity and anchor is not None and not box.partial:
+            # A clipped cabinet is still much larger than its knobs, outlets,
+            # or an item resting on top. These must not take over its ID.
+            if not anchor.partial:
+                if mask_support < .32 and box.diagonal < .48 * anchor.diagonal:
+                    return None
+            elif (track.global_id is not None and anchor.diagonal >= .45 and mask_support < .24
+                  and box.diagonal < .40 * anchor.diagonal and view.observation.label != track.label):
+                return None
         radius = self.config.surface_distance_m
         distance = previous.tree.query(current.association_xyz, distance_upper_bound=radius)[0]
         cover = np.count_nonzero(np.isfinite(distance)) / len(distance)
