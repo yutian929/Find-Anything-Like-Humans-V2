@@ -45,7 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from current L2 grid and object.db boxes")
     p_plan.add_argument("--yaw-step-deg", type=float, default=None)
     p_plan.add_argument("--selection-time-limit-s", type=float, default=None)
-    p_plan.add_argument("--no-export", action="store_true")
+    p_plan.add_argument("--station-spacing-m", type=float, default=0.25,
+                        help="Coarse station spacing in metres, then local grid refinement (0 for full resolution)")
+    p_plan.add_argument("--dry-run", action="store_true",
+                        help="Preview without publishing or touching snapshots. Exports go to anchor_plan_preview.")
+    p_plan.add_argument("--no-export", action="store_true", help="Skip only file exports. Use --dry-run to prevent publishing.")
 
     snap = sub.add_parser("snap", allow_abbrev=False,
                           help="Save a live RGB-D snapshot at the current base pose",
@@ -207,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(
             toolkit.plan_anchors(
                 yaw_step_deg=args.yaw_step_deg,
+                station_spacing_m=args.station_spacing_m,
+                dry_run=args.dry_run,
                 selection_time_limit_s=args.selection_time_limit_s,
                 export_artifacts=not args.no_export,
             )

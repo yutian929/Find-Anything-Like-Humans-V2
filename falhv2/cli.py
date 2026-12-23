@@ -26,7 +26,7 @@ Core services & maps:
   dashboard-serve            Start read-only dual-map web console
 
 L4 capabilities:
-  plan-anchors              Plan observation anchors from 2D grid + 3D objects
+  plan-anchors              Plan observation anchors (--dry-run previews without publishing)
   snap                      Save an anchor snapshot here (--dry-run previews grouping)
   list-anchors              List planned anchor views and freshness status
   patrol-anchors            Refresh planned views (--all or --pending, --dry-run previews)

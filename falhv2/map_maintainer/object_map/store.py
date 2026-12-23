@@ -102,6 +102,8 @@ class ObjectMapStore:
         if not self.path.is_file():
             return {"map_id": None, "revision": 0, "boxes": []}
         with closing(self._connect_ro()) as conn:
+            # A writer may commit while the planner is reading. Pin the revision and its boxes together.
+            conn.execute("BEGIN")
             meta = conn.execute("SELECT map_id, revision FROM object_meta WHERE id=1").fetchone()
             rows = conn.execute(
                 "SELECT object_id, corners_map_json FROM object_boxes ORDER BY object_id"

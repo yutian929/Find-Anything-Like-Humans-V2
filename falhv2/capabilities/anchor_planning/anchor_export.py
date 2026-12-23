@@ -51,18 +51,24 @@ def viewer_data(scene, camera_config, result, regions, stations, candidates):
     camera = PointCamera(camera_config)
     methods = []
     def projected_actions(anchors):
-        actions=[]
-        for anchor_index,anchor in enumerate(anchors):
-            for action in anchor['observations']:
-                projected=[]
-                for obj in scene.get('objects',[]):
-                    u,v,z,d=camera.project(np.array([anchor['position']]),np.array([action['yaw_rad']]),obj['position'])
-                    projected.append({'id':obj['id'],'u':float(u[0]) if math.isfinite(u[0]) else None,
-                        'v':float(v[0]) if math.isfinite(v[0]) else None,'depth_m':float(z[0]),'distance_m':float(d[0]),
-                        'qualified':obj['id'] in action['object_ids'],
-                        'metrics':action.get('object_metrics', {}).get(obj['id'])})
-                actions.append({'anchor_index':anchor_index,'yaw_rad':action['yaw_rad'],
-                                'object_ids':action['object_ids'],'projected':projected})
+        views = [(i, a, o) for i, a in enumerate(anchors) for o in a['observations']]
+        if not views:
+            return []
+        # Project each object across all views at once. Large maps otherwise
+        # do thousands of single-row matrix allocations during preview export.
+        positions = np.asarray([a['position'] for _, a, _ in views])
+        headings = np.asarray([o['yaw_rad'] for _, _, o in views])
+        actions = [dict(anchor_index=i, yaw_rad=o['yaw_rad'], object_ids=o['object_ids'], projected=[])
+                   for i, _, o in views]
+        for obj in scene.get('objects', []):
+            u, v, z, d = camera.project(positions, headings, obj['position'])
+            for j, (_, _, view) in enumerate(views):
+                actions[j]['projected'].append({
+                    'id': obj['id'], 'u': float(u[j]) if math.isfinite(u[j]) else None,
+                    'v': float(v[j]) if math.isfinite(v[j]) else None,
+                    'depth_m': float(z[j]), 'distance_m': float(d[j]),
+                    'qualified': obj['id'] in view['object_ids'],
+                    'metrics': view.get('object_metrics', {}).get(obj['id'])})
         return actions
     inverse={obj['id']:[] for obj in scene.get('objects',[])}
     heatmaps = object_heatmaps(candidates, inverse)
@@ -71,7 +77,7 @@ def viewer_data(scene, camera_config, result, regions, stations, candidates):
         for index, score, _, units in entries:
             inverse[obj].append(index)
             totals[index] += units
-    for title, selection, replay in [('最少锚点 / 最少照片', result, False),
+    for title, selection, replay in [('优先覆盖，再减少站位和照片', result, False),
                                       ('基线：加权贪心', result['baseline'], True)]:
         methods.append({'title': title, 'anchors': selection['anchors'],
             'actions': projected_actions(selection['anchors']), 'replay_enabled': replay,

@@ -19,6 +19,16 @@ from falhv2.config import anchor_observation_quality
 from .observation_region import camera_poses, radial_envelope, radial_weight
 
 
+try:
+    from . import _anchor_rays
+except ImportError:
+    _anchor_rays = None
+
+
+def default_ray_backend():
+    return 'native' if _anchor_rays is not None else 'numpy'
+
+
 def _observation_quality(config):
     # Older saved camera configurations may contain only the distance interval.
     quality = config.get("observation_quality", {})
@@ -336,7 +346,7 @@ class BoxObserver:
     # Bounded batches keep ray temporaries independent of the candidate pool size.
     batch_size = 128
 
-    def __init__(self, camera, objects, settings=None, *, ray_backend='numpy', ray_threads=0):
+    def __init__(self, camera, objects, settings=None, *, ray_backend='numpy', ray_threads=0, confirmation_grid=None):
         self.camera = camera
         self.objects = validate_objects(objects)
         if any('aabb' not in obj for obj in self.objects):
@@ -345,12 +355,17 @@ class BoxObserver:
         self.lower = np.array([o['aabb']['min'] for o in self.objects], dtype=float).reshape(-1, 3)
         self.upper = np.array([o['aabb']['max'] for o in self.objects], dtype=float).reshape(-1, 3)
         self.ids = [o['id'] for o in self.objects]
+        at_height = (self.lower[:, 2] <= camera.offset[2]) & (self.upper[:, 2] >= camera.offset[2])
+        self.mount_lower, self.mount_upper = self.lower[at_height, :2], self.upper[at_height, :2]
         self.corners = np.array(list(product((0, 1), repeat=3)), dtype=float)
         self.box_corners = self.lower[:, None, :] + self.corners * (self.upper-self.lower)[:, None, :]
-        if ray_backend not in ('numpy', 'open3d'):
-            raise ValueError('ray_backend must be numpy or open3d')
+        if ray_backend not in ('numpy', 'open3d', 'native'):
+            raise ValueError('ray_backend must be numpy, native or open3d')
+        if ray_backend == 'native' and _anchor_rays is None:
+            raise RuntimeError('Native ray kernel not built')
         self.ray_backend = ray_backend
         self.ray_threads = ray_threads
+        self.confirmation_grid = confirmation_grid
         self._raycaster = None
 
     def poses(self, positions, yaws):
@@ -395,6 +410,13 @@ class BoxObserver:
                           | (np.abs(batch['visible_pixels'][active]-self.settings.min_visible_pixels)
                              <= .2*self.settings.min_visible_pixels))
                 self._sample_occlusion(target_index, geometry, active[refine], self.settings.refinement_grid)
+            if candidate_only and self.confirmation_grid and self.confirmation_grid > self.settings.refinement_grid:
+                # Confirm marginal positives before optimization. A tiny sampling
+                # error can otherwise force a second global solve after audit.
+                borderline = batch['qualified'][active] & (
+                    (batch['observation_score'][active] < self.settings.min_observation_score + .015)
+                    | (batch['visible_pixels'][active] < self.settings.min_visible_pixels * 1.03))
+                self._sample_occlusion(target_index, geometry, active[borderline], self.confirmation_grid)
         return result
 
     def _prepare_geometry(self, target_index, origins, rotation, envelope, batch):
@@ -405,8 +427,8 @@ class BoxObserver:
         optical = np.matmul(corners[None, :, :]-origins[:, None, :], rotation)
         distance = np.linalg.norm((low+high)/2-origins, axis=1)
         radius, near, far, region_ok = envelope
-        camera_inside = np.any(np.all((origins[:, None, :] >= self.lower)
-                                      & (origins[:, None, :] <= self.upper), axis=2), axis=1)
+        camera_inside = np.any(np.all((origins[:, None, :2] >= self.mount_lower)
+                                      & (origins[:, None, :2] <= self.mount_upper), axis=2), axis=1)
         front = np.all(optical[:, :, 2] > 1e-6, axis=1)
         range_ok = (distance >= cam.min_distance-1e-9) & (distance <= cam.max_distance+1e-9)
         batch['horizontal_distance_m'][:] = radius
@@ -436,10 +458,12 @@ class BoxObserver:
             batch['in_frame_fraction'][active] = np.divide(areas[active, 1], areas[active, 0],
                                                           out=np.zeros(len(active)), where=areas[active, 0] > 0)
             batch['distance_weight'][active] = weights
-        segment_min = np.minimum(origins, low)
-        segment_max = np.maximum(origins, high)
-        relevant = np.all((self.upper[:, None, :] >= segment_min)
-                          & (self.lower[:, None, :] <= segment_max), axis=2)
+        relevant = None
+        if self.ray_backend == 'numpy':
+            segment_min = np.minimum(origins, low)
+            segment_max = np.maximum(origins, high)
+            relevant = np.all((self.upper[:, None, :] >= segment_min)
+                              & (self.lower[:, None, :] <= segment_max), axis=2)
         return dict(origins=origins, rotation=rotation, metrics=batch, active=active,
                     bounds=bounds, areas=areas, relevant=relevant)
 
@@ -458,7 +482,13 @@ class BoxObserver:
         rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
         start = origins[active, None, :]
         in_image = (uu >= 0) & (uu < cam.width) & (vv >= 0) & (vv < cam.height)
-        if self.ray_backend == 'open3d':
+        if self.ray_backend == 'native':
+            raw = _anchor_rays.trace(target_index, self.lower, self.upper,
+                np.ascontiguousarray(start[:, 0, :]), np.ascontiguousarray(rays),
+                np.ascontiguousarray(in_image))
+            blocker = np.frombuffer(raw, dtype=np.int32).reshape(in_image.shape)
+            in_frame = blocker != -2
+        elif self.ray_backend == 'open3d':
             if self._raycaster is None:
                 self._raycaster = Open3DRaycaster(self.lower, self.upper, nthreads=self.ray_threads)
             in_frame, blocker = self._raycaster.trace(target_index, start, rays, in_image)

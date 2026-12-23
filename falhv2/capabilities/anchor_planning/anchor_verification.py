@@ -9,28 +9,53 @@ import numpy as np
 
 from .observation_model import BoxObserver
 from .anchor_optimizer import optimize, find_cover_at_cost
+from .anchor_candidates import enclosed_boxes
 from .anchor_selector import assemble_anchors
 
+def _batch_metrics(selected, objects, observer, field):
+    """Verify each target against the selected views in a batch.
+
+    Frustum rejections and strictly nested solids cannot qualify. Keep only
+    evaluated records in diagnostics, instead of materialising every miss.
+    """
+    views = [(a['position'], v) for a in selected['anchors'] for v in a['observations']]
+    if not views:
+        return
+    xy = np.asarray([p for p, _ in views])
+    yaws = np.asarray([v['yaw_rad'] for _, v in views])
+    for _, v in views:
+        v[field] = {}
+    nested = enclosed_boxes(observer)
+    for i, obj in enumerate(objects):
+        if i in nested:
+            continue
+        rows = np.flatnonzero(observer.envelope(i, xy, yaws)[3])
+        if not len(rows):
+            continue
+        metrics = observer.evaluate_arrays(i, xy[rows], yaws[rows], candidate_only=True)
+        for j, row in enumerate(rows):
+            views[row][1][field][obj['id']] = metrics.record(j)
+
+
 def audit_observations(selected, objects, observer):
-    """Audit all target/photo pairs; keep dense metrics separate from original q."""
-    covered, rejected = set(), []
     started = perf_counter()
+    _batch_metrics(selected, objects, observer, 'high_density_object_metrics')
+    covered, rejected = set(), []
     count = 0
     for anchor in selected['anchors']:
         for action in anchor['observations']:
-            metrics = {o['id']: observer.evaluate(i, [anchor['position']], [action['yaw_rad']])[0]
-                       for i, o in enumerate(objects)}
-            action['high_density_object_metrics'] = metrics
+            metrics = action['high_density_object_metrics']
             visible = {oid for oid, row in metrics.items() if row['qualified']}
             covered.update(visible)
             count += len(objects)
             rejected.extend(dict(station_index=anchor['station_index'], yaw_index=action['yaw_index'],
                                  object_id=oid) for oid in sorted(set(action['object_ids']) - visible))
-    missing = set(o['id'] for o in objects) - covered
-    return dict(status='passed' if not missing else 'failed',
+    missing = {o['id'] for o in objects} - covered
+    lost = set(selected['covered_object_ids']) - covered
+    return dict(status='passed' if not lost else 'failed',
                 sample_grid=observer.settings.sample_grid, object_pose_pairs=count,
                 elapsed_s=perf_counter()-started, covered_object_ids=sorted(covered),
-                uncovered_object_ids=sorted(missing),
+                uncovered_object_ids=sorted(missing), lost_object_ids=sorted(lost),
                 rejected_supports=rejected)
 
 
@@ -49,7 +74,7 @@ def audit_parameters(sample_grid=96, max_retries=3, same_cost_time_limit_s=2.0):
 def dense_observer(observer, objects, *, sample_grid=96):
     grid = max(audit_parameters(sample_grid=sample_grid)['sample_grid'], observer.settings.refinement_grid)
     return BoxObserver(observer.camera, objects, replace(observer.settings,
-        sample_grid=grid, refinement_grid=grid))
+        sample_grid=grid, refinement_grid=grid), ray_backend=observer.ray_backend)
 
 
 def refine_after_audit(selected, candidates, stations, objects, observer, time_limit_s=None, *, parameters=None):
@@ -69,11 +94,11 @@ def refine_after_audit(selected, candidates, stations, objects, observer, time_l
     if initial['status'] == 'passed':
         return selected
     logging.getLogger(__name__).info('Dense audit found uncovered targets %s; checking baseline and repairing',
-                                     initial['uncovered_object_ids'])
+                                     initial['lost_object_ids'])
     baseline = selected['baseline']
     baseline_audit = audit_observations(baseline, objects, dense)
     audit['baseline'] = baseline_audit
-    if selected['status'] != 'complete' or baseline_audit['status'] != 'passed':
+    if baseline_audit['status'] != 'passed':
         audit['repair_status'] = 'no_audited_complete_baseline'
         return selected
     original_cost = list(selected['selected_cost'])
@@ -83,7 +108,7 @@ def refine_after_audit(selected, candidates, stations, objects, observer, time_l
                         for a in baseline['anchors'] for o in a['observations']]
     elapsed = sum(selected['optimization'][stage].get('elapsed_s', 0)
                   for stage in ('stage1', 'stage2'))
-    targets = [o['id'] for o in objects]
+    targets = selected['covered_object_ids']
     for _ in range(parameters['max_retries']):
         for row in audit['final']['rejected_supports']:
             filtered[row['station_index']][row['yaw_index']].discard(row['object_id'])
@@ -132,7 +157,9 @@ def refine_after_audit(selected, candidates, stations, objects, observer, time_l
     audit['original_pool_certificate_preserved'] = proven
     if not proven:
         selected['optimization']['fallback_reason'] = 'audit_changed_solution_without_original_pool_certificate'
-    selected['optimality'] = 'finite_pool_lexicographic_optimal' if proven else 'not_proven'
+    selected['optimality'] = ('not_proven' if not proven else
+                              'supported_pool_lexicographic_optimal' if selected['uncovered_object_ids']
+                              else 'finite_pool_lexicographic_optimal')
     selected['comparison_to_baseline'] = ('improved' if tuple(selected['selected_cost']) <
                                            tuple(selected['baseline_cost']) else 'equal')
     return selected
@@ -141,13 +168,12 @@ def refine_after_audit(selected, candidates, stations, objects, observer, time_l
 def verify_observations(selected, objects, camera, observer):
     """Independently recompute every final action, including baseline actions."""
     actual = set()
+    if observer:
+        _batch_metrics(selected, objects, observer, 'object_metrics')
     for anchor in selected['anchors']:
         for action in anchor['observations']:
             if observer:
-                metrics = {o['id']: observer.evaluate(index, [anchor['position']], [action['yaw_rad']])[0]
-                           for index, o in enumerate(objects)}
-                visible = {identifier for identifier, row in metrics.items() if row['qualified']}
-                action['object_metrics'] = metrics
+                visible = {oid for oid, row in action['object_metrics'].items() if row['qualified']}
             else:
                 visible = {o['id'] for o in objects if camera.visible(
                     np.asarray([anchor['position']]), np.asarray([action['yaw_rad']]), o['position'])[0]}
@@ -175,4 +201,32 @@ def verify_plan(selected, objects, camera, observer, *, sample_grid=96):
             dense = dense_observer(observer, objects, sample_grid=sample_grid)
             selected['optimization']['high_density_verification']['final'] = audit_observations(
                 selected, objects, dense)
+    return selected
+
+
+def retain_confirmed_supports(selected, objects):
+    """Never publish a failed target/view relation, even if repair ran out of time."""
+    audit = selected['optimization'].get('high_density_verification', {}).get('final')
+    if not audit or not audit['rejected_supports']:
+        return selected
+    confirmed = set()
+    for anchor in selected['anchors']:
+        for view in anchor['observations']:
+            dense = view['high_density_object_metrics']
+            ids = [k for k in view['object_ids'] if dense.get(k, {}).get('qualified')]
+            view['object_ids'] = ids
+            view['score_by_object'] = {k: view['score_by_object'][k] for k in ids}
+            confirmed.update(ids)
+        anchor['observations'] = [v for v in anchor['observations'] if v['object_ids']]
+    anchors = [a for a in selected['anchors'] if a['observations']]
+    missing = {o['id'] for o in objects} - confirmed
+    cost = [len(anchors), sum(len(a['observations']) for a in anchors)]
+    if cost != selected['selected_cost'] or confirmed != set(selected['covered_object_ids']):
+        selected['optimization'].update(lexicographic_optimal=False,
+                                        fallback_reason='dropped_unconfirmed_supports')
+        selected['optimality'] = 'not_proven'
+        selected['comparison_to_baseline'] = 'coverage_or_cost_changed_after_audit'
+    selected.update(anchors=anchors, anchor_count=cost[0], photo_count=cost[1], selected_cost=cost,
+                    status='partial' if missing else 'complete', covered_object_ids=sorted(confirmed),
+                    uncovered_object_ids=sorted(missing), coverage_fraction=len(confirmed)/len(objects))
     return selected

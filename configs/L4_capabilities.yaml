@@ -8,7 +8,7 @@ plan-anchors:
   min_observation_score: 0.5  # Distance weight times unoccluded fraction.
   observation_workers: 4
   observation_executor: processes
-  selection_time_limit_s: null
+  selection_time_limit_s: 5.0  # Shared MILP budget, apart from candidate generation and verification.
   audit_sample_grid: 96
   max_audit_retries: 3
   same_cost_repair_time_limit_s: 2.0

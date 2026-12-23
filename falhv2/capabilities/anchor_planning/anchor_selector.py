@@ -149,6 +149,7 @@ def select_anchors(candidates: CandidateResult, stations: list[Station], object_
     selected.update(anchors=anchors, anchor_count=solution['selected_cost'][0],
                     photo_count=solution['selected_cost'][1], baseline=baseline,
                     objective_order=['anchor_count', 'photo_count'],
-                    optimality=('finite_pool_lexicographic_optimal'
-                        if solution['optimization']['lexicographic_optimal'] else 'not_proven'))
+                    optimality=('not_proven' if not solution['optimization']['lexicographic_optimal']
+                        else 'supported_pool_lexicographic_optimal' if baseline['uncovered_object_ids']
+                        else 'finite_pool_lexicographic_optimal'))
     return selected

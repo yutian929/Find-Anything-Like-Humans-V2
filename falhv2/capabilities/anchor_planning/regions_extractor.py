@@ -142,37 +142,75 @@ def distance_field(grid: GridMap, full: bool = False) -> tuple[np.ndarray, np.nd
     return blocked, distances if full else distances[1::2, 1::2]
 
 
-def _connected_regions(safe: np.ndarray) -> list[set[Cell]]:
+def safe_centers(grid: GridMap, robot: Robot) -> np.ndarray:
+    """Binary equivalent of the half-grid EDT test for one fixed clearance.
+
+    A cell centre (dr, dc) is max(abs(dr)-.5, 0) cells from the nearest
+    horizontal edge of a blocked square, and similarly in the other axis.
+    Unknowns and the map exterior remain blocked. Equality is admissible.
+    """
+    radius = (robot.clearance_m - 1e-10) / grid.resolution
+    if 2 * radius > min(grid.height, grid.width):
+        return np.zeros((grid.height, grid.width), dtype=bool)
+    if radius > 64:  # Bound the cost of a very large morphology kernel.
+        blocked, distance = distance_field(grid)
+        return (~blocked) & (distance + 1e-10 >= robot.clearance_m)
+    extent = max(0, math.ceil(radius - .5))
+    delta = np.maximum(np.abs(np.arange(-extent, extent + 1)) - .5, 0.)
+    kernel = (np.hypot(delta[:, None], delta) < radius).astype(np.uint8)
+    kernel[extent, extent] = 1
+    raw = np.frombuffer("".join(grid.rows).encode("ascii"), dtype=np.uint8).reshape(grid.height, grid.width)
+    free = (raw == ord(".")).astype(np.uint8)
+    return cv2.erode(free, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+
+
+def _disk_mask(grid, disks):
+    """Rasterise conservative per-object reach before materialising Python cells."""
+    nearby = np.zeros((grid.height, grid.width), dtype=bool)
+    x = grid.origin[0] + (np.arange(grid.width) + .5) * grid.resolution
+    y = grid.origin[1] + (grid.height - np.arange(grid.height) - .5) * grid.resolution
+    for cx, cy, radius in disks:
+        # searchsorted on ascending axes, with a one-cell buffer for roundoff
+        a = max(0, int(x.searchsorted(cx - radius)) - 1)
+        b = min(len(x), int(x.searchsorted(cx + radius)) + 1)
+        top = max(0, int((-y).searchsorted(-cy - radius)) - 1)
+        bottom = min(len(y), int((-y).searchsorted(-cy + radius)) + 1)
+        nearby[top:bottom, a:b] |= ((x[a:b] - cx)**2 + (y[top:bottom, None] - cy)**2 <= radius**2)
+    return nearby
+
+
+def _connected_regions(safe: np.ndarray, include=None) -> list[set[Cell]]:
     """Label four-connected regions and preserve topmost-leftmost ID order."""
     count, labels = cv2.connectedComponents(safe.astype(np.uint8), connectivity=4)
     components: list[set[Cell]] = [set() for _ in range(count - 1)]
-    rows, cols = np.nonzero(safe)
+    rows, cols = np.nonzero(safe if include is None else safe & include)
     # Group in one pass, avoiding a full-image scan for every component.
     for row, col, region_id in zip(rows, cols, labels[rows, cols]):
         components[int(region_id) - 1].add((int(row), int(col)))
-    return sorted(components, key=min)
+    return sorted((cells for cells in components if cells), key=min)
 
 
-def plan(scene: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+def plan(scene: dict[str, Any], config: dict[str, Any], *, station_disks=None) -> dict[str, Any]:
     grid = GridMap.from_scene(scene)
     robot = Robot.from_config(config)
-    blocked, dense = distance_field(grid, full=True)
-    safe = (~blocked) & (dense[1::2, 1::2] + 1e-10 >= robot.clearance_m)
-    components = _connected_regions(safe)
-    if not components:
+    safe = safe_centers(grid, robot)
+    mask = _disk_mask(grid, station_disks) if station_disks is not None else None
+    components = _connected_regions(safe, mask)
+    if not safe.any():
         raise PlanningError("no_traversable_cells", "机器人足迹及安全距离下，没有可通行的空闲格中心")
     regions = [{"id": index + 1, "cells": [list(cell) for cell in sorted(cells)]}
                for index, cells in enumerate(components)]
 
     return {
         "status": "complete",
-        "scope": "all_traversable_cell_centers_by_connected_region",
+        "scope": ("all_traversable_cell_centers_by_connected_region" if mask is None
+                  else "object_range_safe_centers_grouped_by_full_map_connectivity"),
         "scene_name": scene.get("name", "unnamed"),
         "robot": {"footprint_width_m": robot.footprint_width_m,
                   "footprint_length_m": robot.footprint_length_m,
                   "safety_margin_m": robot.safety_margin_m},
         "internal_config": {"connectivity": 4,
-                            "clearance_method": "half_grid_edt",
+                            "clearance_method": "distance_to_grid_squares",
                             "component_method": "opencv_connected_components",
                             "unknown_cells_passable": False,
                             "clearance_model": "circumscribed_circle",
@@ -181,7 +219,8 @@ def plan(scene: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
                             "start_reachability": "not_evaluated_no_start_pose"},
         "grid": {"resolution": grid.resolution, "origin": list(grid.origin),
                  "width": grid.width, "height": grid.height},
-        "statistics": {"free_cells": int((~blocked).sum()), "traversable_cells": int(safe.sum()),
+        "statistics": {"free_cells": sum(row.count(".") for row in grid.rows), "traversable_cells": int(safe.sum()),
+                       "station_pool_cells": sum(map(len, components)),
                        "region_count": len(regions)},
         "regions": regions,
         "visual_object_coverage": "not_evaluated",

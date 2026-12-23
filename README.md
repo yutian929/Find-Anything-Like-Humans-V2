@@ -305,8 +305,11 @@ falhv2 status
 # 显示已运行的地图界面链接
 falhv2 dashboard
 
-# 基于当前 2D 栅格与 3D 物体规划观察锚点
-falhv2 plan-anchors
+# 预览观察锚点，保留当前计划和手动快照
+falhv2 plan-anchors --dry-run
+
+# 预览并跳过文件导出，只在终端输出统计数据
+falhv2 plan-anchors --dry-run --no-export
 
 # 遥控到位停稳后手动拍一张，原地转向后可再次执行
 falhv2 snap
@@ -345,6 +348,15 @@ falhv2 map-reset
 # L5 自然语言指令入口（接入 LLM 后可用，当前提示未配置）
 falhv2 cmd "帮我找蓝色马克杯"
 ```
+
+#### 规划观察锚点
+
+`falhv2 plan-anchors --dry-run` 只读取当前 L2 栅格、标定和 L3 物体框。预览结果写入 `outputs/anchor_plan_preview/`，返回 `published=false` 和 `plan_revision=null`。加 `--no-export` 可跳过文件导出。**单独使用 `--no-export` 仍会发布计划**。直接运行 `falhv2 plan-anchors` 会替换当前计划并清理未继承的旧快照。
+
+- 默认以 0.25 米为初筛间距，保留地图原始分辨率做安全检查。优先评估每个连通区各网格块的代表点，在选中位置和接近阈值的物体附近回到原始栅格细化。使用 `--station-spacing-m 0` 可对照遍历距离内全部安全站位。两种方式均保留所有连通区，不校验从当前位置出发的路径。
+- 观察模型使用实心轴对齐包围框。严格被其他框包围的目标在 `object_diagnostics` 中标记为 `enclosed_by_aabb`。总覆盖率始终按全部输入目标计算。即使存在不可覆盖目标，也会在有合格视角的目标集合上先减少站位，再减少照片。最优性仅针对已评估候选。`partial` 表示有目标未覆盖，`audit.status=passed` 表示高密度复核保留了候选计划的目标覆盖。
+- `statistics.total_planning_seconds` 记录从安全格筛选到最终复核的耗时。`timing_s` 单列文件导出耗时。`--selection-time-limit-s` 只限制整数求解的共享预算，默认配置为 5 秒。
+- 源码部署可在项目根目录用当前 Python 环境执行 `python setup.py build_ext --inplace` 构建可选的双精度射线加速模块，需要 C++ 编译器和 Python 头文件。未安装扩展时自动沿用 NumPy。可检查 `statistics.ray_backend` 确认实际后端。
 
 #### 遍历锚点
 

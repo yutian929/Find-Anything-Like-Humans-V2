@@ -111,6 +111,8 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "dry_run": {"type": "boolean", "description": "Preview only, never publish or replace snapshots."},
+                    "station_spacing_m": {"type": "number", "description": "Coarse spacing in metres (0 for native resolution)."},
                     "yaw_step_deg": {"type": "number", "description": "Yaw discretization step in degrees (default 30.0)."},
                     "selection_time_limit_s": {"type": "number", "description": "Optional MILP solver budget in seconds."},
                     "export_artifacts": {"type": "boolean", "description": "Export HTML/JSON/SVG visualizations to outputs/ (default true)."},
@@ -430,6 +432,8 @@ class CapabilityRegistry:
         self,
         *,
         yaw_step_deg: float | None = None,
+        station_spacing_m: float = 0.25,
+        dry_run: bool = False,
         selection_time_limit_s: float | None = None,
         export_artifacts: bool = True,
     ) -> dict[str, Any]:
@@ -446,6 +450,8 @@ class CapabilityRegistry:
             planner_cfg=self.cfg.get("plan-anchors", {}),
             robot_client=self.robot_client,
             yaw_step_deg=yaw_step_deg,
+            station_spacing_m=station_spacing_m,
+            dry_run=dry_run,
             selection_time_limit_s=selection_time_limit_s,
             output_dir=self.outputs_dir,
             export_artifacts=export_artifacts,

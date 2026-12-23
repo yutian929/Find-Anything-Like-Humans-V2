@@ -139,7 +139,7 @@ def optimize(supports, object_ids, baseline_actions, *, time_limit_s=None):
     """Return action keys plus auditable solver metadata; never worsen baseline.
 
     time_limit_s budgets the sum of the two milp calls, excluding model assembly.
-    Uncovered targets retain baseline partial coverage and skip optimization.
+    Cover every supported target. Unsupported IDs stay in the reporting denominator.
     """
     if time_limit_s is not None and (not math.isfinite(time_limit_s) or time_limit_s <= 0):
         raise ValueError('selection time limit must be finite and positive')
@@ -164,9 +164,14 @@ def optimize(supports, object_ids, baseline_actions, *, time_limit_s=None):
                     comparison_to_baseline='improved' if cost(best) < baseline_cost else 'equal',
                     optimization=metadata)
 
-    if not targets or all_ids != targets:
+    metadata.update(total_targets=len(targets), supported_targets=len(all_ids),
+                    unsupported_object_ids=sorted(targets - all_ids))
+    if not all_ids:
         metadata['fallback_reason'] = 'empty_targets' if not targets else 'uncovered_targets'
         return finish()
+    # There is no hard view budget. The union is the maximum achievable
+    # coverage, so the two MILPs only need rows for this feasible set.
+    targets = all_ids
 
     original_station_count = sum(any(ds.values()) for ds in supports.values())
     original_action_count = sum(bool(ids) for ds in supports.values() for ids in ds.values())

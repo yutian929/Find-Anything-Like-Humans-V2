@@ -100,7 +100,7 @@ function draw(){const w=canvas.width/(window.devicePixelRatio||1),h=canvas.heigh
  if(probeIndex!==null){const p=stations.get(probeIndex),row=heatValues.get(probeIndex);circle(p,9,null,'#172d42');if(heatObject!==null&&row&&D.yaws_rad?.[row[1]]!==undefined)arrow(p,D.yaws_rad[row[1]],'#172d42');}
 }
 const reasonText={qualified:'合格',observation_score:'加权得分不足',in_frame_fraction:'入镜不足',visible_pixels:'可见像素不足',distance:'距离不合格',out_of_frame:'未入镜',camera_inside_geometry:'相机位于物体内',behind_or_crossing_camera_plane:'目标在相机后方或跨越相机平面'};
-function metricText(id,m){return `${id}：得分 ${(m.observation_score??0).toFixed(3)} · 距离权重 ${(m.distance_weight??0).toFixed(3)} · 入镜 ${(m.in_frame_fraction*100).toFixed(1)}% · 未遮挡 ${(m.visible_fraction*100).toFixed(1)}% · 可见 ${Math.round(m.visible_pixels)} px² · ${reasonText[m.reason]||m.reason}${m.occluder_ids.length?' · 遮挡物 '+m.occluder_ids.join('、'):''}${m.radial_near_m!=null?` · 径向范围 ${m.radial_near_m.toFixed(2)}～${m.radial_far_m.toFixed(2)} m`:''}`;}
+function metricText(id,m){return `${id}：得分 ${(m.observation_score??0).toFixed(3)} · 距离权重 ${(m.distance_weight??0).toFixed(3)} · 入镜 ${(m.in_frame_fraction*100).toFixed(1)}% · 未遮挡 ${(m.visible_fraction*100).toFixed(1)}% · 可见 ${Math.round(m.visible_pixels)} px² · ${reasonText[m.reason]||m.reason}${m.occluder_ids?.length?' · 遮挡物 '+m.occluder_ids.join('、'):''}${m.radial_near_m!=null?` · 径向范围 ${m.radial_near_m.toFixed(2)}～${m.radial_far_m.toFixed(2)} m`:''}`;}
 function renderProjection(){
  const dpr=window.devicePixelRatio||1,w=projection.clientWidth,h=projection.clientHeight;projection.width=w*dpr;projection.height=h*dpr;px.setTransform(dpr,0,0,dpr,0,0);px.fillStyle='#f2f6fa';px.fillRect(0,0,w,h);
  const a=action();el('qualityInfo').textContent='';if(!a){el('photoInfo').textContent='暂无拍摄动作';return;}
@@ -121,13 +121,13 @@ function optimizationText(){
  const o=D.optimization,s1=o.stage1||{},s2=o.stage2||{};
  const costs=`基线 ${D.baseline_cost[0]} 站 / ${D.baseline_cost[1]} 张 → 当前 ${D.selected_cost[0]} 站 / ${D.selected_cost[1]} 张`;
  if(replayEnabled())return costs+'\n此视图为加权贪心基线，回放不属于新求解器。';
- let proof=o.lexicographic_optimal?'有限候选池内：锚点数和照片数均已证明最优':s1.proven_optimal&&s1.objective===D.selected_cost[0]?'锚点数已证明最优；照片数尚未证明全局最优':'尚未证明最优';
+ let proof=o.lexicographic_optimal?'在已评估候选内，对可覆盖目标的站位数和照片数均已证明最优':s1.proven_optimal&&s1.objective===D.selected_cost[0]?'锚点数已证明最优；照片数尚未证明全局最优':'尚未证明最优';
  if(o.geometry_verification==='new_plan_failed_baseline_passed')proof='新方案几何复核失败，不宣称当前方案最优';
  if(o.fallback_reason==='empty_targets')proof='没有目标，无需拍摄';
  if(o.fallback_reason==='uncovered_targets')proof='存在无合格支持的目标，全覆盖不可行';
  if((D.selection_method||'').includes('fallback'))proof+='；当前使用已验证基线';
  const audit=o.high_density_verification, finalAudit=audit?.final;
- if(finalAudit)proof+=finalAudit.status==='passed'?`\n最终动作 ${finalAudit.sample_grid}×${finalAudit.sample_grid} 高密度复核通过`:`\n高密度复核未通过：缺少 ${(finalAudit.uncovered_object_ids||[]).join('、')}；当前覆盖数字仅对应原观察采样`;
+ if(finalAudit)proof+=finalAudit.status==='passed'?`\n最终动作 ${finalAudit.sample_grid}×${finalAudit.sample_grid} 高密度复核保留了已报告的目标覆盖`:`\n高密度复核未通过：缺少 ${(finalAudit.lost_object_ids||[]).join('、')}；当前覆盖数字仅对应原观察采样`;
  if(audit?.repairs?.length)proof+=`；已重选 ${audit.repairs.length} 次`;
  const bound=(stage)=>stage.lower_bound==null?'—':stage.lower_bound.toFixed(3);
  return costs+'\n'+proof+`\n锚点下界 ${bound(s1)} · 照片下界 ${bound(s2)}（固定 ${s2.fixed_anchor_count??'—'} 站）`;
@@ -136,7 +136,7 @@ function update(){const m=current();el('optimizationInfo').textContent=optimizat
  el('anchorChoices').replaceChildren(...m.anchors.map((a,i)=>button('站位 A'+(i+1),()=>selectAnchor(i),i===anchorIndex&&!objectId)));
  if(objectId){const obj=D.objects.find(o=>o.id===objectId),cover=m.anchors.map((a,i)=>a.observations.some(o=>o.object_ids.includes(objectId))?'A'+(i+1):null).filter(Boolean);el('detailTitle').textContent='物体 '+objectId;el('details').textContent=`位置 (${obj.position.map(v=>v.toFixed(2)).join(', ')}) m；支持它的候选站位 ${(m.inverse[objectId]||[]).length} 个；最终观察站位：${cover.join('、')||'无'}。`;
  if(obj.aabb)el('details').textContent+=` 底部 ${obj.aabb.min[2].toFixed(2)} m，顶部 ${obj.aabb.max[2].toFixed(2)} m。`;
- const best=D.object_diagnostics?.[objectId];if(!cover.length&&best)el('details').textContent+=' 最佳已检查候选：'+metricText(objectId,best.metrics);
+ const best=D.object_diagnostics?.[objectId];if(!cover.length&&best)el('details').textContent+=best.metrics?' 已检查候选：'+metricText(objectId,best.metrics):best.occluder_id?' 被实心框 '+best.occluder_id+' 完全包围。':' 没有可投影候选。';
  }else{const a=m.anchors[anchorIndex];el('detailTitle').textContent=a?'站位 A'+(anchorIndex+1):'站位与拍摄动作';el('details').textContent=a?`区域 ${a.region_id} · 位置 (${a.position.map(v=>v.toFixed(3)).join(', ')}) m · 候选站位编号 ${a.station_index}`:'没有选出的站位。';}
  const relevant=m.actions.map((a,i)=>({a,i})).filter(({a})=>objectId?(a.projected.some(p=>p.id===objectId&&p.metrics)||a.object_ids.includes(objectId)):a.anchor_index===anchorIndex);
  el('photoChoices').replaceChildren(...relevant.map(({a,i})=>button(`A${a.anchor_index+1} · ${(a.yaw_rad*180/Math.PI).toFixed(0)}° · ${a.object_ids.length} 物体`,()=>{actionIndex=i;update();},i===actionIndex)));
