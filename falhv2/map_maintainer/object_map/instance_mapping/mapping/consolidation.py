@@ -207,6 +207,7 @@ class Consolidator:
         self._origins: dict[int, _Reference] = {}
         self._aliases: dict[int, list[_Reference]] = {}
         self._recent: dict[int, _Reference] = {}
+        self._body_votes: dict[tuple[int, int], int] = {}
 
     @staticmethod
     def _pair_key(first, second):
@@ -305,6 +306,128 @@ class Consolidator:
         self._origins.pop(old, None)
         self._recent.pop(old, None)
         self._independent = {pair: evidence for pair, evidence in self._independent.items() if old not in pair}
+
+    @staticmethod
+    def _stationary_body(track):
+        motion = track.articulation
+        return (track.state not in ("moving", "absent") and track.semantic_feature is not None
+                and not track.box.partial and track.pending_move is None and track.motion_step is None
+                and track.last_motion_ns is None and track.replacement is None and not track.negative_hits
+                and track.support is None and not track.settling_geometry and not track.box_review_reason
+                and not (motion and (motion.verified or motion.side or motion.angle or motion.pending is not None))
+                and track.surface.measured_count >= 7 and track.surface.measured_fraction >= .65)
+
+    def distinct_views(self, first, second):
+        key = self._pair_key(first, second)
+        return key in self._independent or key in self._separate
+
+    def _body_match(self, old, current, projection, frame):
+        """Two independently tracked whole objects must explain the same measured skin."""
+        if (old.last_seen_ns >= current.first_seen_ns or old.hits < 2
+                or old.semantic_feature.shape != current.semantic_feature.shape):
+            return False
+        if self.distinct_views(old, current):
+            return False
+        similarity = float(old.semantic_feature @ current.semantic_feature)
+        same = old.label == current.label
+        if similarity < (.91 if same else .97):
+            return False
+        a, b = old.box, current.box
+        view = current.last_view
+        if (view.observation.box.partial or view.surface.measured_fraction < .65
+                or not len(projection.rows)):
+            return False
+        # Independent scene registration can anchor small objects with too
+        # few distinct voxels for the usual full-size test. Require stronger
+        # appearance and tight coverage, never fit a shift to the object.
+        aligned = (getattr(frame, "context_transform", None) is not None
+                   and max(a.diagonal, b.diagonal) < .45 and similarity >= .94)
+        count = min(old.surface.measured_count, current.surface.measured_count, view.surface.measured_count)
+        tiny = count < 20
+        if tiny and not (aligned and count >= 7 and same and similarity >= .96):
+            return False
+        scale = min(a.diagonal, b.diagonal)
+        limit = min(.22, .24 * scale + .012)
+        if aligned:
+            limit = min(.035 if tiny else .085, .32 * scale + .012)
+        if np.linalg.norm(a.center - b.center) > limit:
+            return False
+        da, db = np.sort(a.size), np.sort(b.size)
+        ratio = (np.minimum(da, db) + .02) / (np.maximum(da, db) + .02)
+        if np.any(ratio < ((.45, .55, .65) if aligned else (.50, .70, .75))):
+            return False
+        # Raw range and the actual detection mask must both corroborate the
+        # dormant surface. Repaired depths and people cannot cast a vote.
+        visible = projection.measured & _view_cells(view)[projection.cells]
+        if tiny:
+            # A whole small item can fit in a single 8-pixel mask cell.
+            # Verify its actual pixels, not just the enclosing coarse cell.
+            visible &= np.isin(projection.pixels, view.observation.pixels)
+        if frame.person_mask is not None:
+            visible &= ~frame.person_mask.flat[projection.pixels].astype(bool)
+        residual = frame.raw_depth.flat[projection.pixels[visible]] - projection.depth[visible]
+        required = (max(6, .65 * len(visible), .35 * old.surface.measured_count)
+                    if tiny else max(12, .42 * old.surface.measured_count))
+        if np.count_nonzero(np.abs(residual) < (.04 if tiny else .065)) < required:
+            return False
+        radius = .05 if aligned else min(.055, max(.03, .10 * scale))
+        # Bidirectional coverage excludes a top, strip or handle on a larger body.
+        # The median offset rejects parallel copies at distinct depths.
+        scores = []
+        for source, target in ((old.surface, current.surface), (current.surface, old.surface)):
+            rows = _sample(np.flatnonzero(source.measured), 192)
+            xyz = source.xyz[rows]
+            distance, nearest = target.measured_tree.query(xyz, distance_upper_bound=radius)
+            close = np.isfinite(distance)
+            if close.mean() < .53 or (aligned and np.mean(distance < .03) < (.80 if tiny else .45)):
+                return False
+            indices = nearest[close]
+            delta = target.measured_xyz[indices] - xyz[close]
+            if np.linalg.norm(np.median(delta, axis=0)) > (.012 if tiny else .016):
+                return False
+            colors = target.colors[target.measured][indices].astype(np.int16)
+            if np.median(np.max(np.abs(colors - source.colors[rows[close]]), axis=1)) > 36:
+                return False
+            scores.append(close.mean())
+        return max(scores) >= .78
+
+    def revisited_bodies(self, tracks, projections, frame, assignments, horizon_s):
+        """Find unique disjoint track histories, including sparse two-frame confirmations."""
+        stamp = frame.stamp_ns
+        self._body_votes = {k: t for k, t in self._body_votes.items() if stamp - t <= horizon_s * 1e9}
+        assigned = set(assignments.values())
+        fresh, dormant = [], []
+        for track in tracks:
+            if track.last_seen_ns == stamp:
+                if track.key in assigned and self._stationary_body(track):
+                    fresh.append(track)
+            elif (track.global_id is not None and track.state != "present"
+                  and track.local_track_id in projections and len(projections[track.local_track_id].rows)
+                  and self._stationary_body(track)):
+                dormant.append(track)
+        if not fresh or not dormant:
+            return []
+        centers = np.stack([t.box.center for t in dormant])
+        pairs = []
+        for current in fresh:
+            near = np.flatnonzero(np.linalg.norm(centers - current.box.center, axis=1) <= .22)
+            for i in near:
+                old = dormant[i]
+                if self._body_match(old, current, projections[old.local_track_id], frame):
+                    pairs.append((old, current))
+        result = []
+        for old, current in pairs:
+            key = self._pair_key(old, current)
+            if any((a is old) != (b is current) for a, b in pairs):
+                self._body_votes.pop(key, None)
+                continue
+            previous = self._body_votes.setdefault(key, stamp)
+            # A parallel association can hold a candidate below publication.
+            # Do not mint a second ID just to retire it on the same capture.
+            if current.hits >= 2 and stamp - previous >= 150_000_000:
+                self._body_votes.pop(key)
+                result.append((old, current))
+        return result
 
     def _same_compact_observation(self, view, other, frame):
         """Verify an alternative identity using both cameras and measured surfaces.

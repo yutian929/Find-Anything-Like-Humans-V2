@@ -230,10 +230,16 @@ def _projections(tracks, frame):
             for track, inside in zip(tracks, visible)}
 
 
-def _fit_box(surface, yaw, partial):
+def _fit_box(surface, yaw, partial, *, upright=False):
     rotation = axes(yaw)
     local = surface.xyz @ rotation
-    if len(local) >= 100:
+    if upright:
+        # Keep the same measured footprint during both heading review and
+        # subsequent fusion. Completed samples can still support the top.
+        lower, upper = np.empty((2, 3))
+        lower[:2], upper[:2] = np.quantile(local[surface.measured, :2], (.015, .985), axis=0)
+        lower[2], upper[2] = np.quantile(local[:, 2], (.01, .99))
+    elif len(local) >= 100:
         lower, upper = np.quantile(local, [0.01, 0.99], axis=0)
     else:
         lower, upper = local.min(axis=0), local.max(axis=0)

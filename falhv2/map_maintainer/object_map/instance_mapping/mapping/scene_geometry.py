@@ -6,6 +6,7 @@ import numpy as np
 
 from ..frontend.rgbd import camera_rays
 from .observed_geometry import _Surface, _cells, _fit_box
+from .panel_geometry import hollow_grazing_panel
 
 
 def _blocked_edge(xy, origin, grid):
@@ -117,6 +118,33 @@ def _curtain_panel(points):
     return keep if .73 <= keep.mean() < .99 else None
 
 
+def _floor_neighbours(obs, frame):
+    """Sample the raw heights just outside a mask, ignoring people and holes."""
+    h, w = frame.raw_depth.shape
+    # At most 96 mask samples. Ignore duplicate pixels and person masks.
+    y, x = np.divmod(obs.pixels[::(len(obs.xyz)+95)//96], w)
+    u = (x[:, None] + np.array([16, -16, 0, 0, 32, -32, 0, 0])).ravel()
+    v = (y[:, None] + np.array([0, 0, 16, -16, 0, 0, 32, -32])).ravel()
+    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    pixels = np.unique(v[inside]*w + u[inside])
+    if obs.mask_cells is not None:
+        pixels = pixels[~obs.mask_cells[_cells(pixels, w)]]
+    else:
+        left, top, right, bottom = obs.mask_bbox
+        y, x = np.divmod(pixels, w)
+        pixels = pixels[(x < left) | (x >= right) | (y < top) | (y >= bottom)]
+    if frame.person_mask is not None:
+        pixels = pixels[~frame.person_mask.ravel()[pixels].astype(bool)]
+    d = frame.raw_depth.ravel()[pixels]
+    valid = np.isfinite(d) & (d > .1)
+    if np.count_nonzero(valid) < 24:
+        return None
+    v, u = np.divmod(pixels[valid], w)
+    transform = frame.T_map_camera
+    heights = d[valid] * (camera_rays(u, v, frame.K) @ transform[2, :3]) + transform[2, 3]
+    return heights, pixels[valid]
+
+
 def _floor_glare(obs, frame, floor):
     """Check a saturated patch against measured ground just outside its mask."""
     if (len(obs.xyz) < 48 or obs.mask_cells is None or max(obs.box.size[:2]) < .20
@@ -126,24 +154,124 @@ def _floor_glare(obs, frame, floor):
     height = np.median(z)
     if abs(height - floor) > .08 or np.mean(np.abs(z - height) < .09) < .85:
         return False
-    h, w = frame.raw_depth.shape
-    # At most 96 mask samples. Ignore duplicate pixels and person masks.
-    y, x = np.divmod(obs.pixels[::(len(z)+95)//96], w)
-    u = (x[:, None] + np.array([16, -16, 0, 0, 32, -32, 0, 0])).ravel()
-    v = (y[:, None] + np.array([0, 0, 16, -16, 0, 0, 32, -32])).ravel()
-    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
-    pixels = np.unique(v[inside]*w + u[inside])
-    pixels = pixels[~obs.mask_cells[_cells(pixels, w)]]
-    if frame.person_mask is not None:
-        pixels = pixels[~frame.person_mask.ravel()[pixels].astype(bool)]
-    d = frame.raw_depth.ravel()[pixels]
-    valid = np.isfinite(d) & (d > .1)
-    if np.count_nonzero(valid) < 24:
+    surrounding = _floor_neighbours(obs, frame)
+    if surrounding is None:
         return False
-    v, u = np.divmod(pixels[valid], w)
-    transform = frame.T_map_camera
-    surrounding = d[valid] * (camera_rays(u, v, frame.K) @ transform[2, :3]) + transform[2, 3]
-    return np.mean(np.abs(surrounding - height) < .045) >= .50
+    return np.mean(np.abs(surrounding[0] - height) < .045) >= .50
+
+
+def _guided_floor(obs, frame, outside, floor):
+    """Check the candidate and surrounding ring independently in the depth guide."""
+    guide = getattr(frame, "depth_hint", None)
+    if guide is None:
+        return False
+    pose = frame.T_map_camera
+
+    def heights(pixels):
+        y, x = np.divmod(pixels[::(len(pixels)+127)//128], guide.shape[1])
+        d = guide[y, x]
+        valid = np.isfinite(d) & (d > .10)
+        if valid.sum() < max(12, .75 * len(d)):
+            return None
+        rays = camera_rays(x[valid], y[valid], frame.K)
+        return d[valid] * (rays @ pose[2, :3]) + pose[2, 3]
+
+    reference, patch = heights(outside), heights(obs.pixels)
+    if reference is None or patch is None:
+        return False
+    level = np.median(reference)
+    return (abs(level - floor) < .18 and np.mean(np.abs(reference - level) < .04) >= .65
+            and abs(np.median(patch) - level) < .020 and np.mean(np.abs(patch - level) < .04) >= .80)
+
+
+def _distant_floor(obs, frame, outside, z, floor):
+    """Resolve noisy long-range floor returns against the local depth guide."""
+    guide = getattr(frame, "depth_hint", None)
+    if guide is None or max(obs.box.size[:2]) < .20:
+        return False
+    distance = np.median(frame.raw_depth.ravel()[obs.pixels])
+    # Stereo range uncertainty grows with squared distance. Still demand
+    # tight local agreement of the depth guide and cap the allowance.
+    tolerance = min(.13, .025 + .004 * distance**2)
+    if (not np.isfinite(distance) or distance < 3. or abs(np.median(z)) > tolerance
+            or np.mean(np.abs(z) < tolerance + .07) < .80):
+        return False
+    # A stable measured step wins over smoothed completion. For a noisy
+    # patch require a lower tail at floor level and independent support
+    # in a surrounding ring. Use relative height to cancel depth bias.
+    low, high = np.quantile(z, [.10, .90])
+    if low > .5 * tolerance or high - low < .055:
+        return False
+    return _guided_floor(obs, frame, outside, floor)
+
+
+def _broad_floor(obs, frame, floor):
+    """A floor filling the lower field of view may have no exposed rim."""
+    guide = getattr(frame, "depth_hint", None)
+    h, w = frame.raw_depth.shape
+    short, long = sorted(obs.box.size[:2])
+    if (guide is None or len(obs.pixels) < 200 or obs.mask_bbox[3] < h - 2
+            or short < .7 or long < 1.3 or obs.box.size[2] > .16):
+        return False
+    # Require extensive measured ground in two dimensions, not a narrow
+    # diagonal edge or the horizontal top of a raised support.
+    rows = np.arange(192) * len(obs.pixels) // 192
+    points = obs.xyz[rows, :2]
+    centered = points - points.mean(axis=0)
+    if np.linalg.eigvalsh(centered.T @ centered)[0] < len(rows) * .14**2:
+        return False
+    pixels = obs.pixels[rows]
+    y, x = np.divmod(pixels, w)
+    pose = frame.T_map_camera
+    scale = camera_rays(x, y, frame.K) @ pose[2, :3]
+    for depth in (frame.raw_depth, guide):
+        z = depth[y, x] * scale + pose[2, 3] - floor
+        valid = np.isfinite(z) & (depth[y, x] > .1)
+        if (valid.mean() < .80 or np.mean(np.abs(z[valid]) < .10) < .90
+                or abs(np.median(z[valid])) > .07):
+            return False
+    return True
+
+
+def _floor_pattern(obs, frame, floor):
+    """Require surface evidence as well as a low box."""
+    if _broad_floor(obs, frame, floor):
+        return True
+    evidence = _floor_neighbours(obs, frame)
+    if evidence is None:
+        return False
+    surrounding, pixels = evidence
+    near = np.abs(surrounding - floor) < .12
+    long = max(obs.box.size[:2])
+    if np.count_nonzero(near) < 20:
+        return False
+    # Floor spanning the field of view may border mostly furniture. Require
+    # corroboration if only a small part of the perimeter is visible.
+    if near.mean() < .30 and not (long > .55 and near.mean() >= .15
+                                 and _guided_floor(obs, frame, pixels[near], floor)):
+        return False
+    level = np.median(surrounding[near])
+    # A threshold viewed at grazing incidence has a taller noise band than
+    # a nearby sticker. Require most returns to remain inside that band.
+    z = obs.xyz[:, 2] - level
+    if _distant_floor(obs, frame, pixels[near], z, floor):
+        return True
+    if long > .55:
+        return np.mean(np.abs(z) < .085) >= .72 and np.median(z) < .035
+    if np.mean(np.abs(z) < .045) < .80 or np.median(z) >= .018:
+        return False
+    # Near the camera dark plastic and bundled wires may have almost no
+    # reliable depth relief. Protect a compact, contrasting volume rather
+    # than making assumptions about the detector's class vocabulary.
+    if long >= .10 and obs.box.size[2] >= .015 and frame.rgb is not None:
+        exterior = frame.rgb.reshape(-1, 3)[pixels[near]]
+        # Floor between individual strands can dominate the median colour
+        # of a cable bundle. Protect compact, high-contrast detail as well.
+        contrast = np.median(obs.colors, axis=0) - np.median(exterior, axis=0)
+        brightness = obs.colors.mean(axis=1)
+        if np.max(np.abs(contrast)) >= 40 or brightness.std() >= 35:
+            return False
+    return True
 
 
 def _refit(obs, keep, shape):
@@ -160,7 +288,7 @@ def _refit(obs, keep, shape):
                    mask_bbox=(int(x.min()), int(y.min()), int(x.max())+1, int(y.max())+1))
 
 
-def check_scene(obs, frame, grid, floor):
+def check_scene(obs, frame, grid, floor, *, build_floor_patterns=True):
     """Reject physically inconsistent masks before they can grow a persistent track."""
     origin = frame.T_map_camera[:3, 3]
     box = obs.box
@@ -178,6 +306,8 @@ def check_scene(obs, frame, grid, floor):
     keep = None
     if box.partial and max(box.size[:2]) >= 1. and box.size[2] >= .65 and len(obs.xyz) >= 64:
         keep = _clipped_face(obs.xyz, origin)
+    if keep is None and hollow_grazing_panel(obs, frame):
+        return None
     if (keep is None and name in ("curtain", "curtains", "drape", "drapes")
             and box.size[2] >= 1. and min(box.size[:2]) >= .4 and len(obs.xyz) >= 80):
         keep = _curtain_panel(obs.xyz)
@@ -202,4 +332,11 @@ def check_scene(obs, frame, grid, floor):
             blocked = _blocked_edge(obs.xyz[:, :2], origin[:2], grid)
             if blocked is not None:
                 keep = ~blocked if keep is None else keep & ~blocked
-    return obs if keep is None else _refit(obs, keep, frame.raw_depth.shape)
+    # Re-evaluate the retained extent. A tail below the floor can make a
+    # flat patch look tall enough to escape the level check before clipping.
+    result = obs if keep is None else _refit(obs, keep, frame.raw_depth.shape)
+    if (not build_floor_patterns and result is not None and origin[2] > floor + .45
+            and abs(result.box.center[2] - floor) < .18 and result.box.size[2] <= .40
+            and _floor_pattern(result, frame, floor)):
+        return None
+    return result

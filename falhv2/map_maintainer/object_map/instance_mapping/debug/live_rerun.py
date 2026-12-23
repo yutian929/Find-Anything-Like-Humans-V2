@@ -126,8 +126,12 @@ class LiveRerun(RerunVisualizer):
                 stride = self.options.scene_stride
                 keep = ((samples % width) % stride == 0) & ((samples // width) % stride == 0)
                 rgb = (cloud.rgb[keep].astype(np.uint16) * 3 // 5).astype(np.uint8)
+                xyz = cloud.xyz[keep]
+                if frame.context_transform is not None:
+                    delta = frame.context_transform
+                    xyz = xyz @ delta[:3, :3].T + delta[:3, 3]
                 self.stream.log("/map/context", rr.Points3D(
-                    cloud.xyz[keep], colors=rgb, radii=self.point_radius_m * 0.55))
+                    xyz, colors=rgb, radii=self.point_radius_m * 0.55))
         observations = frame.observations
         if not observations:
             self.stream.log("/map/observed", rr.Clear(recursive=True))

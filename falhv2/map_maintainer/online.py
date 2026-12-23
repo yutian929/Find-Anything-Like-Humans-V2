@@ -21,7 +21,7 @@ from falhv2.map_maintainer.snapshot_map.maintainer import SnapshotMaintainer
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
 from falhv2.map_maintainer.storage.fast_writer import reset_dual_map_storage
 from falhv2.paths import resolve_path
-from falhv2.robot_adapter.stream import decode_rgbd_pose, decode_slam_grid, receive_stream_parts
+from falhv2.robot_adapter.stream import decode_rgbd_pose, decode_slam_grid, parse_rgbd_packet, receive_stream_parts
 
 
 def _subscribe(endpoint: str, topics: tuple[bytes, ...]) -> zmq.Socket:
@@ -42,30 +42,51 @@ def _object_loop(
     ready = threading.Condition()
     receiver_stop = threading.Event()
     pending = None
-    grid = None
+    # A grid may arrive slightly before or after the corresponding RGB-D.
+    # Keep a bounded history, coalescing heartbeats with the same map stamp.
+    grids = {}
     overwritten = 0
     failure = None
 
+    # This watermark survives dequeue, including frames still in inference.
+    latest = {}
+    progress = getattr(algorithm, "progress", None)
+    if isinstance(getattr(progress, "stamp_ns", None), int):
+        latest[getattr(progress, "pose_map_id", None) or ""] = progress.stamp_ns
+
     def receive():
-        nonlocal pending, grid, overwritten, failure
+        nonlocal pending, overwritten, failure
         try:
             with _subscribe(endpoint, (b"rgbd.pose", b"slam.grid")) as socket:
                 while not stop.is_set() and not receiver_stop.is_set():
                     if not socket.poll(100):
                         continue
                     parts = receive_stream_parts(socket)
+                    if not parts:
+                        continue
                     if parts[0] == b"slam.grid":
                         try:
-                            new_grid = decode_slam_grid(parts)
-                        except (ValueError, TypeError, KeyError, OverflowError):
+                            grid = decode_slam_grid(parts)
+                        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                             continue
                         with ready:
-                            grid = new_grid
-                    elif parts[0] == b"rgbd.pose" and len(parts) == 4:
+                            key = (grid.map_id, grid.timestamp_ns)
+                            grids.pop(key, None)
+                            grids[key] = grid
+                            if len(grids) > 4:
+                                grids.pop(next(iter(grids)))
+                    elif parts[0] == b"rgbd.pose":
+                        try:
+                            packet = parse_rgbd_packet(parts)
+                        except (ValueError, TypeError, KeyError, OverflowError):
+                            continue
+                        if packet.timestamp_ns <= latest.get(packet.map_id, 0):
+                            continue
+                        latest[packet.map_id] = packet.timestamp_ns
                         with ready:
                             if pending is not None:
                                 overwritten += 1
-                            pending = parts
+                            pending = packet
                             ready.notify()
         except BaseException as exc:
             with ready:
@@ -87,13 +108,13 @@ def _object_loop(
                     raise failure
                 if pending is None or stop.is_set():
                     continue
-                parts, pending = pending, None
-                latest_grid, total_overwritten = grid, overwritten
-            try:
-                frame = decode_rgbd_pose(parts)
-            except (ValueError, TypeError, KeyError, OverflowError):
-                continue
-            current_grid = latest_grid if latest_grid is not None and latest_grid.map_id == frame.map_id else None
+                packet, pending = pending, None
+                total_overwritten = overwritten
+                current_grid = max(
+                    (g for g in grids.values() if g.map_id == packet.map_id and g.timestamp_ns <= packet.timestamp_ns),
+                    key=lambda g: g.timestamp_ns, default=None,
+                )
+            frame = packet.decode()
             if report_overwrites is not None:
                 report_overwrites(total_overwritten)
             update = algorithm.process_frame(frame, current_grid, previous)

@@ -1,6 +1,7 @@
 """Decode the L2 ZeroMQ sensor stream into robot-neutral data contracts."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import time
 from typing import Sequence
@@ -49,7 +50,40 @@ def receive_stream_parts(socket: zmq.Socket) -> tuple[memoryview, ...]:
     return tuple(part.buffer for part in socket.recv_multipart(copy=False))
 
 
+@dataclass(frozen=True)
+class RGBDPacket:
+    """Validated metadata and borrowed image buffers, ready for deferred decoding."""
+
+    frame_id: int
+    timestamp_ns: int
+    intrinsics: CameraIntrinsics
+    T_map_camera: np.ndarray
+    T_map_base: np.ndarray
+    map_id: str
+    camera_frame: str
+    linear_speed_mps: float
+    angular_speed_rps: float
+    depth_scale_m: float
+    rgb_buffer: bytes | memoryview
+    depth_buffer: bytes | memoryview
+
+    def decode(self) -> RGBDFrame:
+        h, w = self.intrinsics.height, self.intrinsics.width
+        rgb = np.frombuffer(self.rgb_buffer, dtype=np.uint8).reshape(h, w, 3).copy()
+        depth_m = np.frombuffer(self.depth_buffer, dtype="<u2").reshape(h, w).astype(np.float32) * self.depth_scale_m
+        return RGBDFrame(
+            frame_id=self.frame_id, timestamp_ns=self.timestamp_ns, rgb=rgb, depth_m=depth_m,
+            intrinsics=self.intrinsics, T_map_camera=self.T_map_camera, T_map_base=self.T_map_base,
+            map_id=self.map_id, camera_frame=self.camera_frame, clock_domain="unix",
+            linear_speed_mps=self.linear_speed_mps, angular_speed_rps=self.angular_speed_rps,
+        )
+
+
 def decode_rgbd_pose(parts: Sequence[bytes | memoryview]) -> RGBDFrame:
+    return parse_rgbd_packet(parts).decode()
+
+
+def parse_rgbd_packet(parts: Sequence[bytes | memoryview]) -> RGBDPacket:
     if len(parts) != 4 or parts[0] != b"rgbd.pose":
         raise ValueError("Expected rgbd.pose metadata, RGB, and depth payloads")
     meta = msgpack.unpackb(parts[1], raw=False)
@@ -75,18 +109,15 @@ def decode_rgbd_pose(parts: Sequence[bytes | memoryview]) -> RGBDFrame:
     timestamp_ns = int(meta["timestamp_ns"])
     if timestamp_ns <= 0:
         raise ValueError("L2 frame timestamp is missing")
-    rgb = np.frombuffer(parts[2], dtype=np.uint8).reshape(h, w, 3).copy()
-    depth_m = np.frombuffer(parts[3], dtype="<u2").reshape(h, w).astype(np.float32) * scale
-    return RGBDFrame(
+    return RGBDPacket(
         frame_id=int(meta["frame_id"]), timestamp_ns=timestamp_ns,
-        rgb=rgb, depth_m=depth_m,
+        rgb_buffer=parts[2], depth_buffer=parts[3], depth_scale_m=scale,
         intrinsics=CameraIntrinsics(w, h, float(intr["fx"]), float(intr["fy"]),
                                     float(intr["ppx"]), float(intr["ppy"])),
         T_map_camera=as_rigid_transform(meta["T_map_camera"], "T_map_camera"),
         T_map_base=as_rigid_transform(meta["T_map_base"], "T_map_base"),
         map_id=str(meta.get("map_id") or ""),
         camera_frame=str(meta.get("camera_frame") or "head_cam_color_optical_frame"),
-        clock_domain="unix",
         linear_speed_mps=float(meta.get("linear_speed_mps", 0.0)),
         angular_speed_rps=float(meta.get("angular_speed_rps", 0.0)),
     )

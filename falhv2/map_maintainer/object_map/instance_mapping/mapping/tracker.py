@@ -11,7 +11,11 @@ from .association import (
     ObservationMatcher, _appearance_evidence, _plausible_pairs, _replacement_evidence,
     _revisit_similarity, _support_reveals_replacement,
 )
-from .box_review import large_box, large_clear_volume, weak_box_support
+from .box_review import large_box, large_clear_volume, support_fit, upright_candidate, upright_fits, weak_box_support
+from .cleared_strip import ClearedStripReview, STRIP_REASON
+from .complementary_edges import complementary_edges
+from .facade_review import FRONT_REASON, review_fronts, stationary_front_fit
+from .structural_review import STRUCTURE_REASON, structural_checks, structural_refit
 from .publication import DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, publication_checks
 from .consolidation import Consolidator
 from .observed_geometry import (
@@ -19,6 +23,7 @@ from .observed_geometry import (
     _different_surface_color, _fit_box, _free_space, _mutual_overlap, _order_depth_pixels, _project,
     _projections, _subset, _translated, _views, _visible_outside_mask, _voxel_indices, _voxel_rows,
 )
+from .local_revisit import join_patch, registered_fragments
 from .motion_pair import confirmed_landings, paired_moves
 from .outline import extend_outline
 from .planar_motion import DepthReference, update_faces
@@ -51,6 +56,7 @@ class MapTracker:
         self.config = config or TrackerConfig()
         self._matcher = ObservationMatcher(self.config)
         self._fusion = SurfaceFusion(self.config)
+        self._strip_review = ClearedStripReview()
         self._frame_intervals = deque(maxlen=7)
         self._depth_history = deque(maxlen=4 if self.config.semantic_relocation_m else 1)
         self._recent_departures = set()
@@ -77,15 +83,62 @@ class MapTracker:
     def review_published_boxes(self, frame, result):
         if not self.config.review_large_boxes:
             return
+        if self.config.refresh_surfaces:
+            current = [t for t in self.tracks.values() if t.global_id is not None
+                       and t.last_seen_ns == frame.stamp_ns and t.state == "present"
+                       and not self._recent_motion(t, frame.stamp_ns)]
+            fits = []
+            for track in current:
+                if track.hits % 8 == 0:
+                    fitted = support_fit(track, self.config.voxel_m)
+                    if fitted is not None:
+                        fits.append((track, fitted, "support_refit"))
+            solids = [t for t in current if upright_candidate(t)]
+            if any(t.hits % 10 == 0 or t.last_box_refit_ns == frame.stamp_ns for t in solids):
+                fits.extend((t, box, "upright_refit") for t, box in upright_fits(solids))
+            for track, fitted, event in fits:
+                track.box = track.anchor = fitted
+                track.geometry_revision += 1
+                track.box_fitted_revision = track.geometry_revision
+                track.last_box_refit_ns = frame.stamp_ns
+                result.changed_tracks.add(track.local_track_id)
+                result.events.append(dict(type=event, track=track.key))
+            for track in current:
+                if structural_refit(track, frame, self.config.voxel_m):
+                    result.changed_tracks.add(track.local_track_id)
+                    result.events.append(dict(type="detached_refit", track=track.key))
+            # A partial view can verify an existing closed face even if the
+            # detector does not return another whole-object mask.
+            for track in self.tracks.values():
+                hinge = track.articulation
+                if (track.global_id is None or track.state in ("absent", "moving") or hinge is None
+                        or hinge.pending_ns != frame.stamp_ns or track.negative_hits):
+                    continue
+                box = stationary_front_fit(track)
+                if box is None:
+                    continue
+                track.box = box
+                track.geometry_revision += 1
+                track.box_fitted_revision = track.geometry_revision
+                track.last_box_refit_ns = frame.stamp_ns
+                result.changed_tracks.add(track.local_track_id)
+                result.events.append(dict(type="closed_front_refit", track=track.key))
         withheld = publication_checks(
             self.tracks.values(), frame.stamp_ns, check_panels=self.config.consolidate_instances,
             motion_gap_s=max(self.config.absence_reset_s, self._motion_gap_s),
+            separate=self._consolidation.distinct_views if self._consolidation else None,
         )
+        if self.config.refresh_surfaces and self.config.consolidate_instances:
+            withheld.update(self._strip_review.review(self.tracks.values(), frame))
+            withheld.update(structural_checks(self.tracks.values(), frame.stamp_ns,
+                                              self._consolidation.distinct_views))
+            review_fronts(self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views,
+                          self.config, withheld, result)
         for track in self.tracks.values():
             if track.global_id is None or track.state == "absent":
                 continue
             reason = track.box_review_reason
-            if (reason in (DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON)
+            if (reason in (DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, STRIP_REASON, STRUCTURE_REASON, FRONT_REASON)
                     or (reason is None and track.global_id in withheld)):
                 new_reason = withheld.get(track.global_id)
             elif not large_box(track.box):
@@ -704,13 +757,14 @@ class MapTracker:
                                           local_id=views[row].observation.local_id))
         return retained
 
-    def _combine_tracks(self, keeper, retired, result, *, adopt_view=False, faces=False):
+    def _combine_tracks(self, keeper, retired, result, *, adopt_view=False, faces=False, fused=None):
         if (keeper is retired or self.tracks.get(keeper.local_track_id) is not keeper
                 or self.tracks.get(retired.local_track_id) is not retired):
             return
-        merged_support = _combine_support_surfaces(keeper, retired.surface, retired.box, retired.support, self.config)
+        merged_support = None if fused is not None else _combine_support_surfaces(
+            keeper, retired.surface, retired.box, retired.support, self.config)
         keep_complete_support = keeper.support is not None and not keeper.box.partial and retired.box.partial
-        assembled = None
+        assembled = fused
         if faces and merged_support is None and not keep_complete_support:
             assembled = _combine_faces(keeper, retired, self.config)
         if (adopt_view and merged_support is None and assembled is None
@@ -747,13 +801,67 @@ class MapTracker:
                 if primary == retired.key:
                     self.aliases[alias] = keeper.key
             self.aliases[retired.key] = keeper.key
-            if retired.box.diagonal >= 0.72 * keeper.box.diagonal:
-                _merge_features(keeper, retired)
-                keeper.reference_revision += 1
+        if fused is not None or (retired.global_id is not None and retired.box.diagonal >= .72 * keeper.box.diagonal):
+            _merge_features(keeper, retired)
+            keeper.reference_revision += 1
         del self.tracks[retired.local_track_id]
         result.changed_tracks.update((keeper.local_track_id, retired.local_track_id))
         result.events.append(dict(type="consolidated", track=keeper.key, retired=retired.key,
                                   combined_faces=assembled is not None or merged_support is not None))
+
+    def _join_revisits(self, frame, projections, result):
+        """Retain the first global ID and transfer the newest observation atomically."""
+        horizon = self.config.removal_evidence_window_s or self.config.candidate_timeout_s
+        pairs = self._consolidation.revisited_bodies(
+            self.tracks.values(), projections, frame, result.assignments, horizon)
+        for keeper, other in pairs:
+            # Clip incoming samples to measured neighbours inside a fixed
+            # envelope, so a drifting background cannot grow the object.
+            current = other.surface
+            inside = current.measured & _box_support(current.xyz, keeper.box, .055)
+            distance = keeper.surface.measured_tree.query(current.xyz[inside], distance_upper_bound=.070)[0]
+            inside[inside] = np.isfinite(distance)
+            if inside.sum() < .5 * current.measured_count:
+                continue
+            combined = _merge_surface(keeper.surface, current, inside, self.config)
+            box = _fit_box(combined, keeper.box.yaw, False)
+            if box.diagonal > 1.15 * keeper.box.diagonal + .025:
+                continue
+
+            self._consolidation._retire(keeper, other, frame.T_map_camera[:3, 3], remember_faces=False)
+            keeper.last_seen_ns = other.last_seen_ns
+            keeper.last_view = other.last_view
+            keeper.recent_geometry = other.recent_geometry
+            keeper.thin_reference = other.thin_reference
+            keeper.left_view = keeper.resume_pending = False
+            keeper.revisit_wait_ns = keeper.clearance_history = None
+            keeper.articulation = keeper.face_checked_anchor = None
+            keeper.presence = dict(other.presence)
+            keeper.hits += other.hits
+            keeper.labels.update(other.labels)
+            self._reset_negative_presence(keeper)
+            self._state(keeper, "present", result)
+            self._combine_tracks(keeper, other, result, fused=(combined, box, keeper.box.diagonal))
+            for local_id, key in result.assignments.items():
+                if key == other.key:
+                    result.assignments[local_id] = keeper.key
+            for pair in result.associations:
+                if pair["selected"] and pair["track"] == other.key:
+                    pair["track"] = keeper.key
+
+        # Resolve dormant pieces only after revisiting their stronger parent.
+        # Keep the parent's latest view, presence counters and reference time.
+        for body, piece, shift, support in registered_fragments(
+                self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views):
+            fused = join_patch(body, piece, shift, support, self.config)
+            self._consolidation._retire(body, piece, frame.T_map_camera[:3, 3], remember_faces=False)
+            self._combine_tracks(body, piece, result, fused=fused)
+            result.events[-1].update(registration=shift.tolist(), support_extension=support)
+
+        for body, piece, fused in complementary_edges(
+                self.tracks.values(), frame.stamp_ns, self._consolidation.distinct_views, self.config):
+            self._consolidation._retire(body, piece, frame.T_map_camera[:3, 3], remember_faces=True)
+            self._combine_tracks(body, piece, result, fused=fused)
 
     def project_active(self, frame):
         """Read only the last committed surfaces and the incoming camera geometry."""
@@ -1002,6 +1110,8 @@ class MapTracker:
                     self._promote(track, stamp, result)
                 self._remember_presence(track, view.observation, frame)
                 result.assignments[view.observation.local_id] = track.key
+        if self._consolidation is not None and self.config.refresh_surfaces and result.assignments:
+            self._join_revisits(frame, projections, result)
         if self.measured_surface is not None:
             self.measured_surface_delta = self.measured_surface.update(frame)
         if self.config.semantic_relocation_m or self.config.fast_clearance:
