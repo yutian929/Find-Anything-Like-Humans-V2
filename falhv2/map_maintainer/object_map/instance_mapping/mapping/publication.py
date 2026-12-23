@@ -2,11 +2,13 @@
 
 import numpy as np
 
+from .observed_geometry import matches_measured_patch
 from .shape import axes, split_depth_layers
 
 
 DEPTH_REASON = "inconsistent_range"
 PANEL_REASON = "overlapping_panel"
+FRAGMENT_REASON = "reobserved_fragment"
 
 
 def _streak(points, observer):
@@ -68,10 +70,41 @@ def _same_panel(a, b):
     return True
 
 
-def publication_checks(tracks, stamp, *, check_panels=True):
+def _motion_evidence(track, cutoff):
+    # Flat surfaces receive a provisional hinge model automatically.
+    # Only independent motion evidence protects a panel from suppression.
+    motion = track.articulation
+    if track.state == "moving":
+        return True
+    if motion is None:
+        return False
+    # Leaving the field of view stops updates, so a pending reading can
+    # outlive the interval in which another frame could corroborate it.
+    fresh = motion.pending is not None and motion.pending_ns >= cutoff
+    return motion.verified or motion.side != 0 or motion.angle != 0 or fresh
+
+
+def _covered_fragment(old, current, cutoff):
+    """Recheck short-lived pieces when a later, complete view has filled the map."""
+    a, b = old.surface, current.surface
+    # A clipped sliver may persist for many frames at a stationary camera.
+    # Demand higher coverage and a substantial later view in that case.
+    persistent = old.hits > 12
+    required_hits = max(20, .75 * old.hits) if persistent else max(15, 3 * old.hits)
+    if (current.last_seen_ns <= old.last_seen_ns or current.hits < required_hits
+            or current.box.partial or _motion_evidence(current, cutoff)
+            or a.measured_count > .40 * b.measured_count
+            or np.any(a.lower > b.upper + .05) or np.any(b.lower > a.upper + .05)):
+        return False
+    return matches_measured_patch(b, a, radius=.05, min_overlap=.90 if persistent else .85)
+
+
+def publication_checks(tracks, stamp, *, check_panels=True, motion_gap_s=1.8):
     """Check both the accumulated cloud and the latest single-view footprint."""
+    cutoff = stamp - int(motion_gap_s * 1e9)
     blocked = {}
     panels = []
+    groups = {}
     for track in tracks:
         if track.global_id is None or track.state == "absent":
             continue
@@ -84,6 +117,20 @@ def publication_checks(tracks, stamp, *, check_panels=True):
                 continue
         if check_panels and _panel(track):
             panels.append(track)
+        if check_panels and track.box.diagonal >= .20 and track.surface.measured_count >= 20:
+            groups.setdefault(getattr(track, "label", ""), []).append(track)
+    # A partial observation can be confirmed before its parent is visible
+    # again. Withhold only unambiguous copies; keep the ID for later recovery.
+    for label, group in groups.items():
+        if not label or len(group) < 2:
+            continue
+        for old in group:
+            if ((old.hits > 12 and not old.box.partial) or old.state == "present" or _motion_evidence(old, cutoff)
+                    or old.global_id in blocked or stamp - old.last_seen_ns < 1_000_000_000):
+                continue
+            if sum(_covered_fragment(old, t, cutoff) for t in group
+                   if t.global_id not in blocked and not t.box_review_reason) == 1:
+                blocked[old.global_id] = FRAGMENT_REASON
     # Only suppress an old, unconfirmed copy against a better supported panel.
     # Never merge IDs, transfer features, or lock out a later independent sighting.
     for old in panels:

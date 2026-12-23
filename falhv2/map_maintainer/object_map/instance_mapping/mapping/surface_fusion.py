@@ -242,7 +242,15 @@ class SurfaceFusion:
         return True
 
     def refit_heading(self, track, stamp, *, changed_extent=False):
-        if track.box.partial or (not changed_extent and track.box_fitted_revision == track.geometry_revision):
+        if not changed_extent and track.box_fitted_revision == track.geometry_revision:
+            return False
+        # A clipped first frame can lock in a diagonal yaw for a tall panel.
+        # Only revisit it after many measured observations cover both ends.
+        if track.box.partial and not (
+                self.config.refresh_surfaces and track.hits >= 10 and track.box.size[2] >= 1.
+                and min(track.box.size[:2]) >= .4 and track.surface.measured_count >= 384
+                and track.surface.measured_fraction >= .8 and track.articulation is None
+                and track.support is None and track.anchor is not None):
             return False
         if (not changed_extent and track.last_box_refit_ns is not None
                 and stamp - track.last_box_refit_ns < self.config.box_refit_interval_s * 1e9):
@@ -252,7 +260,10 @@ class SurfaceFusion:
         yaw = footprint_yaw(track.xyz, track.box, self.config.voxel_m)
         if yaw is None or not covers_extent(track.anchor, track.xyz, 0.82):
             return False
-        track.anchor = track.box = _fit_box(track.surface, yaw, track.box.partial)
+        fitted = _fit_box(track.surface, yaw, track.box.partial)
+        if track.box.partial and np.prod(fitted.size[:2]) > .72 * np.prod(track.box.size[:2]):
+            return False
+        track.anchor = track.box = fitted
         track.support = support_footprint(track.xyz, track.colors, track.box)
         track.geometry_revision += 1
         track.box_fitted_revision = track.geometry_revision
@@ -487,6 +498,17 @@ class SurfaceFusion:
             keep_radius = max(0.026, 1.40 * config.voxel_m)
             repeat = previous.surface.tree.query(current.xyz[admit], distance_upper_bound=keep_radius)[0]
             admit[admit] = np.isfinite(repeat)
+            if config.refresh_surfaces and current.measured_count < len(current.xyz):
+                # Repeated depth completion can reproduce its own errors. Keep
+                # holes inside the model, but require measured support before
+                # extending the model or filling an area just cleared by rays.
+                inferred = np.flatnonzero(admit & ~current.measured)
+                if len(inferred):
+                    if cleared is not None:
+                        supported = base.measured_tree.query(current.xyz[inferred], distance_upper_bound=keep_radius)[0]
+                        admit[inferred] = np.isfinite(supported)
+                    else:
+                        admit[inferred] = _box_support(current.xyz[inferred], anchor, .5 * config.voxel_m)
             if growth is not None:
                 admit |= growth
         if extra is not None:

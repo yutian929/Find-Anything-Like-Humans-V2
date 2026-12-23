@@ -210,17 +210,35 @@ def _trim_tails(xyz, settings):
 
 
 def _dominant_depth_layer(depth):
-    """Keep the main layer when a small, clearly separated group stretches the cloud."""
-    if np.ptp(depth) < 0.65:
+    """Discard detached side layers before voxel sampling amplifies sparse returns."""
+    n = len(depth)
+    if n < 13 or np.ptp(depth) < .20:
         return None
     ordered = np.sort(depth)
-    gaps = np.diff(ordered)
-    split = int(gaps.argmax()) + 1
-    if (min(split, len(depth) - split) > 0.08 * len(depth)
-            or gaps[split - 1] < max(0.40, 0.065 * ordered[len(depth) // 2])):
+    median = ordered[n // 2]
+    # Search from the populated core outwards. Permit a few intermediate
+    # samples to bridge a gap (stereo speckles or interpolated mask edges).
+    # Do not crop tilted faces with continuous depth, or choose arbitrarily
+    # between two substantial layers on an articulated or partly hidden object.
+    step = 1 + n // 125  # allow at most 0.8% support across the gap
+    margin = int(.20 * n) if n >= 64 else int(.08 * n)
+    gap = max(.40, .065 * median) if n < 64 else .15 + .025 * median
+    if step > 1:
+        gap *= 1.35
+
+    def tail_length(edge):
+        gaps = np.abs(edge[step:] - edge[:-step])
+        splits = np.flatnonzero(gaps >= gap)
+        return int(splits[-1]) + step if len(splits) else 0
+
+    near = tail_length(ordered[:margin + 1])
+    far = tail_length(ordered[-margin - 1:][::-1])
+    if not 0 < near + far <= .28 * n:
         return None
-    cut = (ordered[split - 1] + ordered[split]) / 2
-    return depth > cut if split < len(depth) / 2 else depth < cut
+    # The sliding interval can overlap the edge of the main surface.
+    # Retain its close neighbours rather than clipping a fixed percentile.
+    guard = .20 * gap
+    return (depth >= ordered[near] - guard) & (depth <= ordered[n - far - 1] + guard)
 
 
 def _fit_box(xyz, yaw, source, support):

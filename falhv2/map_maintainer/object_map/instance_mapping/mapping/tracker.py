@@ -12,7 +12,7 @@ from .association import (
     _revisit_similarity, _support_reveals_replacement,
 )
 from .box_review import large_box, large_clear_volume, weak_box_support
-from .publication import DEPTH_REASON, PANEL_REASON, publication_checks
+from .publication import DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON, publication_checks
 from .consolidation import Consolidator
 from .observed_geometry import (
     _CORNERS, _EMPTY_PROJECTION, _box_support, _cells, _clear_view, _depth_layer,
@@ -77,13 +77,16 @@ class MapTracker:
     def review_published_boxes(self, frame, result):
         if not self.config.review_large_boxes:
             return
-        withheld = publication_checks(self.tracks.values(), frame.stamp_ns,
-                                      check_panels=self.config.consolidate_instances)
+        withheld = publication_checks(
+            self.tracks.values(), frame.stamp_ns, check_panels=self.config.consolidate_instances,
+            motion_gap_s=max(self.config.absence_reset_s, self._motion_gap_s),
+        )
         for track in self.tracks.values():
             if track.global_id is None or track.state == "absent":
                 continue
             reason = track.box_review_reason
-            if reason in (DEPTH_REASON, PANEL_REASON) or (reason is None and track.global_id in withheld):
+            if (reason in (DEPTH_REASON, FRAGMENT_REASON, PANEL_REASON)
+                    or (reason is None and track.global_id in withheld)):
                 new_reason = withheld.get(track.global_id)
             elif not large_box(track.box):
                 track.box_review_votes = 0

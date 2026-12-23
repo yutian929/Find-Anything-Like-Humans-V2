@@ -1,0 +1,205 @@
+"""Cross-check candidate geometry against floor calibration and map-edge occlusion."""
+
+from dataclasses import replace
+
+import numpy as np
+
+from ..frontend.rgbd import camera_rays
+from .observed_geometry import _Surface, _cells, _fit_box
+
+
+def _blocked_edge(xy, origin, grid):
+    """A map boundary alone isn't a wall. Require an intervening occupied band."""
+    size = np.array([grid.width, grid.height])
+    cell = (xy - grid.origin) / grid.resolution
+    start = (origin - grid.origin) / grid.resolution
+    if np.any(start < 0) or np.any(start >= size):
+        return None
+    outside = np.any((cell < 0) | (cell >= size), axis=1)
+    if np.count_nonzero(outside) < max(4, .035 * len(cell)):
+        return None
+    # Use at most 32 bearings, with an endpoint margin for registration noise.
+    end = cell[outside][::max(1, (int(outside.sum()) + 31) // 32)]
+    delta = end - start
+    distances = np.linalg.norm(delta, axis=1)
+    steps = min(256, max(2, int(np.ceil(distances.max()))))
+    ratio = np.arange(1, steps) / steps
+    ij = np.floor(start + delta[:, None, :] * ratio[None, :, None]).astype(int)
+    within = ((ij >= 0) & (ij < size)).all(axis=2)
+    interior = within & (ratio * distances[:, None] * grid.resolution > .35)
+    interior &= (1 - ratio) * distances[:, None] * grid.resolution > .40
+    # A single occupied pixel can intercept every ray to a small object.
+    # Check for a neighbouring occupied cell before accepting a hit.
+    # Work on the sampled region plus a one-cell border. A full building
+    # grid may be much larger than the depth camera's range.
+    x, y = ij[interior].T
+    if not len(x):
+        return None
+    x0, x1 = max(0, x.min() - 1), min(grid.width, x.max() + 2)
+    y0, y1 = max(0, y.min() - 1), min(grid.height, y.max() + 2)
+    rows = grid.rows[grid.height-y1:grid.height-y0]
+    raster = np.frombuffer("".join(row[x0:x1] for row in rows).encode("ascii"), dtype=np.uint8)
+    occupied = raster.reshape(y1-y0, x1-x0)[::-1] == ord("#")
+    wall = np.zeros_like(occupied)
+    vertical = occupied[1:] & occupied[:-1]
+    horizontal = occupied[:, 1:] & occupied[:, :-1]
+    wall[1:] |= vertical
+    wall[:-1] |= vertical
+    wall[:, 1:] |= horizontal
+    wall[:, :-1] |= horizontal
+    hits = np.zeros_like(interior)
+    hits[interior] = wall[y - y0, x - x0]
+    return outside if hits.any(axis=1).mean() >= .70 else None
+
+
+def _range_axes(xyz, origin):
+    offset = xyz[:, :2] - origin[:2]
+    center = offset.mean(axis=0)
+    forward = center / max(1e-6, np.linalg.norm(center))
+    return offset @ forward, offset @ np.array([-forward[1], forward[0]])
+
+
+def _clipped_face(xyz, origin):
+    """Recover a tall foreground panel from a narrow, edge-truncated mask."""
+    along, across = _range_axes(xyz, origin)
+    if np.ptp(along) < max(1., 2.5 * np.ptp(across)):
+        return None
+    # Find a sparse band behind the dominant foreground. Continuous walls
+    # at a grazing angle must survive even if their depth span is large.
+    ordered = np.sort(along)
+    n = len(ordered)
+    step = 1 + n // 100
+    left, right = int(.45*n), int(.90*n)
+    gaps = ordered[left+step:right+step] - ordered[left:right]
+    cut = left + int(gaps.argmax())
+    gap = ordered[cut+step] - ordered[cut]
+    if gap < max(.11, .065 * ordered[cut]):
+        return None
+    near = along <= ordered[cut] + .35 * gap
+    front = xyz[near]
+    # A substantial near plane is required, not just a few occluding points.
+    if np.ptp(front[:, 2]) < .65:
+        return None
+    xy = front[:, :2] - front[:, :2].mean(axis=0)
+    if np.linalg.eigvalsh(xy.T @ xy)[0] > len(xy) * .045**2:
+        return None
+    depressed = np.median(xyz[~near, 2]) + .35 < np.median(front[:, 2])
+    return near if depressed or gap > .24 else None
+
+
+def _room_volume(xyz, origin, floor):
+    """Look for a floor continuing into the distance through an opening."""
+    along, across = _range_axes(xyz, origin)
+    low = xyz[:, 2] < floor + .16
+    if low.mean() < .10 or np.count_nonzero(low) < 12:
+        return False
+    depth, width = np.ptp(np.quantile(np.stack((along, across)), [.02, .98], axis=1), axis=0)
+    if depth < max(1.35, 1.25 * width):
+        return False
+    # A long wall seen obliquely also has a long floor seam. Require a
+    # two-dimensional patch of ground, well inside the mask's depth range.
+    span = np.ptp(np.quantile(along[low], [.05, .95]))
+    ground = xyz[low, :2]
+    centered = ground - ground.mean(axis=0)
+    return span > .90 and np.linalg.eigvalsh(centered.T @ centered)[0] > len(ground) * .09**2
+
+
+def _curtain_panel(points):
+    """Allow folds, but trim depth returns far from a well-supported hanging sheet."""
+    xy = points[:, :2]
+    sample = xy[::max(1, len(xy)//256)]
+    center = np.median(sample, axis=0)
+    offset = sample - center
+    normal = np.linalg.eigh(offset.T @ offset)[1][:, 0]
+    residual = (xy - center) @ normal
+    residual -= np.median(residual)
+    keep = np.abs(residual) <= .18
+    return keep if .73 <= keep.mean() < .99 else None
+
+
+def _floor_glare(obs, frame, floor):
+    """Check a saturated patch against measured ground just outside its mask."""
+    if (len(obs.xyz) < 48 or obs.mask_cells is None or max(obs.box.size[:2]) < .20
+            or np.mean(np.min(obs.colors, axis=1) >= 248) < .60):
+        return False
+    z = obs.xyz[:, 2]
+    height = np.median(z)
+    if abs(height - floor) > .08 or np.mean(np.abs(z - height) < .09) < .85:
+        return False
+    h, w = frame.raw_depth.shape
+    # At most 96 mask samples. Ignore duplicate pixels and person masks.
+    y, x = np.divmod(obs.pixels[::(len(z)+95)//96], w)
+    u = (x[:, None] + np.array([16, -16, 0, 0, 32, -32, 0, 0])).ravel()
+    v = (y[:, None] + np.array([0, 0, 16, -16, 0, 0, 32, -32])).ravel()
+    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    pixels = np.unique(v[inside]*w + u[inside])
+    pixels = pixels[~obs.mask_cells[_cells(pixels, w)]]
+    if frame.person_mask is not None:
+        pixels = pixels[~frame.person_mask.ravel()[pixels].astype(bool)]
+    d = frame.raw_depth.ravel()[pixels]
+    valid = np.isfinite(d) & (d > .1)
+    if np.count_nonzero(valid) < 24:
+        return False
+    v, u = np.divmod(pixels[valid], w)
+    transform = frame.T_map_camera
+    surrounding = d[valid] * (camera_rays(u, v, frame.K) @ transform[2, :3]) + transform[2, 3]
+    return np.mean(np.abs(surrounding - height) < .045) >= .50
+
+
+def _refit(obs, keep, shape):
+    if np.count_nonzero(keep) < max(12, .32 * len(keep)):
+        return None
+    points, colors, pixels = obs.xyz[keep], obs.colors[keep], obs.pixels[keep]
+    height, width = shape
+    y, x = np.divmod(pixels, width)
+    cells = np.zeros(((height+7)//8) * ((width+7)//8), dtype=bool)
+    cells[_cells(pixels, width)] = True
+    surface = _Surface(points, colors, np.ones(len(points), dtype=bool))
+    box = _fit_box(surface, obs.box.yaw, obs.box.partial or keep.mean() < .80)
+    return replace(obs, xyz=points, colors=colors, pixels=pixels, box=box, mask_cells=cells,
+                   mask_bbox=(int(x.min()), int(y.min()), int(x.max())+1, int(y.max())+1))
+
+
+def check_scene(obs, frame, grid, floor):
+    """Reject physically inconsistent masks before they can grow a persistent track."""
+    origin = frame.T_map_camera[:3, 3]
+    box = obs.box
+    if box is None or len(obs.xyz) < 4:
+        return None
+    # A mirror must have a coherent reflecting plane. Depth through doorways
+    # or off glass often measures the reflected room, not the mirror itself.
+    name = obs.label.casefold().strip()
+    if (name == "window screen" or name.split()[-1:] == ["mirror"]) and box.diagonal > .35:
+        sample = obs.xyz[::max(1, len(obs.xyz)//192)]
+        centered = sample - sample.mean(axis=0)
+        normal = np.linalg.eigh(centered.T @ centered)[1][:, 0]
+        if np.mean(np.abs(centered @ normal) < .07) < .80:
+            return None
+    keep = None
+    if box.partial and max(box.size[:2]) >= 1. and box.size[2] >= .65 and len(obs.xyz) >= 64:
+        keep = _clipped_face(obs.xyz, origin)
+    if (keep is None and name in ("curtain", "curtains", "drape", "drapes")
+            and box.size[2] >= 1. and min(box.size[:2]) >= .4 and len(obs.xyz) >= 80):
+        keep = _curtain_panel(obs.xyz)
+    if origin[2] > floor + .45 and box.center[2] - .5*box.size[2] < floor + .12:
+        if box.center[2] < floor + .2 and _floor_glare(obs, frame, floor):
+            return None
+        z = obs.xyz[:, 2] - floor
+        below = z < -.10
+        if (keep is None and box.size[2] >= 1.15 and max(box.size[:2]) >= 1.4
+                and _room_volume(obs.xyz, origin, floor)):
+            return None
+        # A few bad depths under a mat do not invalidate its visible top.
+        if below.mean() > .40 and np.mean(z < .14) > .80:
+            return None
+        if below.any():
+            keep = ~below if keep is None else keep & ~below
+    if grid is not None and grid.resolution > 0:
+        # Cheap enclosing-sphere test avoids ray sampling away from the edge.
+        x, y = box.center[:2] - grid.origin
+        margin = min(x, y, grid.width*grid.resolution-x, grid.height*grid.resolution-y)
+        if margin <= .5*box.diagonal + .10:
+            blocked = _blocked_edge(obs.xyz[:, :2], origin[:2], grid)
+            if blocked is not None:
+                keep = ~blocked if keep is None else keep & ~blocked
+    return obs if keep is None else _refit(obs, keep, frame.raw_depth.shape)
