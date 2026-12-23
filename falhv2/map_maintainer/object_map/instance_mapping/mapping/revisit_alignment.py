@@ -89,6 +89,8 @@ class RevisitAlignment:
     def __init__(self):
         self.views = deque(maxlen=96)
         self.overlaps = deque(maxlen=48)
+        self._departed = set()
+        self._last_stamp = None
         self.detector = cv2.ORB_create(nfeatures=1100, nlevels=4, fastThreshold=12)
 
     def _describe(self, frame):
@@ -120,18 +122,26 @@ class RevisitAlignment:
         if frame.rgb is None or frame.raw_depth is None or min(frame.raw_depth.shape) < 64:
             return None
         pose = frame.T_map_camera
+        # An old frame from the same continuous sweep is not a revisit.
+        # Switching between such anchors can give a static object apparent
+        # motion. Require a departure from the matching neighbourhood, or
+        # a break in observations long enough to start a separate visit.
+        horizon = 8_000_000_000
+        gap = self._last_stamp is not None and frame.stamp_ns - self._last_stamp >= horizon
+        self._last_stamp = frame.stamp_ns
+        self._departed.intersection_update(ref.stamp for ref in self.views)
         candidates = []
         new = True
         for ref in self.views:
             dot = pose[:3, 2] @ ref.forward
-            if dot < .62:
-                continue
             dist = np.linalg.norm(pose[:3, 3] - ref.origin)
-            if dist > .65:
+            if gap or dot < .62 or dist > .65:
+                self._departed.add(ref.stamp)
+            if dot < .62 or dist > .65:
                 continue
             if dist < .23 and dot > .975:
                 new = False
-            if frame.stamp_ns - ref.stamp >= 8_000_000_000:
+            if ref.stamp in self._departed and frame.stamp_ns - ref.stamp >= horizon:
                 candidates.append((dist + 3 * (1-dot), ref))
         if not new and not candidates:
             return None
@@ -152,7 +162,7 @@ class RevisitAlignment:
         alternatives = []
         for ref in self.overlaps:
             dot = current.forward @ ref.forward
-            if dot > .82 and current.stamp - ref.stamp >= 8_000_000_000:
+            if dot > .82 and current.stamp - ref.stamp >= horizon:
                 dist = np.linalg.norm(current.origin - ref.origin)
                 if dist < .5:
                     alternatives.append((dist + 3 * (1-dot), ref))

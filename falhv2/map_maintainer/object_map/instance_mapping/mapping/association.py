@@ -1,10 +1,13 @@
 """Match observations and verify whether an apparent match replaced an earlier instance."""
 
+from dataclasses import replace
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .observed_geometry import _box_support, _clear_view, _different_surface_color
 from .presence import observed_support_plane
+from .registration_consistency import local_reference
 from .shape import panel_alignment, panel_normal
 from .surface_fusion import _extends_shape
 from .track_state import _Pair
@@ -287,7 +290,7 @@ class ObservationMatcher:
         top = np.quantile(surface_height, 0.90)
         return np.count_nonzero(height > top + 0.018) >= max(6, 0.36 * len(height))
 
-    def match(self, views, tracks, projections, result):
+    def match(self, views, tracks, projections, result, frame=None):
         if not views or not tracks:
             return {}, set()
         config = self.config
@@ -299,6 +302,13 @@ class ObservationMatcher:
             view, track = views[row], tracks[col]
             pair = self._pair(view, track, projections[track.local_track_id],
                               float(delta[row, col]), float(scale[row, col]))
+            if track.registration_pending:
+                projected = local_reference(track, view, frame, config.surface_distance_m)
+                if projected is not None:
+                    local = self._pair(view, replace(track, surface=track.last_view.surface), projected,
+                                       float(delta[row, col]), float(scale[row, col]))
+                    if local is not None and not local.enclosing and (pair is None or local.cost < pair.cost):
+                        pair = local
             if pair is not None and pair.geometry_cost < config.max_cost:
                 pairs[row, col] = pair
                 if not pair.enclosing:

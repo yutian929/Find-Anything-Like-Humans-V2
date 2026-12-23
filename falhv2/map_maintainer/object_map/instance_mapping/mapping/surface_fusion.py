@@ -17,8 +17,11 @@ from .shape import (
 )
 from .support import compatible_support, measured_support_patch, support_cleared, support_footprint
 from .track_state import _Surface
+from .registration_consistency import coarser_repeat, inconsistent_registration
 from .refresh import changed_view, extra_samples, refresh_region, replace_patch
 from .view_consistency import compact_update
+from .compact_evidence import hold_unreliable_depth
+from .view_completion import lower_continuation
 
 
 def _extends_shape(track, view, margin):
@@ -159,6 +162,7 @@ class SurfaceFusion:
         self.config = config
 
     def seed_surface(self, track, view):
+        track.registration_pending = False
         obs = view.observation.box
         box = _fit_box(view.surface, obs.yaw, obs.partial)
         keep = _box_support(view.surface.xyz, box, np.maximum(0.012, 0.025 * box.size))
@@ -410,6 +414,13 @@ class SurfaceFusion:
             if self._extend_clipped_support(track, view, frame):
                 return "support_extended"
             return
+        if config.refine_compact and config.refresh_surfaces and coarser_repeat(track, view):
+            track.recent_geometry = None
+            track.free_cells.clear()
+            return "coarser_repeat"
+        if config.refine_compact and hold_unreliable_depth(track, view):
+            track.free_cells.clear()
+            return "depth_stretch_held"
         previous = track.recent_geometry
         track.recent_geometry = view
         if previous is not None:
@@ -419,7 +430,21 @@ class SurfaceFusion:
                        and view.feature is not None and previous.feature is not None
                        and view.feature.shape == previous.feature.shape and view.feature @ previous.feature > .90)
             if (not track.settling_geometry or aligned) and self._settled_pose_supported(track, view, previous, frame):
-                self.seed_surface(track, view)
+                # Both observations confirmed the landing. A single shallow
+                # side view should not discard the agreeing measured rim.
+                seed = view
+                if (view.recovered_match and config.refresh_surfaces and config.refine_compact
+                        and previous.surface.measured_fraction >= .80
+                        and view.surface.measured_fraction >= .80
+                        and min(previous.surface.measured_count, view.surface.measured_count) >= 20):
+                    distance = view.surface.measured_tree.query(previous.surface.xyz,
+                                                               distance_upper_bound=.035)[0]
+                    keep = previous.surface.measured & np.isfinite(distance)
+                    if keep.sum() >= .55 * previous.surface.measured_count:
+                        combined = _merge_surface(view.surface, previous.surface, keep, config)
+                        seed = replace(view, surface=combined)
+                self.seed_surface(track, seed)
+                track.recent_geometry = view
                 track.combined_span = None
                 track.geometry_views.clear()
                 track.settling_geometry = False
@@ -443,6 +468,14 @@ class SurfaceFusion:
                 if merged is not None:
                     self.store_support(track, merged)
                     return
+        if config.refresh_surfaces and inconsistent_registration(track, view, config.voxel_m):
+            # A following shifted view must not ratify this one. Keep the
+            # identity and semantic evidence, but break the geometry sequence.
+            track.recent_geometry = None
+            track.registration_pending = True
+            track.free_cells.clear()
+            return "registration_conflict"
+        track.registration_pending = False
         if config.refine_compact and config.prune_free_space:
             refined = compact_update(track, previous, view, frame)
             if refined is not None:
@@ -456,7 +489,10 @@ class SurfaceFusion:
                 return "compact_refit"
         padding = np.minimum(0.16, config.fusion_margin_m + config.fusion_margin_fraction * anchor.size)
         current = view.surface
-        if (anchor.size.max() < 0.50 and 0.12 <= anchor.size[2] <= 0.42
+        growth = None
+        if config.refresh_surfaces and config.complement_views and anchor.partial:
+            growth = lower_continuation(track, previous, view, frame)
+        if (growth is None and anchor.size.max() < 0.50 and 0.12 <= anchor.size[2] <= 0.42
                 and not observed.partial and observed.size[2] >= 0.74 * anchor.size[2]
                 and abs(observed.center[2] - anchor.center[2]) >= 0.060):
             return
@@ -464,7 +500,8 @@ class SurfaceFusion:
 
         # Two matching full views can replace a partially visible reference.
         # Require the new views to explain the old surface before releasing its envelope.
-        if anchor.partial and previous is not None and not (view.observation.box.partial or previous.observation.box.partial):
+        if (growth is None and anchor.partial and previous is not None
+                and not (view.observation.box.partial or previous.observation.box.partial)):
             dist = previous.surface.tree.query(current.xyz, distance_upper_bound=0.045)[0]
             if (np.mean(np.isfinite(dist)) >= 0.60 and covers_extent(anchor, current.xyz, 0.74)
                     and not shortens_end_on_axis(anchor, current.xyz, frame.T_map_camera[:3, 3])):
@@ -479,8 +516,9 @@ class SurfaceFusion:
                         self.refit_heading(track, frame.stamp_ns, changed_extent=True)
                         return "complete_view"
 
-        growth = None
-        if previous is not None and np.count_nonzero(~admit & current.measured) >= 10:
+        if growth is not None:
+            admit |= growth
+        elif previous is not None and np.count_nonzero(~admit & current.measured) >= 10:
             extra_margin = np.minimum(padding, 0.060)
             growth = _extends_shape(track, view, extra_margin)
             if growth is not None:

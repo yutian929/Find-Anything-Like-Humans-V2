@@ -53,6 +53,47 @@ def _blocked_edge(xy, origin, grid):
     return outside if hits.any(axis=1).mean() >= .70 else None
 
 
+def _visible_beyond_grid(obs, frame, grid, blocked):
+    """A navigation obstacle need not occlude the camera at object height.
+
+    Keep a measured patch only when separate rays outside its image bounds
+    also see a substantial area past the same edge. Reflections confined
+    to one mask and depth completion alone do not establish visibility.
+    """
+    pose, raw = frame.T_map_camera, frame.raw_depth
+    points = obs.xyz[blocked]
+    pixels = obs.pixels[blocked]
+    depth = (points - pose[:3, 3]) @ pose[:3, 2]
+    measured = (depth > .1) & (np.abs(raw.ravel()[pixels] - depth) <= .05 + .018 * depth)
+    if frame.person_mask is not None:
+        measured &= ~frame.person_mask.ravel()[pixels].astype(bool)
+    if measured.sum() < max(12, .60 * len(points)):
+        return False
+
+    # Use the most frequently crossed edge, not the farthest outlier.
+    low = np.asarray(grid.origin)
+    high = low + grid.resolution * np.array([grid.width, grid.height])
+    xy = points[measured, :2]
+    axis_votes = np.vstack(((xy < low).sum(0), (xy >= high).sum(0)))
+    side, axis = np.unravel_index(axis_votes.argmax(), axis_votes.shape)
+    h, w = raw.shape
+    step = max(1, min(h, w) // 40)
+    v, u = np.mgrid[step//2:h:step, step//2:w:step]
+    left, top, right, bottom = obs.mask_bbox
+    valid = (u < left) | (u >= right) | (v < top) | (v >= bottom)
+    z = raw[v, u]
+    valid &= np.isfinite(z) & (z > .1)
+    if frame.person_mask is not None:
+        valid &= ~frame.person_mask[v, u].astype(bool)
+    rays = camera_rays(u[valid], v[valid], frame.K)
+    coordinate = (rays @ pose[axis, :3]) * z[valid] + pose[axis, 3]
+    beyond = coordinate - high[axis] if side else low[axis] - coordinate
+    seen = beyond > 2 * grid.resolution
+    if seen.sum() < max(12, .015 * z.size):
+        return False
+    return np.ptp(u[valid][seen]) >= .15 * w or np.ptp(v[valid][seen]) >= .15 * h
+
+
 def _range_axes(xyz, origin):
     offset = xyz[:, :2] - origin[:2]
     center = offset.mean(axis=0)
@@ -105,9 +146,48 @@ def _room_volume(xyz, origin, floor):
     return span > .90 and np.linalg.eigvalsh(centered.T @ centered)[0] > len(ground) * .09**2
 
 
-def _curtain_panel(points):
-    """Allow folds, but trim depth returns far from a well-supported hanging sheet."""
-    xy = points[:, :2]
+def _inconsistent_layers(obs, frame):
+    """Do not turn two incompatible ranges in a single mask into one solid.
+
+    Distinct visible faces are legitimate. Require a large empty interval
+    and independent evidence that the two layers cannot share this view.
+    """
+    pose = frame.T_map_camera
+    guide = getattr(frame, "depth_hint", None)
+    if guide is None and (obs.box.center - pose[:3, 3]) @ pose[:3, 2] > .5 * obs.box.diagonal:
+        return False
+    depth = (obs.xyz - pose[:3, 3]) @ pose[:3, 2]
+    span = np.ptp(depth)
+    if span < .6:
+        return False
+    ordered = np.sort(depth)
+    gaps = np.diff(ordered)
+    cut = int(gaps.argmax())
+    if gaps[cut] < max(.45, .6 * span) or not .25 <= (cut + 1) / len(depth) <= .75:
+        return False
+    # A single RGB-D frame cannot observe a layer behind the camera.
+    if ordered[cut] < 0 < ordered[cut + 1]:
+        return True
+    if guide is None:
+        return False
+    # A completion offset alone is harmless. Look for two ranges that
+    # disagree with the local depth guide in opposite directions.
+    reference = guide.ravel()[obs.pixels]
+    valid = np.isfinite(reference) & (reference > .1)
+    if frame.person_mask is not None:
+        valid &= ~frame.person_mask.ravel()[obs.pixels].astype(bool)
+    near = depth <= ordered[cut]
+    error = depth - reference
+    return (np.mean(valid[near] & (error[near] < -.25 * gaps[cut])) >= .8
+            and np.mean(valid[~near] & (error[~near] > .25 * gaps[cut])) >= .8)
+
+
+def _guided_panel(obs, frame):
+    """Keep folds on a vertical sheet, rejecting depth spread the guide disproves."""
+    guide = getattr(frame, "depth_hint", None)
+    if guide is None:
+        return None
+    xy = obs.xyz[:, :2]
     sample = xy[::max(1, len(xy)//256)]
     center = np.median(sample, axis=0)
     offset = sample - center
@@ -115,11 +195,67 @@ def _curtain_panel(points):
     residual = (xy - center) @ normal
     residual -= np.median(residual)
     keep = np.abs(residual) <= .18
-    return keep if .73 <= keep.mean() < .99 else None
+    # A few disagreeing pixels do not justify replacing the original fit.
+    if not .75 <= keep.mean() <= .95:
+        return None
+    pose = frame.T_map_camera
+    rays = obs.xyz - pose[:3, 3]
+    depth = rays @ pose[:3, 2]
+    reference = guide.ravel()[obs.pixels]
+    valid = (depth > .1) & (reference > .1) & np.isfinite(reference)
+    if frame.person_mask is not None:
+        valid &= ~frame.person_mask.ravel()[obs.pixels].astype(bool)
+    if valid.mean() < .9 or valid[~keep].mean() < .9:
+        return None
+    # Check the same rays, allowing a common offset between depth sources.
+    # Require a thinner plane globally and independent support on the tails.
+    shift = (rays[valid, :2] @ normal) * (reference[valid] / depth[valid] - 1.)
+    guided = residual[valid] + shift
+    guided -= np.median(guided)
+    if (guided.std() > .65 * residual[valid].std()
+            or np.mean(np.abs(guided[~keep[valid]]) < .13) < .7):
+        return None
+    keep |= ~valid
+    # Trimming depth spread can leave widely separated horizontal islands.
+    # Do not promote a single enclosing box across an unobserved gap.
+    face = xy[keep] - xy[keep].mean(axis=0)
+    along = face @ np.linalg.eigh(face.T @ face)[1][:, 1]
+    if np.diff(np.sort(along)).max() > max(.4, .2 * np.ptp(along)):
+        return np.zeros_like(keep)
+    return keep
 
 
-def _floor_neighbours(obs, frame):
-    """Sample the raw heights just outside a mask, ignoring people and holes."""
+def _detached_panel_returns(points, origin):
+    """Trim sparse returns behind a broad upright surface with a clear gap."""
+    xy = points[:, :2]
+    center = xy.mean(axis=0)
+    offset = xy - center
+    normal = np.linalg.eigh(offset.T @ offset)[1][:, 0]
+    if (origin[:2] - center) @ normal > 0:
+        normal = -normal
+    residual = offset @ normal
+    ordered = np.sort(residual)
+    gaps = np.diff(ordered)
+    cut = int(gaps.argmax())
+    if gaps[cut] < max(.18, .4 * np.ptp(ordered)) or cut + 1 < .8 * len(xy):
+        return None
+    keep = residual <= ordered[cut]
+    # A connected side, a second broad face, or a protrusion past the
+    # silhouette may belong to the same object. Preserve the whole mask.
+    # Refit on the main face so the stray returns cannot rotate its outline.
+    face = xy[keep] - xy[keep].mean(axis=0)
+    normal, tangent = np.linalg.eigh(face.T @ face)[1].T
+    along = offset @ tangent
+    lo, hi = along[keep].min(), along[keep].max()
+    if (hi - lo <= 3 * np.ptp(face @ normal) or np.ptp(points[keep, 2]) < .9 * np.ptp(points[:, 2])
+            or along.min() < lo - .1 * (hi - lo) or along.max() > hi + .1 * (hi - lo)):
+        return None
+    cells = np.clip(((along - lo) * 8 / (hi - lo)).astype(int), 0, 7)
+    return keep if len(np.unique(cells[keep])) >= 7 and len(np.unique(cells[~keep])) <= 3 else None
+
+
+def _outside_samples(obs, frame):
+    """Sample just outside a mask, ignoring people and holes."""
     h, w = frame.raw_depth.shape
     # At most 96 mask samples. Ignore duplicate pixels and person masks.
     y, x = np.divmod(obs.pixels[::(len(obs.xyz)+95)//96], w)
@@ -139,10 +275,45 @@ def _floor_neighbours(obs, frame):
     valid = np.isfinite(d) & (d > .1)
     if np.count_nonzero(valid) < 24:
         return None
-    v, u = np.divmod(pixels[valid], w)
+    return d[valid], pixels[valid]
+
+
+def _through_opening(obs, frame):
+    """Check whether a large volume is background behind a much nearer rim."""
+    if min(obs.box.size) < 1. or obs.mask_cells is None or obs.box.partial:
+        return False
+    pose = frame.T_map_camera
+    centered = obs.xyz - obs.xyz.mean(axis=0)
+    # A sloping wall can span a room. It still forms a coherent surface.
+    if np.linalg.eigvalsh(centered.T @ centered)[0] < len(centered) * .15**2:
+        return False
+    depth = (obs.xyz - pose[:3, 3]) @ pose[:3, 2]
+    lo, hi = np.quantile(depth, [.05, .95])
+    if hi - lo < 1.:
+        return False
+    samples = _outside_samples(obs, frame)
+    if samples is None:
+        return False
+    ranges, pixels = samples
+    near = ranges < lo - .5
+    if near.mean() < .25:
+        return False
+    # A single occluding corner is insufficient. Check the vertical extent
+    # of the near edge independently of the distant, non-planar mask.
+    rows = pixels[near] // frame.raw_depth.shape[1]
+    return np.ptp(np.quantile(rows, [.05, .95])) >= .5 * (obs.mask_bbox[3] - obs.mask_bbox[1])
+
+
+def _floor_neighbours(obs, frame):
+    """Return measured heights and pixel indices around the mask."""
+    samples = _outside_samples(obs, frame)
+    if samples is None:
+        return None
+    d, pixels = samples
+    v, u = np.divmod(pixels, frame.raw_depth.shape[1])
     transform = frame.T_map_camera
-    heights = d[valid] * (camera_rays(u, v, frame.K) @ transform[2, :3]) + transform[2, 3]
-    return heights, pixels[valid]
+    heights = d * (camera_rays(u, v, frame.K) @ transform[2, :3]) + transform[2, 3]
+    return heights, pixels
 
 
 def _floor_glare(obs, frame, floor):
@@ -294,23 +465,19 @@ def check_scene(obs, frame, grid, floor, *, build_floor_patterns=True):
     box = obs.box
     if box is None or len(obs.xyz) < 4:
         return None
-    # A mirror must have a coherent reflecting plane. Depth through doorways
-    # or off glass often measures the reflected room, not the mirror itself.
-    name = obs.label.casefold().strip()
-    if (name == "window screen" or name.split()[-1:] == ["mirror"]) and box.diagonal > .35:
-        sample = obs.xyz[::max(1, len(obs.xyz)//192)]
-        centered = sample - sample.mean(axis=0)
-        normal = np.linalg.eigh(centered.T @ centered)[1][:, 0]
-        if np.mean(np.abs(centered @ normal) < .07) < .80:
-            return None
+    if box.diagonal >= .6 and len(obs.xyz) >= 64 and _inconsistent_layers(obs, frame):
+        return None
     keep = None
     if box.partial and max(box.size[:2]) >= 1. and box.size[2] >= .65 and len(obs.xyz) >= 64:
         keep = _clipped_face(obs.xyz, origin)
     if keep is None and hollow_grazing_panel(obs, frame):
         return None
-    if (keep is None and name in ("curtain", "curtains", "drape", "drapes")
-            and box.size[2] >= 1. and min(box.size[:2]) >= .4 and len(obs.xyz) >= 80):
-        keep = _curtain_panel(obs.xyz)
+    if keep is None and box.size[2] >= 1. and min(box.size[:2]) >= .4 and len(obs.xyz) >= 80:
+        if _through_opening(obs, frame):
+            return None
+        keep = _guided_panel(obs, frame)
+        if keep is None:
+            keep = _detached_panel_returns(obs.xyz, origin)
     if origin[2] > floor + .45 and box.center[2] - .5*box.size[2] < floor + .12:
         if box.center[2] < floor + .2 and _floor_glare(obs, frame, floor):
             return None
@@ -330,7 +497,7 @@ def check_scene(obs, frame, grid, floor, *, build_floor_patterns=True):
         margin = min(x, y, grid.width*grid.resolution-x, grid.height*grid.resolution-y)
         if margin <= .5*box.diagonal + .10:
             blocked = _blocked_edge(obs.xyz[:, :2], origin[:2], grid)
-            if blocked is not None:
+            if blocked is not None and not _visible_beyond_grid(obs, frame, grid, blocked):
                 keep = ~blocked if keep is None else keep & ~blocked
     # Re-evaluate the retained extent. A tail below the floor can make a
     # flat patch look tall enough to escape the level check before clipping.
