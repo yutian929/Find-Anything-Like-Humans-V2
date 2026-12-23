@@ -44,13 +44,55 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | 字段 | 可用接口 | 规则 |
 | --- | --- | --- |
 | `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
-| `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时将结果写到服务端的 `outputs/searches/` 对应子目录，路径为服务端本地路径 |
+| `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时额外将结果导出到服务端的 `outputs/searches/` 对应子目录。此参数不影响调用历史 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
 | `mode` | instant | 仅支持 `accurate`（默认）和 `fast`，使用小写字符串 |
 | `threshold` | instant 的 `fast` 模式 | 可选，范围为 -1 至 1，默认读 L4 的 `vector-search.default_threshold`（当前 0.10） |
 | `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。模型推理另计 |
 | `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
 | `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
+
+## 调用历史
+
+在机器人运行目录下双击 `data/http_history/index.html` 可以离线查看最近 50 条记录。点击某一行看详情，刷新页面可看到新记录。更早的记录仍在日期文件夹里。复制到其他电脑时，保留相对目录结构即可打开页面和图片。
+
+三个检索 POST 每次调用都按服务器本地日期单独保存一个文件夹，包括未命中、HTTP 4xx 和 5xx。文件夹名依次包含编号、时间、接口、查询词摘要和结果。是否启用 `export` 不影响留存。`GET /health`、其他路径、CLI 和直接调用 Python 方法不会产生记录。
+
+```text
+data/http_history/
+├── index.html
+└── 2026-12-23/
+    └── 00000002_17-15-34_instant-search_矿泉水瓶_命中/
+        ├── 查看.html       打开后直接查看本次请求、结果和图片
+        ├── meta.json       时间、接口、状态码、命中标志和耗时
+        ├── request.json    请求参数
+        ├── response.json   完整 HTTP 响应正文，保留图片的 Base64
+        ├── rgb.png         即时检索正常完成时的原图
+        └── bbox.png        即时检索命中时的标注图
+```
+
+详情页用图片文件名代替很长的 Base64 字符串。即时检索未命中时，`bbox_base64` 仍为 `null`，文件夹中只有原图。其他检索的响应没有内嵌图片时，只生成页面和 JSON 文件。
+
+也可以在机器人上激活 `falhv2` 环境后用命令行读取。列表默认显示 20 条摘要，省略响应正文。
+
+```bash
+falhv2 search-history --limit 10
+# 将 12 替换为列表中的 id。完整响应可能包含相机图像。
+falhv2 search-history --id 12
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`endpoint` | 记录编号、请求的接口路径 |
+| `started_at` | 服务器开始处理请求的本地时间，含毫秒和时区偏移 |
+| `request` | 客户端实际传入的接口参数，保留原始查询词，不补默认值。只保留接口支持的字段。未通过鉴权、无法解析或未读到有效 JSON 对象时为 `null` |
+| `http_status`、`success` | HTTP 状态码和检索命中标志。HTTP 200 也可能未命中 |
+| `elapsed_ms` | 从进入 POST 处理函数到完成响应 JSON 编码的毫秒数，包含读取请求体、参数校验、检索和可选导出，不含历史落盘及网络发送时间 |
+| `response` | 用 `--id` 读取的完整 HTTP 响应正文，包含即时检索的 `image_base64` 和 `bbox_base64`，错误时保留客户端收到的错误信息 |
+
+文件在发送响应前写入。写入失败时，服务在 `.run/api-serve.log` 中报错并照常返回检索结果。历史不保存请求头或鉴权令牌。没有新增对外读取历史的 HTTP 接口。
+
+服务重启、设备重启、地图切换和默认的 `bash falhv2.sh clear` 都保留历史文件夹。记录不会自动过期。即时检索同时保存完整响应和 PNG，请按相机数据的权限要求管理该目录，并留意磁盘空间。
 
 ## 即时检索模式
 

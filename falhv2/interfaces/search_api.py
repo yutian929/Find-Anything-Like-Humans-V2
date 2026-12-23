@@ -10,6 +10,8 @@ import logging
 import os
 from threading import Lock
 
+from .search_history import SearchCall
+
 _FIELDS = {
     "/v1/visual-search": {"query", "export", "only_views"},
     "/v1/instant-search": {"query", "export", "frame_timeout_s", "mode", "threshold"},
@@ -59,10 +61,19 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.request.settimeout(10)
         super().setup()
 
-    def _json(self, code, data):
+    def _json(self, code, data, call=None):
         if self.path in _FIELDS and code != 200:
             data = {**data, "success": False}
-        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        try:
+            text = json.dumps(data, ensure_ascii=False, allow_nan=False)
+            body = text.encode("utf-8")
+        except (TypeError, ValueError, RecursionError):
+            _LOG.exception("Search result could not be serialized")
+            code, data = 500, {"error": "Internal search error", "success": False}
+            text = json.dumps(data)
+            body = text.encode("utf-8")
+        if call is not None:
+            call.save(code, data.get("success"), text)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -83,17 +94,22 @@ class SearchHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in _FIELDS:
             return self._json(404, {"error": "Unknown endpoint"})
+        call = SearchCall(self.path)
+        code, data = self._search(call)
+        self._json(code, data, call)
+
+    def _search(self, call):
         auth = self.server.authorization
         if auth and not hmac.compare_digest(self.headers.get("Authorization", "").encode("latin1"), auth):
-            return self._json(401, {"error": "Bearer token required"})
+            return 401, {"error": "Bearer token required"}
         if self.headers.get_content_type() != "application/json":
-            return self._json(415, {"error": "Expected application/json"})
+            return 415, {"error": "Expected application/json"}
         if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
-            return self._json(400, {"error": "Expected a single Content-Length"})
+            return 400, {"error": "Expected a single Content-Length"}
         try:
             length = int(self.headers["Content-Length"])
             if length > 16384:
-                return self._json(413, {"error": "Request exceeds 16 KiB"})
+                return 413, {"error": "Request exceeds 16 KiB"}
             if length <= 0:
                 raise ValueError
             body = self.rfile.read(length)
@@ -101,40 +117,41 @@ class SearchHandler(BaseHTTPRequestHandler):
                 raise ValueError
             payload = json.loads(body.decode("utf-8"))
         except (ValueError, RecursionError):
-            return self._json(400, {"error": "Expected a UTF-8 JSON body"})
+            return 400, {"error": "Expected a UTF-8 JSON body"}
         except TimeoutError:
-            return self._json(408, {"error": "Request timed out"})
+            return 408, {"error": "Request timed out"}
+        call.capture(payload, _FIELDS[self.path])
         try:
             args = _arguments(self.path, payload)
         except ValueError as exc:
-            return self._json(400, {"error": str(exc)})
+            return 400, {"error": str(exc)}
         # Never forward arbitrary tool names or Python-only arguments.
         search, lock = self.server.searches[self.path]
         if args.get("mode") == "fast":
             lock = self.server.fast_lock
         if not lock.acquire(blocking=False):
-            return self._json(429, {"error": "Search backend busy, retry later"})
+            return 429, {"error": "Search backend busy, retry later"}
         try:
             result = search(**args)
         except (ConnectionError, TimeoutError, FileNotFoundError):
-            return self._json(503, {"error": "Search dependency unavailable"})
+            return 503, {"error": "Search dependency unavailable"}
         except (ValueError, RuntimeError, KeyError):
             _LOG.exception("Search backend failed")
-            return self._json(502, {"error": "Search backend failed"})
+            return 502, {"error": "Search backend failed"}
         except Exception:
             _LOG.exception("Search failed")
-            return self._json(500, {"error": "Internal search error"})
+            return 500, {"error": "Internal search error"}
         finally:
             lock.release()
         status = result.get("status")
         if status == "busy":
-            return self._json(429, {"error": "Search backend busy, retry later"})
+            return 429, {"error": "Search backend busy, retry later"}
         if status == "object_map_offline":
-            return self._json(503, {"status": status, "error": "Object map service unavailable"})
+            return 503, {"status": status, "error": "Object map service unavailable"}
         if status == "error":
-            return self._json(502, {"status": status, "error": "Search backend failed"})
+            return 502, {"status": status, "error": "Search backend failed"}
         code = {"replay_unavailable": 409, "frame_unavailable": 503}.get(status, 200)
-        self._json(code, result)
+        return code, result
 
 
 def make_server(registry, host, port, *, token=""):

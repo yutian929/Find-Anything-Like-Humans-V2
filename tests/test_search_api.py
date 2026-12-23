@@ -1,8 +1,11 @@
 """Exercise the actual search HTTP interface on ephemeral loopback ports."""
 
 import base64
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -12,9 +15,12 @@ from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from falhv2.cli import main
 from falhv2.interfaces.search_api import make_server
+from falhv2.interfaces.search_history import history_path, read_history, write_record
 from falhv2.search_artifacts import search_success
 
 
@@ -56,8 +62,18 @@ class SearchStartupTests(unittest.TestCase):
                 proc.terminate()
 
 
-class SearchHTTPTests(unittest.TestCase):
+class IsolatedHistoryTests(unittest.TestCase):
     def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = patch("falhv2.interfaces.search_history.runtime_root", return_value=Path(tmp.name))
+        root.start()
+        self.addCleanup(root.stop)
+
+
+class SearchHTTPTests(IsolatedHistoryTests):
+    def setUp(self):
+        super().setUp()
         self.registry = Mock()
         self.registry.valen_search.return_value = {"status": "no_snapshots", "match": None, "success": False}
         self.registry.instant_search.return_value = {"status": "ok", "matched_ids": [], "results": [], "success": False}
@@ -80,6 +96,142 @@ class SearchHTTPTests(unittest.TestCase):
         self.assertEqual(post(self.base, "/v1/instant-search", single),
                          (200, self.registry.instant_search.return_value))
         self.registry.instant_search.assert_called_once_with(**single, export=False)
+
+    def test_history_captures_original_request_and_returned_json_across_restart(self):
+        self.registry.instant_search.return_value = {
+            "status": "ok", "success": True, "results": [{"label": "蓝杯"}],
+            "image_base64": "a" * 600000, "bbox_base64": "b" * 600000,
+        }
+        cases = [
+            ("/v1/visual-search", {"query": "蓝杯", "only_views": [[1, 2]]}),
+            ("/v1/vector-search", {"query": "杯子", "top_k": 2, "export": True}),
+            ("/v1/instant-search", {"query": " 蓝杯 ", "mode": "fast", "export": False}),
+        ]
+        with patch("falhv2.interfaces.search_history.perf_counter", side_effect=[1., 1.125, 2., 2.25, 3., 3.5]):
+            responses = [post(self.base, route, payload) for route, payload in cases]
+        self.registry.instant_search.assert_called_once_with(query="蓝杯", mode="fast", export=False)
+        self.server.shutdown()
+        self.server.server_close()
+        with running(make_server(self.registry, "127.0.0.1", 0)) as base:
+            self.assertEqual(post(base, "/v1/visual-search", {"query": "新请求"})[0], 200)
+        summaries = read_history()
+        self.assertEqual(len(summaries), 4)
+        root = history_path()
+        folders = sorted(root.glob("*/*/查看.html"))
+        self.assertEqual(len(folders), 4)
+        page = (root / "index.html").read_text(encoding="utf-8")
+        for path in folders:
+            self.assertIn(quote(path.relative_to(root).as_posix()), page)
+        instant = folders[2].parent
+        self.assertIn("instant-search_蓝杯_命中", instant.name)
+        self.assertEqual(json.loads((instant / "request.json").read_text()), cases[2][1])
+        self.assertEqual(json.loads((instant / "response.json").read_text()), responses[2][1])
+        self.assertEqual(json.loads((instant / "meta.json").read_text())["elapsed_ms"], 500)
+        self.assertNotIn("a" * 100, folders[2].read_text(encoding="utf-8"))
+        self.assertEqual([r["request"] for r in read_history(limit=1)], [{"query": "新请求"}])
+        for index, (endpoint, payload) in enumerate(cases):
+            summary = summaries[-1-index]
+            self.assertNotIn("response", summary)
+            self.assertEqual(summary["request"], payload)
+            self.assertEqual(summary["endpoint"], endpoint)
+            self.assertIsNotNone(datetime.fromisoformat(summary["started_at"]).tzinfo)
+            self.assertEqual(summary["elapsed_ms"], [125, 250, 500][index])
+            record, = read_history(call_id=summary["id"])
+            self.assertEqual((record["http_status"], record["response"]), responses[index])
+            self.assertIs(record["success"], responses[index][1]["success"])
+        self.assertEqual(history_path().stat().st_mode & 0o077, 0)
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(["search-history", "--limit", "2"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), summaries[:2])
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(["search-history", "--id", str(summaries[1]["id"])]), 0)
+        self.assertEqual(json.loads(out.getvalue())["response"], responses[2][1])
+
+    def test_history_records_public_errors_and_excludes_credentials(self):
+        with urlopen(self.base + "/health", timeout=3) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(post(self.base, "/v1/navigate", {})[0], 404)
+        self.assertFalse(history_path().exists())
+        route = "/v1/instant-search"
+        q = {"query": "杯子"}
+        with running(make_server(self.registry, "127.0.0.1", 0, token="valid-secret")) as url:
+            rejected = post(url, route, {"query": "not-authorized"}, token="bad-secret")
+            invalid = post(url, route, {**q, "token": "body-secret"}, token="valid-secret")
+        broken = post(self.base, route, b"{")
+        with self.server.searches[route][1]:
+            busy = post(self.base, route, q)
+        self.registry.instant_search.side_effect = ConnectionError("private backend detail")
+        failed = post(self.base, route, q)
+        self.registry.instant_search.side_effect = None
+        self.registry.instant_search.return_value = {"score": float("nan")}
+        with self.assertLogs("falhv2.interfaces.search_api", level="ERROR"):
+            bad_result = post(self.base, route, q)
+        summaries = read_history()
+        self.assertEqual([r["http_status"] for r in summaries], [500, 503, 429, 400, 400, 401])
+        self.assertEqual([r["request"] for r in summaries], [q, q, q, None, q, None])
+        records = [read_history(call_id=row["id"])[0] for row in reversed(summaries)]
+        self.assertEqual([(r["http_status"], r["response"]) for r in records],
+                         [rejected, invalid, broken, busy, failed, bad_result])
+        self.assertTrue(all(r["success"] is False for r in records))
+        stored = b"".join(p.read_bytes() for p in history_path().rglob("*") if p.is_file())
+        for secret in ("valid-secret", "bad-secret", "not-authorized", "body-secret", "private backend detail"):
+            self.assertNotIn(secret.encode(), stored)
+
+    def test_history_escapes_names_and_html_but_preserves_original_values(self):
+        payload = {"query": '../../<script>alert("茶杯")</script>'}
+        self.registry.vector_query.return_value = {"success": False, "label": "<script>1</script>"}
+        self.assertEqual(post(self.base, "/v1/vector-search", payload)[0], 200)
+        root = history_path()
+        detail, = root.glob("*/*/查看.html")
+        self.assertNotIn("..", detail.parent.name)
+        for page in (root / "index.html", detail):
+            html = page.read_text(encoding="utf-8")
+            self.assertNotIn("<script>", html)
+            self.assertIn("&lt;script&gt;", html)
+        self.assertEqual(read_history()[0]["request"], payload)
+        self.assertEqual(post(self.base, "/v1/vector-search", {"query": []})[0], 400)
+        self.assertEqual(read_history()[0]["request"], {"query": []})
+
+    def test_index_limit_does_not_delete_older_folders_or_repeat_imports(self):
+        meta = dict(id=7, started_at="2025-04-15T23:59:59.700+08:00", endpoint="/v1/vector-search",
+                    success=False, elapsed_ms=25.5, http_status=200)
+        for _ in range(2):
+            write_record(meta, {"query": "旧请求"}, '{"success":false}')
+        for i in range(50):
+            write_record(dict(meta, id=8+i, started_at="2025-04-16T00:00:00.000+08:00"),
+                         {"query": "新请求"}, '{"success":false}')
+        self.assertEqual(len(read_history(limit=100)), 51)
+        self.assertEqual(read_history(limit=1)[0]["id"], 57)
+        self.assertEqual(read_history(call_id=7)[0]["request"]["query"], "旧请求")
+        index = (history_path() / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("旧请求", index)
+        self.assertEqual(index.count('class="row"'), 50)
+
+    def test_concurrent_requests_each_get_one_record(self):
+        route = "/v1/vector-search"
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            replies = list(pool.map(lambda i: post(self.base, route, {"query": str(i)}), range(16)))
+        rows = read_history()
+        self.assertEqual(len(rows), len(replies))
+        self.assertEqual({r["request"]["query"]: r["http_status"] for r in rows},
+                         {str(i): code for i, (code, _) in enumerate(replies)})
+
+    def test_history_write_failure_preserves_response(self):
+        with patch("falhv2.interfaces.search_history._publish", side_effect=OSError("disk full")), \
+                self.assertLogs("falhv2.interfaces.search_history", level="ERROR"):
+            reply = post(self.base, "/v1/instant-search", {"query": "杯子"})
+        self.assertEqual(reply, (200, self.registry.instant_search.return_value))
+
+    def test_damaged_old_file_does_not_block_new_records(self):
+        route = "/v1/instant-search"
+        post(self.base, route, {"query": "杯子"})
+        old, = history_path().glob("*/*/meta.json")
+        old.write_text("{}")
+        with self.assertLogs("falhv2.interfaces.search_history", level="WARNING"):
+            self.assertEqual(post(self.base, route, {"query": "盘子"})[0], 200)
+        index = (history_path() / "index.html").read_text(encoding="utf-8")
+        self.assertIn("盘子", index)
+        self.assertNotIn("杯子", index)
 
     def test_success_reports_a_match_independently_of_depth_or_candidates(self):
         unlocalized = {"presence": {"localized": False}, "box": {"center": None}}
@@ -223,7 +375,7 @@ class SimulatedBackend(BaseHTTPRequestHandler):
             self._reply(answers(data))
 
 
-class SearchIntegrationTests(unittest.TestCase):
+class SearchIntegrationTests(IsolatedHistoryTests):
     def test_fast_search_through_both_http_servers_uses_only_the_requested_frame(self):
         import cv2
         import msgpack
@@ -295,6 +447,15 @@ class SearchIntegrationTests(unittest.TestCase):
             self.assertEqual(miss["image_type"], "rgb")
             self.assertEqual(miss["image_base64"], hit["image_base64"])
             self.assertIsNone(miss["bbox_base64"])
+            found, = history_path().glob("*/00000001_*_命中")
+            missed, = history_path().glob("*/00000003_*_未命中")
+            for folder in (found, missed):
+                self.assertEqual((folder / "rgb.png").read_bytes(), base64.b64decode(hit["image_base64"]))
+                self.assertIn('src="rgb.png"', (folder / "查看.html").read_text(encoding="utf-8"))
+            self.assertEqual((found / "bbox.png").read_bytes(), base64.b64decode(hit["bbox_base64"]))
+            self.assertIn('src="bbox.png"', (found / "查看.html").read_text(encoding="utf-8"))
+            self.assertFalse((missed / "bbox.png").exists())
+            self.assertNotIn('src="bbox.png"', (missed / "查看.html").read_text(encoding="utf-8"))
             detector.predict.return_value = ([], {})
             code, empty = post(base, route, dict(q, threshold=-1))
             self.assertEqual((code, empty["success"], empty["scored_count"]), (200, False, 0))

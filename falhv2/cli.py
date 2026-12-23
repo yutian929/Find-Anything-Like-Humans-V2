@@ -39,6 +39,7 @@ L4 capabilities:
 
 L5 HTTP API & developer tools:
   api-serve                 Serve the HTTP search API
+  search-history            List recent HTTP searches or read a full record with --id
   cmd <instruction>         Run natural-language instruction via L5 AgentDecisionEngine
   live-map                 Read current L2 grid and camera calibration
   tool-schemas              Print OpenAI-compatible L4 tool schemas
@@ -162,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "api-serve":
         from falhv2.interfaces.search_api import main as api_main
         return api_main(["--config", str(cfg_path), *remainder])
+
+    if cmd == "search-history":
+        from falhv2.interfaces.search_history import main as history_main
+        return history_main(remainder)
 
     if cmd == "dashboard":
         return _show_dashboard(remainder)
