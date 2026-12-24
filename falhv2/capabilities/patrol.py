@@ -9,6 +9,7 @@ import math
 import sys
 import time
 
+from falhv2.paths import runtime_root
 from falhv2.robot_adapter.client import RobotAdapterClient
 
 
@@ -100,25 +101,25 @@ def _check_writer(reg):
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
-    raise RuntimeError("No map-daemon for this map. Check bash falhv2.sh status and FALHV2_SESSION.")
+    raise ConnectionError("No map-daemon for this map. Check bash falhv2.sh status and FALHV2_SESSION.")
 
 
 def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, timeout_s=None,
-                   retry_aborted=True):
+                   retry_aborted=True, on_progress=None):
     """Do not dispatch another goal until navigation and capture both succeed."""
     t0 = time.monotonic()
     report = {"status": "error", "dry_run": dry_run, "mode": "pending" if pending else "all",
               "return_home": return_home, "retry_aborted": retry_aborted, "refreshed": 0, "visits": []}
     db = reg.snapshots
     client = reg.robot_client
-    token = db.anchor_plan_change_token()
+    patrol_lock = None
 
     def check_map():
         if token != db.anchor_plan_change_token():
-            raise RuntimeError("Anchor plan changed. Preview the new route before continuing.")
+            raise ValueError("Anchor plan changed. Preview the new route before continuing.")
         grid = client.get_occupancy_grid()
         if not grid or not grid.get("map_id") or not grid.get("content_sha256"):
-            raise RuntimeError("Live grid or map identity unavailable")
+            raise ConnectionError("Live grid or map identity unavailable")
         db.validate_active_plan(live_map_id=grid["map_id"], live_grid_sha256=grid["content_sha256"])
         if not dry_run and isinstance(client, RobotAdapterClient):
             _check_writer(reg)
@@ -130,6 +131,10 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
                 print("  Navigation aborted. Retrying the same goal once in 1 s.", file=sys.stderr, flush=True)
                 time.sleep(1.0)
                 check_map()
+            if on_progress is not None:
+                on_progress(dict(planned_views=count, refreshed=report["refreshed"], attempt=attempt + 1,
+                                 station_index=target.get("station_index"), yaw_index=target.get("yaw_index"),
+                                 returning_home="station_index" not in target))
             result = reg.navigate_to(timeout_s=timeout_s, **target)
             attempts.append({k: result[k] for k in ("status", "elapsed_s", "error", "xy_error_m", "yaw_error_deg")
                              if k in result})
@@ -142,6 +147,17 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
             raise ValueError("--timeout-s must be positive and finite")
         if reg.replaying:
             raise ValueError("Anchor patrol requires a live session")
+        if not dry_run:
+            # CLI and HTTP share one chassis, even across named map sessions.
+            path = runtime_root() / ".run" / "patrol-anchors.lock"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            patrol_lock = path.open("a+b")
+            try:
+                fcntl.flock(patrol_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                report.update(status="busy", error="Another anchor patrol is running")
+                return report
+        token = db.anchor_plan_change_token()
         views = reg.list_anchors()["views"]
         if not views:
             raise ValueError("No anchor views. Check FALHV2_SESSION or run falhv2 plan-anchors.")
@@ -160,7 +176,7 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
             if not health.get("grid_ready") or not health.get("rgbd_ready"):
                 if dry_run:
                     report["offline_views"] = [[v["station_index"], v["yaw_index"]] for v in views]
-                raise RuntimeError("L2 grid/RGB-D not ready. Check bash robot.sh status. No route without live pose.")
+                raise ConnectionError("L2 grid/RGB-D not ready. Check bash robot.sh status. No route without live pose.")
         check_map()
         pose = reg.get_robot_pose()
         if not all(math.isfinite(pose[k]) for k in ("x", "y", "yaw_rad")):
@@ -193,7 +209,7 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
                                   else "snapshot_not_refreshed", failed_view=visit)
                     return report
                 if token != db.anchor_plan_change_token():
-                    raise RuntimeError("Anchor plan changed during navigation")
+                    raise ValueError("Anchor plan changed during navigation")
                 report["refreshed"] += 1
                 print(f"  snapshot refreshed ({report['refreshed']}/{count})", file=sys.stderr, flush=True)
         if return_home:
@@ -209,8 +225,15 @@ def patrol_anchors(reg, *, pending=False, dry_run=False, return_home=False, time
         report["status"] = "completed"
     except KeyboardInterrupt:
         report.update(status="interrupted", error="No further goals. An active Nav2 goal may still be running.")
-    except (OSError, RuntimeError, ValueError, KeyError) as exc:
-        report["error"] = str(exc)
+    except ValueError as exc:
+        report.update(reason="invalid_state", error=str(exc))
+    except OSError as exc:
+        report.update(reason="unavailable", error=str(exc))
+    except (RuntimeError, KeyError) as exc:
+        report.update(reason="backend_error", error=str(exc))
     finally:
+        if patrol_lock is not None:
+            patrol_lock.close()
+        report["success"] = report["status"] in ("completed", "dry_run", "nothing_pending")
         report["elapsed_s"] = round(time.monotonic() - t0, 2)
     return report

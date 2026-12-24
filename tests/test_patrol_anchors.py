@@ -23,14 +23,16 @@ from falhv2.robot_adapter.adapters.mock import MockRobotAdapter
 from falhv2.robot_adapter.models import CameraIntrinsics, GridData, RGBDFrame, pose_2d_to_matrix
 
 
-class PatrolTests(unittest.TestCase):
+class PatrolFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name).resolve()
         shutil.copytree(SOURCE_ROOT / "configs", root / "configs")
-        with patch.dict(os.environ, FALHV2_HOME=tmp.name, FALHV2_SESSION=""):
-            self.reg = CapabilityRegistry(root / "configs/falhv2.yaml")
+        environment = patch.dict(os.environ, FALHV2_HOME=str(root), FALHV2_SESSION="")
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.reg = CapabilityRegistry(root / "configs/falhv2.yaml")
         self.assertTrue(self.reg.snapshot_db_path.is_relative_to(root))
         self.reg.cfg["navigate"]["wait_snapshot_timeout_s"] = 0.03
         # A full-height wall separates station 9 from 1 and 5.
@@ -66,6 +68,8 @@ class PatrolTests(unittest.TestCase):
             rc = main(["patrol-anchors", *args])
         return rc, json.loads(buf.getvalue())
 
+
+class PatrolTests(PatrolFixture):
     def test_empty_then_new_plan_then_preview(self):
         self.assertNotEqual(self.cli("--all")[0], 0)
         self.publish()

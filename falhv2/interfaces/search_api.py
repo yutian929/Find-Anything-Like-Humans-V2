@@ -1,4 +1,4 @@
-"""L5 HTTP interface for the three L4 searches."""
+"""L5 HTTP interface for the three L4 searches and anchor patrol."""
 from __future__ import annotations
 
 import argparse
@@ -10,19 +10,21 @@ import logging
 import os
 from threading import Lock
 
+from .patrol_api import PATROL_PATH, PatrolAPI, unique_fields
 from .search_history import SearchCall
 
-_FIELDS = {
+_SEARCH_FIELDS = {
     "/v1/visual-search": {"query", "export", "only_views"},
     "/v1/instant-search": {"query", "export", "frame_timeout_s", "mode", "threshold"},
     "/v1/vector-search": {"query", "export", "top_k", "threshold", "use_templates",
                           "include_absent", "include_candidates"},
 }
+_POST_PATHS = set(_SEARCH_FIELDS) | {PATROL_PATH}
 _LOG = logging.getLogger(__name__)
 
 
 def _arguments(path, data):
-    if not isinstance(data, dict) or data.keys() - _FIELDS[path]:
+    if not isinstance(data, dict) or data.keys() - _SEARCH_FIELDS[path]:
         raise ValueError("Expected a JSON object with supported search parameters")
     query = data.get("query")
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 512:
@@ -62,14 +64,14 @@ class SearchHandler(BaseHTTPRequestHandler):
         super().setup()
 
     def _json(self, code, data, call=None):
-        if self.path in _FIELDS and code != 200:
+        if self.path in _POST_PATHS and code != 200:
             data = {**data, "success": False}
         try:
             text = json.dumps(data, ensure_ascii=False, allow_nan=False)
             body = text.encode("utf-8")
         except (TypeError, ValueError, RecursionError):
-            _LOG.exception("Search result could not be serialized")
-            code, data = 500, {"error": "Internal search error", "success": False}
+            _LOG.exception("API result could not be serialized")
+            code, data = 500, {"error": "Internal serialization error", "success": False}
             text = json.dumps(data)
             body = text.encode("utf-8")
         if call is not None:
@@ -83,24 +85,31 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self):
+        auth = self.server.authorization
+        return not auth or hmac.compare_digest(self.headers.get("Authorization", "").encode("latin1"), auth)
+
     def do_GET(self):
         if self.path == "/health":
             self._json(200, {"status": "ok"})
-        elif self.path in _FIELDS:
+        elif self.path == PATROL_PATH:
+            if not self._authorized():
+                return self._json(401, {"error": "Bearer token required"})
+            self._json(200, self.server.patrol.get())
+        elif self.path in _SEARCH_FIELDS:
             self._json(405, {"error": "Use POST for searches"})
         else:
             self._json(404, {"error": "Unknown endpoint"})
 
     def do_POST(self):
-        if self.path not in _FIELDS:
+        if self.path not in _POST_PATHS:
             return self._json(404, {"error": "Unknown endpoint"})
-        call = SearchCall(self.path)
-        code, data = self._search(call)
+        call = SearchCall(self.path) if self.path in _SEARCH_FIELDS else None
+        code, data = self._post(call)
         self._json(code, data, call)
 
-    def _search(self, call):
-        auth = self.server.authorization
-        if auth and not hmac.compare_digest(self.headers.get("Authorization", "").encode("latin1"), auth):
+    def _post(self, call):
+        if not self._authorized():
             return 401, {"error": "Bearer token required"}
         if self.headers.get_content_type() != "application/json":
             return 415, {"error": "Expected application/json"}
@@ -115,12 +124,15 @@ class SearchHandler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError
-            payload = json.loads(body.decode("utf-8"))
+            hook = unique_fields if self.path == PATROL_PATH else None
+            payload = json.loads(body.decode("utf-8"), object_pairs_hook=hook)
         except (ValueError, RecursionError):
             return 400, {"error": "Expected a UTF-8 JSON body"}
         except TimeoutError:
             return 408, {"error": "Request timed out"}
-        call.capture(payload, _FIELDS[self.path])
+        if self.path == PATROL_PATH:
+            return self.server.patrol.post(payload)
+        call.capture(payload, _SEARCH_FIELDS[self.path])
         try:
             args = _arguments(self.path, payload)
         except ValueError as exc:
@@ -161,6 +173,7 @@ def make_server(registry, host, port, *, token=""):
         raise ValueError("FALHV2_API_TOKEN must contain printable ASCII without spaces")
     server = ThreadingHTTPServer((host, port), SearchHandler)
     server.authorization = f"Bearer {token}".encode("ascii") if token else None
+    server.patrol = PatrolAPI(registry)
     valen = Lock()
     server.fast_lock = Lock()
     server.searches = {

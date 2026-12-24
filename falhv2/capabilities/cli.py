@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                                 return_home=args.return_home, timeout_s=args.timeout_s,
                                 retry_aborted=args.retry_aborted)
         _print_json(result)
-        return 0 if result["status"] in ("completed", "dry_run", "nothing_pending") else 1
+        return 0 if result["success"] else 1
     elif cmd in ("instant-search", "valen-search", "vector-query"):
         try:
             if cmd == "instant-search":

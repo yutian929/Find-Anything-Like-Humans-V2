@@ -38,7 +38,7 @@ L4 capabilities:
   save-frame                Save one new RGB-D frame with calibration and synchronized poses
 
 L5 HTTP API & developer tools:
-  api-serve                 Serve the HTTP search API
+  api-serve                 Serve the HTTP search and anchor patrol API
   search-history            List recent HTTP searches or read a full record with --id
   cmd <instruction>         Run natural-language instruction via L5 AgentDecisionEngine
   live-map                 Read current L2 grid and camera calibration

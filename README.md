@@ -8,7 +8,7 @@
 
 | 层级 | 模块路径 | 核心职责 |
 | --- | --- | --- |
-| **L5 对外接口层** | `falhv2/interfaces/search_api.py` | [HTTP 检索接口](docs/falhv2/search_api.md)直接调用 L4，Agent 仍未启用 |
+| **L5 对外接口层** | `falhv2/interfaces/` | [HTTP 检索](docs/falhv2/search_api.md)与[锚点巡检](docs/falhv2/patrol_anchors.md#http-接口)直接调用 L4 |
 | **L4 业务能力层** | `falhv2/capabilities/` | 锚点规划、Valen 快照与即时检索、SigLIP2 向量检索、导航控制、工具注册 |
 | **L3 双地图维护层** | `falhv2/map_maintainer/` | 两个独立的 L2 流订阅者并行维护 `object.db` 与 `snapshot.db`；实例建图插件发布当前 3D 框 |
 | **L2 机器人适配层** | `falhv2/robot_adapter/` | `RobotAdapterBase` 抽象基类、ZMQ IPC 控制请求与传感流、`realman` / `mock` 实现 |
@@ -21,7 +21,7 @@
 ```text
 Find-Anything-Like-Humans-V2/
 ├── robot.sh                         # L2 机器人适配器启停脚本（自动定位 falhv2 环境）
-├── falhv2.sh                        # 管理建图、Valen、Dashboard 与 L5 HTTP 检索
+├── falhv2.sh                        # 管理建图、Valen、Dashboard 与 L5 HTTP 服务
 ├── pyproject.toml                   # Python 包定义（pip install -e . 注册 falhv2 命令）
 ├── download_models.sh               # 模型权重下载脚本
 │
@@ -39,7 +39,8 @@ Find-Anything-Like-Humans-V2/
 │   ├── config.py                    # 统一加载并校验总配置、四层配置和机器人配置
 │   ├── paths.py                     # 运行根目录、配置路径、models_dir 统一解析
 │   │
-│   ├── interfaces/search_api.py      # [L5] 三项检索 HTTP 接口，默认 127.0.0.1:18767
+│   ├── interfaces/search_api.py      # [L5] HTTP 服务与三项检索，默认 127.0.0.1:18767
+│   ├── interfaces/patrol_api.py      # [L5] 锚点巡检与进度查询
 │   ├── agent/                       # 预留的决策接口
 │   │   └── base.py                  # AgentDecisionEngine 基类 & StubAgentDecisionEngine
 │   │
@@ -216,9 +217,35 @@ bash falhv2.sh up
 
 `jicheng` 的 `get_pose()` 使用独立的 `tf.live` 消息（10 Hz），规划用的相机外参也从该消息读取。底盘和相机安装姿态分别检查 TF 源时间戳，超过 500 ms 或超前超过 100 ms 时对应查询失败。历史图像的位姿不参与实时查询。
 
-### L5 HTTP 检索
+### L5 HTTP 检索与锚点巡检
 
-默认监听 `127.0.0.1:18767`。下列三个 POST 接口均接收 JSON 请求体。其他电脑可先运行 `ssh -N -L 18767:127.0.0.1:18767 realman`，再在本机调用。参数、返回示例和内网鉴权见 [HTTP 检索接口说明](docs/falhv2/search_api.md)。
+默认监听 `127.0.0.1:18767`。POST 接收 JSON 请求体。其他电脑可先运行 `ssh -N -L 18767:127.0.0.1:18767 jicheng`，再在本机调用。参数、返回示例和内网鉴权见 [HTTP 检索接口说明](docs/falhv2/search_api.md)。
+
+#### HTTP 遍历锚点
+
+`POST /v1/patrol-anchors` 读取当前地图已发布的计划，与 `falhv2 patrol-anchors` 共用执行逻辑。先用 `falhv2 list-anchors` 确认有锚点。空计划返回 409，接口不会自动规划。巡检与检索共用端口和令牌。
+
+```bash
+# 预览全量路线，不移动底盘
+curl -sS http://127.0.0.1:18767/v1/patrol-anchors \
+  -H 'Content-Type: application/json' -d '{"mode":"all","dry_run":true,"return_home":true}'
+
+# 查询当前进度或最近一次 HTTP 执行结果
+curl -sS http://127.0.0.1:18767/v1/patrol-anchors
+```
+
+`mode` 必填。`all` 重拍全部视角，`pending` 只补拍未访问或已过期的视角。省略 `dry_run` 时只预览，查看 `route` 和 `planned_views`。
+
+**以下命令会驱动底盘**。确认现场适合移动后再执行。`return_home` 默认关闭，设为 `true` 时完成后返回出发位置和朝向。
+
+```bash
+curl -sS http://127.0.0.1:18767/v1/patrol-anchors \
+  -H 'Content-Type: application/json' -d '{"mode":"all","dry_run":false,"return_home":true}'
+```
+
+POST 等到整次巡检结束才返回。看 `success`、`status` 和已确认抓拍的数量 `refreshed`。执行中用上面的 GET 查询进度，服务重启后记录清空。**断线不会停止巡检，请先查状态，避免自动重发。** 同一运行目录的 CLI 或 HTTP 已在巡检时，再次执行返回 429。单次导航超时 `timeout_s` 和重试开关 `retry_aborted` 见[巡检接口说明](docs/falhv2/patrol_anchors.md#http-接口)。
+
+#### 三种检索
 
 双击机器人运行目录下的 `data/http_history/index.html` 可以查看最近 50 次 HTTP 检索。每次调用都按日期单独保存一个文件夹，打开其中的 `查看.html` 可以看到时间、请求参数、耗时、返回结果和响应中的图片。服务和设备重启后仍保留全部记录。文件说明和耗时口径见[调用历史](docs/falhv2/search_api.md#调用历史)。
 
@@ -246,7 +273,7 @@ curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/
 在 `object_map.frontend.person` 中调整人体过滤。默认合并 YOLOE 人体及头、手、脚等部位的 SAM2 轮廓与独立分割器置信度达到 0.30 的人体掩码。置信度达到 0.05 的碎片，只有自身面积至少 5% 与已确认区域重合时才用于补全轮廓。碎片之间不能相互确认。轮廓向外扩展 1 像素。若新增边缘像素比相邻人体远，且实测深度差超过 `frontend.instance_geometry.depth_jump_m`（默认 0.12 米），该像素仍作为背景保留。丢弃人体候选和重叠面积超过自身 20% 的物体，其他物体仅扣除重叠像素。场景点云也排除这些像素。原始图像和分割调试视图仍可显示人，既有实例不会被追溯清除。
 >
 > **常用启动选项**：
-> - `bash falhv2.sh up --no-api` 本次关闭检索 API，`--api` 可强制启动。也可以在独立终端运行 `falhv2 api-serve`。
+> - `bash falhv2.sh up --no-api` 本次关闭检索和巡检 API，`--api` 可强制启动。也可以在独立终端运行 `falhv2 api-serve`。
 > - `FALHV2_START_VALEN=0 bash falhv2.sh up`：不启动 Valen 服务（节省显存）；地图界面仍按 `dashboard.enabled` 启动。
 > - `bash falhv2.sh up --no-dashboard`：此次不启动地图界面；`--dashboard=true` 可覆盖配置并强制启动。默认由 `configs/falhv2.yaml` 的 `dashboard.enabled: true` 控制。
 > - `bash falhv2.sh up --reset-dual-map=true`：启动时删除并重建两个地图数据库和快照文件（默认保留）；`--reset-dual-map=false` 或 `--keep-dual-map` 可覆盖配置中的重置开关。

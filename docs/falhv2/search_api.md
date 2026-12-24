@@ -1,6 +1,6 @@
 # FALHv2 检索 HTTP 接口
 
-L5 直接调用 L4 的 `CapabilityRegistry`。服务只接受三种检索和健康检查，不执行导航、地图重置或任意工具调用。该 HTTP 接口独立于 Agent 的主动搜索流程。
+L5 直接调用 L4。除下列三种检索和健康检查外，同一服务还提供[锚点巡检接口](patrol_anchors.md#http-接口)。`POST /v1/patrol-anchors` 默认只预览，显式传入 `"dry_run":false` 可驱动底盘。`GET /v1/patrol-anchors` 可查进度。服务不接受任意坐标导航、地图重置或通用工具调用。
 
 | HTTP 方法和路径 | 命令行 | L4 方法 | 检索对象 | 需要的服务 |
 | --- | --- | --- | --- | --- |
@@ -37,7 +37,9 @@ curl -sS "$base/v1/vector-search" -H 'Content-Type: application/json' -d '{"quer
 
 如需在受信任内网直连，在启动前将 `http.host` 改为机器人内网 IPv4，并在进程环境设置 `FALHV2_API_TOKEN`。非回环监听必须设置令牌。使用无空格的可打印 ASCII 随机字符串，勿写入仓库。设置后所有 POST 请求都需要 `Authorization: Bearer <token>`，`GET /health` 仍可匿名访问。服务本身使用明文 HTTP，跨网络请使用 SSH 隧道或带 HTTPS 的反向代理。
 
-## 请求
+巡检与检索使用同一令牌。设置令牌后，查询巡检进度的 GET 也需要鉴权。请只向有权发起机器人巡检的调用方提供访问权限。
+
+## 检索请求
 
 POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `Content-Length`，最多 16 KiB。未知字段会被拒绝。
 
