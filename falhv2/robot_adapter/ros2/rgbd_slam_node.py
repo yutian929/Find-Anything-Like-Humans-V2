@@ -37,6 +37,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from falhv2.robot_adapter.models import GridData, camera_in_base
 from falhv2.robot_adapter.ros2.rgbd_preprocess import RgbdPreprocessor
+from falhv2.robot_adapter.ros2.static_grid import StaticGrid
 from falhv2.robot_adapter.timing import closest_odom, validate_rgbd_timing
 
 
@@ -95,6 +96,7 @@ class L2RgbdSlamBridge(Node):
         self.latest_grid_payload: bytes | None = None
         self.latest_grid_data: GridData | None = None
         self.grid_revision = 0
+        self.static_grid = StaticGrid(options.map_manifest, self.get_logger()) if options.map_manifest else None
         self.odom_history_ns = int(options.odom_history_s * 1e9)
         self.odom_samples: deque[tuple[int, float, float]] = deque(
             maxlen=None if self.odom_history_ns else 50
@@ -218,8 +220,11 @@ class L2RgbdSlamBridge(Node):
         try:
             stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds or time.time_ns()
             yaw = quat_to_yaw(msg.info.origin.orientation)
+            data = msg.data
+            if self.static_grid is not None and msg.header.frame_id == self.options.target_frame:
+                data = self.static_grid.restore(data, msg.info, yaw)
             grid = GridData.from_ros_occupancy_grid(
-                msg.data,
+                data,
                 width=msg.info.width,
                 height=msg.info.height,
                 resolution=msg.info.resolution,
@@ -443,6 +448,7 @@ def parse_args():
     parser.add_argument("--camera-namespace", default="/head_cam")
     parser.add_argument("--map-topic", default="/map")
     parser.add_argument("--map-service", default="")
+    parser.add_argument("--map-manifest", default="")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--target-frame", default="map")
     parser.add_argument("--base-frame", default="base_footprint")

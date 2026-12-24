@@ -16,6 +16,8 @@ ros2:
   camera_namespace: /head_wide_cam
   map_topic: /map
   map_service: /map_server/map
+  # Read-only check for unknown cells lost when loading saved trinary PGMs.
+  map_manifest: ~/maps/map_manifest.json
   odom_topic: /odom
   target_frame: map
   base_frame: base_footprint

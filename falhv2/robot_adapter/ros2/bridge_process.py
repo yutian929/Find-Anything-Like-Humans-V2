@@ -55,6 +55,8 @@ class Ros2BridgeProcess:
             "--depth-scale-m",
             str(self.cfg.get("depth_scale_m", 0.001)),
         ]
+        if self.cfg.get("map_manifest"):
+            py_args.extend(["--map-manifest", str(self.cfg["map_manifest"])])
         if "odom_history_s" in self.cfg:
             py_args.extend(["--odom-history-s", str(self.cfg["odom_history_s"])])
         if self.cfg.get("live_tf_pose", False):

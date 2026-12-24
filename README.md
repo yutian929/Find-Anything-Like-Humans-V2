@@ -209,6 +209,10 @@ bash falhv2.sh up
 
 集成机依赖仓库外的头部相机 TF 服务 `~/ke2/services/l2_head_camera_tf/`。可用 `systemctl --user is-active ke2-head-camera-tf` 查看状态，并运行 `~/ke2/services/l2_head_camera_tf/check.sh` 检查 TF 链路。多姿态外参标定尚未完成。
 
+`jicheng` 加载已保存的导航地图时，L2 根据 `ros2.map_manifest`（默认 `~/maps/map_manifest.json`）跟随当前地图。收到 `/map` 或定期从 `/map_server/map` 刷新时，L2 检查当前地图的 YAML 和 PGM。若空闲阈值将灰度 205 误判为空闲，且原图按原配置解码的内容和坐标与 ROS 栅格完全一致，L2 在内存中按空闲阈值 0.196 恢复未知区。地图界面、`live-map` 和 `plan-anchors` 共用修正后的栅格。无需逐图改 YAML，也不会改写 ROS 地图或触发重新定位。
+
+实时建图时直接使用 SLAM 数据。若切图期间地图清单尚未更新、文件缺失或栅格不匹配，L2 保留 ROS 原值并在后续取图时重试。在 `.run/robot-adapter.log` 中查找 `Restored` 查看恢复数量，查找 `Static grid check skipped` 排查未通过的校验。该处理仅针对普通、未反色的三值 PGM。底盘导航仍使用自身的地图配置。
+
 `jicheng` 默认开启 `ros2.low_latency_rgbd`。仅动态 `/tf` 使用 Best Effort、深度 5，静态 TF 和地图订阅保持原配置。单个后台线程处理图像，忙时不追加解码任务，空闲后优先处理已有对应时刻 TF 和里程计的最新帧。修改开关在下次启动桥接进程时生效。
 
 桥接日志每 10 秒打印累计计数。`expired` 是等待超时（`wait_timeout`）、排队超龄（`aged_in_queue`）和解码后超龄（`aged_in_decode`）之和。到达时已超龄的 `late_arrival` 计入 `invalid`。`superseded` 表示选中更新帧后主动跳过的旧帧。等待上限为 150 ms。原机的帧龄上限为 500 ms。
