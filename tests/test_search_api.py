@@ -77,7 +77,6 @@ class SearchHTTPTests(IsolatedHistoryTests):
         self.registry = Mock()
         self.registry.valen_search.return_value = {"status": "no_snapshots", "match": None, "success": False}
         self.registry.instant_search.return_value = {"status": "ok", "matched_ids": [], "results": [], "success": False}
-        self.registry.vector_query.return_value = {"status": "ok", "matched_ids": [7], "success": True}
         self.server = make_server(self.registry, "127.0.0.1", 0)
         ctx = running(self.server)
         self.base = ctx.__enter__()
@@ -88,14 +87,22 @@ class SearchHTTPTests(IsolatedHistoryTests):
         self.assertEqual(post(self.base, "/v1/visual-search", dict(query, only_views=[[0, 1]])),
                          (200, self.registry.valen_search.return_value))
         self.registry.valen_search.assert_called_once_with(**query, only_views=[[0, 1]], export=False)
-        vector = dict(query, top_k=3, threshold=.11, use_templates=True, include_absent=True, export=True)
-        self.assertEqual(post(self.base, "/v1/vector-search", vector),
-                         (200, self.registry.vector_query.return_value))
-        self.registry.vector_query.assert_called_once_with(**vector)
         single = dict(query, frame_timeout_s=1)
         self.assertEqual(post(self.base, "/v1/instant-search", single),
                          (200, self.registry.instant_search.return_value))
         self.registry.instant_search.assert_called_once_with(**single, export=False)
+
+    def test_vector_search_is_not_exposed_or_logged(self):
+        route = "/v1/vector-search"
+        self.assertNotIn(route, self.server.searches)
+        with self.assertRaises(HTTPError) as error:
+            urlopen(self.base + route, timeout=3)
+        with error.exception as response:
+            self.assertEqual(response.code, 404)
+        self.assertEqual(post(self.base, route, {"query": "杯子", "top_k": 3}),
+                         (404, {"error": "Unknown endpoint"}))
+        self.assertEqual(self.registry.method_calls, [])
+        self.assertFalse(history_path().exists())
 
     def test_history_captures_original_request_and_returned_json_across_restart(self):
         self.registry.instant_search.return_value = {
@@ -104,7 +111,7 @@ class SearchHTTPTests(IsolatedHistoryTests):
         }
         cases = [
             ("/v1/visual-search", {"query": "蓝杯", "only_views": [[1, 2]]}),
-            ("/v1/vector-search", {"query": "杯子", "top_k": 2, "export": True}),
+            ("/v1/visual-search", {"query": "杯子", "export": True}),
             ("/v1/instant-search", {"query": " 蓝杯 ", "mode": "fast", "export": False}),
         ]
         with patch("falhv2.interfaces.search_history.perf_counter", side_effect=[1., 1.125, 2., 2.25, 3., 3.5]):
@@ -179,8 +186,8 @@ class SearchHTTPTests(IsolatedHistoryTests):
 
     def test_history_escapes_names_and_html_but_preserves_original_values(self):
         payload = {"query": '../../<script>alert("茶杯")</script>'}
-        self.registry.vector_query.return_value = {"success": False, "label": "<script>1</script>"}
-        self.assertEqual(post(self.base, "/v1/vector-search", payload)[0], 200)
+        self.registry.valen_search.return_value = {"success": False, "label": "<script>1</script>"}
+        self.assertEqual(post(self.base, "/v1/visual-search", payload)[0], 200)
         root = history_path()
         detail, = root.glob("*/*/查看.html")
         self.assertNotIn("..", detail.parent.name)
@@ -189,7 +196,7 @@ class SearchHTTPTests(IsolatedHistoryTests):
             self.assertNotIn("<script>", html)
             self.assertIn("&lt;script&gt;", html)
         self.assertEqual(read_history()[0]["request"], payload)
-        self.assertEqual(post(self.base, "/v1/vector-search", {"query": []})[0], 400)
+        self.assertEqual(post(self.base, "/v1/visual-search", {"query": []})[0], 400)
         self.assertEqual(read_history()[0]["request"], {"query": []})
 
     def test_index_limit_does_not_delete_older_folders_or_repeat_imports(self):
@@ -208,7 +215,7 @@ class SearchHTTPTests(IsolatedHistoryTests):
         self.assertEqual(index.count('class="row"'), 50)
 
     def test_concurrent_requests_each_get_one_record(self):
-        route = "/v1/vector-search"
+        route = "/v1/visual-search"
         with ThreadPoolExecutor(max_workers=5) as pool:
             replies = list(pool.map(lambda i: post(self.base, route, {"query": str(i)}), range(16)))
         rows = read_history()
@@ -242,9 +249,6 @@ class SearchHTTPTests(IsolatedHistoryTests):
                                                     "match": {"matched": True, "map_xyz_m_estimate": None}}, True),
             ("visual", self.registry.valen_search, {"status": "not_found_in_snapshots", "match": None}, False),
             ("visual", self.registry.valen_search, {"status": "no_snapshots", "match": None}, False),
-            ("vector", self.registry.vector_query, {"status": "ok", "matched_ids": [0]}, True),
-            ("vector", self.registry.vector_query, {"status": "ok", "matched_ids": [],
-                                                    "results": [{"id": 7, "score": 0.01}]}, False),
         ]
         for route, search, result, expected in cases:
             with self.subTest(route=route, result=result):
@@ -254,6 +258,11 @@ class SearchHTTPTests(IsolatedHistoryTests):
                 self.assertEqual(code, 200)
                 self.assertIs(data.pop("success"), expected)
                 self.assertEqual(data, result)
+
+    def test_l4_vector_success_requires_a_match(self):
+        self.assertTrue(search_success("vector", {"status": "ok", "matched_ids": [0]}))
+        self.assertFalse(search_success("vector", {"status": "ok", "matched_ids": [],
+                                                   "results": [{"id": 7, "score": 0.01}]}))
 
     def test_http_forwards_l4_success_without_recomputing_it(self):
         self.registry.instant_search.return_value = {"status": "ok", "success": True}
@@ -279,22 +288,21 @@ class SearchHTTPTests(IsolatedHistoryTests):
             ("instant", {"mode": ["fast"]}), ("instant", {"mode": "FAST"}),
             ("instant", {"threshold": .11}), ("instant", {"mode": "accurate", "threshold": .11}),
             ("instant", {"mode": "fast", "threshold": True}), ("instant", {"mode": "fast", "threshold": 2}),
-            ("vector", {"mode": "fast"}), ("visual", {"mode": "accurate"}),
+            ("visual", {"mode": "accurate"}),
             ("instant", {"valen_client_override": 1}), ("instant", {"only_views": []}),
             ("instant", {"predicate_min": .6}), ("instant", {"bbox_min": .7}),
             ("instant", {"threshold": .5}), ("instant", {"frame_timeout_s": 0}),
             ("instant", {"frame_timeout_s": 0}), ("visual", {"only_views": [[0, "1"]]}),
             ("visual", {"predicate_min": .55}), ("visual", {"bbox_min": .01}),
             ("visual", {"query": " "}), ("visual", {"export": "false"}),
-            ("vector", {"threshold": 1.1}), ("vector", {"include_candidates": True}),
-            ("vector", {"top_k": False}), ("vector", {"endpoint": "invalid"}),
+            ("visual", {"top_k": 3}), ("instant", {"include_candidates": False}),
         ]:
             with self.subTest(route=route, fields=fields):
                 self.assertEqual(post(self.base, f"/v1/{route}-search", {"query": "cup", **fields})[0], 400)
         for payload in (b"{", b"[]", b"null", b"\xff", b'{"query":"\\ud800"}'):
             self.assertEqual(post(self.base, "/v1/visual-search", payload)[0], 400)
-        self.assertEqual(post(self.base, "/v1/vector-search", b"x" * 16385)[0], 413)
-        self.assertEqual(post(self.base, "/v1/vector-search", {}, content_type="text/plain")[0], 415)
+        self.assertEqual(post(self.base, "/v1/visual-search", b"x" * 16385)[0], 413)
+        self.assertEqual(post(self.base, "/v1/visual-search", {}, content_type="text/plain")[0], 415)
         self.assertEqual(post(self.base, "/v1/navigate", {})[0], 404)
         self.assertEqual(self.registry.method_calls, [])
 
@@ -314,7 +322,6 @@ class SearchHTTPTests(IsolatedHistoryTests):
             self.assertIs(data["success"], False)
             self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="accurate"))[0], 429)
             self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="fast"))[0], 200)
-            self.assertEqual(post(self.base, "/v1/vector-search", q)[0], 200)
         with self.server.fast_lock:
             self.assertEqual(post(self.base, "/v1/instant-search", dict(q, mode="fast"))[0], 429)
             self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 200)
@@ -324,13 +331,11 @@ class SearchHTTPTests(IsolatedHistoryTests):
         self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 503)
         self.registry.instant_search.return_value = {"status": "replay_unavailable"}
         self.assertEqual(post(self.base, "/v1/instant-search", q)[0], 409)
-        self.registry.vector_query.return_value = {"status": "object_map_offline", "endpoint": "private"}
-        code, data = post(self.base, "/v1/vector-search", q)
+        self.registry.valen_search.side_effect = ConnectionError("private")
+        code, data = post(self.base, "/v1/visual-search", q)
         self.assertEqual(code, 503)
         self.assertIs(data["success"], False)
         self.assertNotIn("private", str(data))
-        self.registry.valen_search.side_effect = ConnectionError("private")
-        self.assertEqual(post(self.base, "/v1/visual-search", q)[0], 503)
 
 
 class SimulatedBackend(BaseHTTPRequestHandler):
@@ -376,6 +381,90 @@ class SimulatedBackend(BaseHTTPRequestHandler):
 
 
 class SearchIntegrationTests(IsolatedHistoryTests):
+    def test_snapshot_http_images_follow_the_winner_and_only_checked_views(self):
+        import cv2
+        import numpy as np
+        from falhv2.capabilities.registry import CapabilityRegistry
+        from falhv2.capabilities.visual_search.service import _rainbow_box
+        from falhv2.map_maintainer.object_map.store import ObjectMapStore
+        from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
+        from falhv2.robot_adapter.models import CameraIntrinsics, RGBDFrame, pose_2d_to_matrix
+
+        registry = CapabilityRegistry()
+        client = Mock(model="test")
+        client.locate_batch.side_effect = lambda images, _: [
+            {"bbox": [.25, .25, .75, .75], "bbox_confidence": .8} for image in images]
+        with TemporaryDirectory() as tmp, patch.object(registry, "_get_valen_client", return_value=client), \
+                running(make_server(registry, "127.0.0.1", 0)) as base:
+            registry.db_path = Path(tmp) / "object.db"
+            registry.snapshot_db_path = Path(tmp) / "snapshot.db"
+            registry.snapshots_dir = Path(tmp) / "snapshots"
+            registry.outputs_dir = Path(tmp) / "outputs"
+            store = SnapshotMapStore(ObjectMapStore(registry.db_path), registry.snapshot_db_path,
+                                     registry.snapshots_dir)
+            grid = {"map_id": "room", "content_sha256": "grid", "revision": 1}
+            for station, number in [(0, 1), (1, 2), (1, 3), (0, 4)]:
+                pose = pose_2d_to_matrix(station, 0., 0.)
+                rgb = np.full((20, 32, 3), [number, 22, 173], np.uint8)
+                frame = RGBDFrame(number, number, rgb, np.ones((20, 32), np.float32),
+                                  CameraIntrinsics(32, 20, 20, 20, 16, 10), pose, pose, map_id="room")
+                store.record_manual_snapshot(frame, grid)
+
+            def search(only_views=None):
+                payload = {"query": "床", "export": False}
+                if only_views is not None:
+                    payload["only_views"] = only_views
+                code, data = post(base, "/v1/visual-search", payload)
+                self.assertEqual(code, 200, data)
+                self.assertEqual(data["image_type"], "rgb")
+                self.assertFalse(registry.outputs_dir.exists())
+                return data
+
+            def assert_hit(data, station, slot):
+                match = data["match"]
+                self.assertEqual((match["station_index"], match["slot"]), (station, slot))
+                src = store.snapshot_rgb_path(station, 0, slot)
+                self.assertEqual(base64.b64decode(data["image_base64"], validate=True), src.read_bytes())
+                marked = base64.b64decode(data["bbox_base64"], validate=True)
+                np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(marked, np.uint8), cv2.IMREAD_COLOR),
+                                              _rainbow_box(cv2.imread(str(src)), match["bbox_xyxy_px"]))
+                for row in data["matches"] + data["checked"]:
+                    self.assertNotIn("image_base64", row)
+                    self.assertNotIn("bbox_base64", row)
+
+            client.presence_batch.return_value = [.9, .9]
+            client.verify_pairs_batch.return_value = [.6, .95]
+            hit = search()
+            self.assertEqual([m["frame_id"] for m in hit["matches"]], [3, 4])
+            assert_hit(hit, 1, "last")
+            found, = history_path().glob("*/00000001_*_命中")
+            self.assertEqual(json.loads((found / "response.json").read_text()), hit)
+            for name, field in (("rgb.png", "image_base64"), ("bbox.png", "bbox_base64")):
+                self.assertEqual((found / name).read_bytes(), base64.b64decode(hit[field]))
+                self.assertIn(f'src="{name}"', (found / "查看.html").read_text())
+
+            client.presence_batch.side_effect = [[.1, .1], [.8, .1]]
+            client.verify_pairs_batch.return_value = [.9]
+            historical = search()
+            self.assertEqual(historical["status"], "found_historical")
+            assert_hit(historical, 0, "first")
+
+            client.presence_batch.side_effect = lambda images, _: [.1] * len(images)
+            for views, station in [(None, 0), ([[1, 0]], 1)]:
+                miss = search(views)
+                self.assertEqual(miss["status"], "not_found_in_snapshots")
+                self.assertIsNone(miss["bbox_base64"])
+                self.assertEqual(base64.b64decode(miss["image_base64"], validate=True),
+                                 store.snapshot_rgb_path(station, 0, "last").read_bytes())
+            missed, = history_path().glob("*/00000004_*_未命中")
+            self.assertTrue((missed / "rgb.png").exists())
+            self.assertFalse((missed / "bbox.png").exists())
+
+            empty = search([[9, 0]])
+            self.assertEqual(empty["status"], "no_snapshots")
+            self.assertIsNone(empty["image_base64"])
+            self.assertIsNone(empty["bbox_base64"])
+
     def test_fast_search_through_both_http_servers_uses_only_the_requested_frame(self):
         import cv2
         import msgpack
@@ -511,8 +600,8 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     self.assertEqual(live["results"][0]["score"], .58)
                     center = live["results"][0]["box"]["center"]
                     self.assertEqual(len(center), 3)
-                    code, vector = post(base, "/v1/vector-search", q)
-                    self.assertEqual(code, 200, vector)
+                    self.assertEqual(post(base, "/v1/vector-search", q)[0], 404)
+                    vector = registry.vector_query(**q, export=False)
                     self.assertEqual(set(vector), set(live) - {"image_type", "image_base64", "bbox_base64"})
                     self.assertIs(vector["success"], False)
                     self.assertEqual(vector["matched_ids"], [])
@@ -549,7 +638,11 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     code, saved = post(base, "/v1/visual-search", dict(q, export=True))
                     self.assertEqual(code, 200, saved)
                     self.assertIs(saved["success"], True)
-                    self.assertIs(json.loads(Path(saved["result_json_path"]).read_text())["success"], True)
+                    self.assertEqual(json.loads(Path(saved["result_json_path"]).read_text()), saved)
+                    for field, key in (("image_base64", "rgb_path"), ("bbox_base64", "bbox_path")):
+                        self.assertEqual(saved[field], visual[field])
+                        self.assertEqual(base64.b64decode(saved[field], validate=True),
+                                         Path(saved["match"][key]).read_bytes())
                     miss = registry.valen_search("杯子", only_views=[[99, 0]], export=True)
                     self.assertIs(miss["success"], False)
                     self.assertIs(json.loads(Path(miss["result_json_path"]).read_text())["success"], False)

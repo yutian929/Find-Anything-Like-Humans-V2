@@ -1,5 +1,6 @@
 """Shared search result semantics and report writers."""
 
+import base64
 from datetime import datetime, timezone
 import json
 import logging
@@ -24,6 +25,24 @@ def search_success(kind: str, result: dict) -> bool:
         # Some backends include below-threshold candidates in results.
         return bool(result.get("matched_ids"))
     raise ValueError(f"Unknown search kind: {kind}")
+
+
+def encode_png(image) -> bytes:
+    import cv2
+
+    ok, png = cv2.imencode(".png", image)
+    if not ok:
+        raise RuntimeError("Cannot encode search image as PNG")
+    return png.tobytes()
+
+
+def search_image_fields(rgb_png: bytes | None, bbox_png: bytes | None = None) -> dict[str, str | None]:
+    """Return one full-resolution original and its optional marked counterpart."""
+    return {
+        "image_type": "rgb",
+        "image_base64": base64.b64encode(rgb_png).decode("ascii") if rgb_png is not None else None,
+        "bbox_base64": base64.b64encode(bbox_png).decode("ascii") if bbox_png is not None else None,
+    }
 
 
 def create_result_dir(output_root, kind, query):

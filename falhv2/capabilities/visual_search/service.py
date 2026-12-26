@@ -1,6 +1,7 @@
 """Valen presence, localization and paired-image verification for live frames and snapshots."""
 from __future__ import annotations
 
+from itertools import chain
 import math
 from pathlib import Path
 from typing import Any, Sequence
@@ -10,7 +11,9 @@ import numpy as np
 
 from falhv2.map_maintainer.object_map.store import ObjectMapStore
 from falhv2.map_maintainer.snapshot_map.store import SnapshotMapStore
-from falhv2.search_artifacts import create_result_dir, search_success, write_result, write_verification_pair
+from falhv2.search_artifacts import (
+    create_result_dir, encode_png, search_image_fields, search_success, write_result, write_verification_pair,
+)
 
 
 # A tie in a binary predicate counts as yes for both the full image and the pair.
@@ -201,12 +204,13 @@ def search_snapshots_in_db(
             "stale_views": stale,
             "pending_views": unvisited + stale,
             "batch_size": batch_size,
-            "status": "not_found_in_snapshots" if latest_group else "no_snapshots",
+            "status": "not_found_in_snapshots" if latest_group or history_group else "no_snapshots",
             "match": None,
             "matches": [],
             "checked": audit,
         }
 
+        rgb_png = bbox_png = None
         for status_label, group in (("found_latest", latest_group), ("found_historical", history_group)):
             matches = []
             evaluated = _evaluate_group(client, query, group, batch_size)
@@ -228,13 +232,17 @@ def search_snapshots_in_db(
                     c_box = cand_row["bbox_xyxy_px"]
                     c_xyz = estimate_3d_point_in_map(c_dir, c_box, c_meta)
                     c_files: dict[str, str] = {}
-                    if result_dir is not None and rank_idx == 0:
-                        rgb_bytes = (c_dir / "rgb.png").read_bytes()
-                        out_rgb = result_dir / "rgb.png"
-                        out_rgb.write_bytes(rgb_bytes)
-                        image = cv2.imdecode(np.frombuffer(rgb_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-                        views_saved = write_verification_pair(result_dir, verification_pair(image, c_box))
-                        c_files = {"rgb_path": str(out_rgb), **views_saved}
+                    if rank_idx == 0:
+                        # Read the pinned exposure before a concurrent refresh can replace it.
+                        rgb_png = (c_dir / "rgb.png").read_bytes()
+                        image = cv2.imdecode(np.frombuffer(rgb_png, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        marked, crop = verification_pair(image, c_box)
+                        bbox_png = encode_png(marked)
+                        if result_dir is not None:
+                            out_rgb = result_dir / "rgb.png"
+                            out_rgb.write_bytes(rgb_png)
+                            views_saved = write_verification_pair(result_dir, (bbox_png, crop))
+                            c_files = {"rgb_path": str(out_rgb), **views_saved}
                     all_hits.append({
                         **cand_row,
                         "map_xyz_m_estimate": c_xyz,
@@ -246,7 +254,14 @@ def search_snapshots_in_db(
                 result["match"] = all_hits[0]
                 result["matches"] = all_hits
                 break
+        else:
+            # Both passes missed. Respect only_views and choose by capture time, not view order.
+            newest = max(chain(latest_group, history_group),
+                         key=lambda item: item["meta"]["timestamp_ns"], default=None)
+            if newest is not None:
+                rgb_png = (newest["pinned_dir"] / "rgb.png").read_bytes()
 
+    result.update(search_image_fields(rgb_png, bbox_png))
     result["success"] = search_success("visual", result)
     if result_dir is not None:
         write_result(result_dir, result)

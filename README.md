@@ -39,7 +39,7 @@ Find-Anything-Like-Humans-V2/
 │   ├── config.py                    # 统一加载并校验总配置、四层配置和机器人配置
 │   ├── paths.py                     # 运行根目录、配置路径、models_dir 统一解析
 │   │
-│   ├── interfaces/search_api.py      # [L5] HTTP 服务与三项检索，默认 127.0.0.1:18767
+│   ├── interfaces/search_api.py      # [L5] HTTP 即时检索与快照检索，默认 127.0.0.1:18767
 │   ├── interfaces/patrol_api.py      # [L5] 锚点巡检与进度查询
 │   ├── agent/                       # 预留的决策接口
 │   │   └── base.py                  # AgentDecisionEngine 基类 & StubAgentDecisionEngine
@@ -249,7 +249,9 @@ curl -sS http://127.0.0.1:18767/v1/patrol-anchors \
 
 POST 等到整次巡检结束才返回。看 `success`、`status` 和已确认抓拍的数量 `refreshed`。执行中用上面的 GET 查询进度，服务重启后记录清空。**断线不会停止巡检，请先查状态，避免自动重发。** 同一运行目录的 CLI 或 HTTP 已在巡检时，再次执行返回 429。单次导航超时 `timeout_s` 和重试开关 `retry_aborted` 见[巡检接口说明](docs/falhv2/patrol_anchors.md#http-接口)。
 
-#### 三种检索
+#### 即时检索与快照检索
+
+L5 已关闭 `/v1/vector-search`，请求该路径返回 HTTP 404。命令行 `falhv2 vector-search` 和即时检索的 `fast` 模式仍可使用。
 
 双击机器人运行目录下的 `data/http_history/index.html` 可以查看最近 50 次 HTTP 检索。每次调用都按日期单独保存一个文件夹，打开其中的 `查看.html` 可以看到时间、请求参数、耗时、返回结果和响应中的图片。服务和设备重启后仍保留全部记录。文件说明和耗时口径见[调用历史](docs/falhv2/search_api.md#调用历史)。
 
@@ -258,19 +260,20 @@ curl -sS http://127.0.0.1:18767/health
 curl -sS http://127.0.0.1:18767/v1/instant-search -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","mode":"fast"}'
 curl -sS http://127.0.0.1:18767/v1/instant-search -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
 curl -sS http://127.0.0.1:18767/v1/visual-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯"}'
-curl -sS http://127.0.0.1:18767/v1/vector-search  -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3}'
 ```
 
-三种检索都由 L4 判断是否命中。命令行 JSON、HTTP 响应、Python 返回字典和新导出的 `result.json` 都有顶层布尔字段 `success`。正常完成时，`true` 表示命中，`false` 表示未命中。命令行退出码 0 或 HTTP 200 只说明请求执行完成。检索报错的 JSON 也会返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
+两种 HTTP 检索均由 L4 判断是否命中。命令行 JSON、HTTP 响应、Python 返回字典和新导出的 `result.json` 都有顶层布尔字段 `success`。正常完成时，`true` 表示命中，`false` 表示未命中。命令行退出码 0 或 HTTP 200 只说明请求执行完成。检索报错的 JSON 也会返回 `success: false`，请读取 `error`。即时检索命中后，使用三维坐标前还需检查 `results[0].presence.localized`。快照检索的历史命中也算成功。
 
 即时检索通过 `mode` 选择一种模式，每次请求只返回一份 JSON。省略 `mode` 等同于 `"accurate"`。两种模式都只看最新有效帧，最多返回一个目标。
 
 - `fast` 使用本机 L3 常驻的 YOLOE 和 SigLIP2 检测并匹配当前画面中的候选框。只返回相似度最高且严格超过 `threshold` 的框，默认阈值为 0.10。分数是余弦相似度。
 - `accurate` 第一次将原图交给 Valen，同时判断目标是否存在并预测目标框。存在概率达到 0.5 且框有效时，第二次将带彩虹框的整图和原图裁剪一起交给模型复核。复核概率达到 0.5 才命中。快照检索仍先批量筛选原图，再给通过的快照定位和复核。
 
-即时检索正常完成时，`image_base64` 始终返回本帧原图，`image_type` 固定为 `rgb`。命中时，`bbox_base64` 另含同一帧的标框图，未命中时为 `null`。两张图都采用全分辨率 PNG 的纯 Base64 编码。HTTP 默认保存调用历史，CLI 默认导出结果文件。关闭导出仍会收到图片，解码示例见[即时检索说明](docs/falhv2/search_api.md#即时检索)。
+即时检索和快照检索正常完成时都返回 `image_type`（固定为 `rgb`）、原图 `image_base64` 和标框图 `bbox_base64`。两张图均为全分辨率 PNG 的纯 Base64 编码。即时检索使用当前帧，快照检索使用排名第一的 `match` 对应帧。未命中时标框图为 `null`，快照检索返回实际检查过的最新一帧原图。没有可用快照时两张图均为 `null`。
 
-命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，仍返回带框图片。未命中时 `results` 为空。回放会话拒绝即时检索。
+HTTP 默认保存调用历史和响应中的图片。`export` 默认值为 `false`，设为 `true` 会在 `outputs/searches/` 下额外导出结果。CLI 默认导出。关闭导出仍会收到图片，解码示例见[两种检索的图片字段](docs/falhv2/search_api.md#两种检索的图片字段)。
+
+即时检索命中后从 `results[0].box.center` 读取地图系米制坐标。深度不可靠时该字段为 `null`，仍返回带框图片。未命中时 `results` 为空。回放会话拒绝即时检索。
 
 > 实例建图配置位于 `configs/L3_map_maintainer.yaml` 的 `object_map` 段。内部续建、模型和调试配置见 [物体地图维护接口](docs/falhv2/object_map_maintainer_interface.md)。
 

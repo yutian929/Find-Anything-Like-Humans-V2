@@ -1,12 +1,13 @@
 # FALHv2 检索 HTTP 接口
 
-L5 直接调用 L4。除下列三种检索和健康检查外，同一服务还提供[锚点巡检接口](patrol_anchors.md#http-接口)。`POST /v1/patrol-anchors` 默认只预览，显式传入 `"dry_run":false` 可驱动底盘。`GET /v1/patrol-anchors` 可查进度。服务不接受任意坐标导航、地图重置或通用工具调用。
+L5 直接调用 L4。除下列两种检索和健康检查外，同一服务还提供[锚点巡检接口](patrol_anchors.md#http-接口)。`POST /v1/patrol-anchors` 默认只预览，显式传入 `"dry_run":false` 可驱动底盘。`GET /v1/patrol-anchors` 可查进度。服务不接受任意坐标导航、地图重置或通用工具调用。
 
 | HTTP 方法和路径 | 命令行 | L4 方法 | 检索对象 | 需要的服务 |
 | --- | --- | --- | --- | --- |
 | `POST /v1/visual-search` | `falhv2 visual-search "杯子"` | `valen_search` | 锚点快照，先最新、再历史 | 快照库、Valen |
-| `POST /v1/vector-search` | `falhv2 vector-search "杯子"` | `vector_query` | 3D 实例地图的 SigLIP2 向量 | L3 向量接口 |
 | `POST /v1/instant-search` | `falhv2 instant-search "杯子"` | `instant_search` | 当前视野的一帧 RGB-D | 实时 L2，加上 Valen（默认）或本机 L3 向量服务（`fast`） |
+
+L5 不再注册 `/v1/vector-search`。GET 和 POST 均返回 HTTP 404，不调用检索后端，也不新增调用历史。已有历史记录仍可查看。命令行向量检索、L4 的 `vector_query` 和即时检索的 `fast` 模式保持可用。
 
 ## 启动与接入
 
@@ -32,7 +33,6 @@ curl -sS "$base/health"
 curl -sS "$base/v1/instant-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","mode":"fast","threshold":0.10}'
 curl -sS "$base/v1/instant-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","frame_timeout_s":2}'
 curl -sS "$base/v1/visual-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","only_views":[[0,1]]}'
-curl -sS "$base/v1/vector-search" -H 'Content-Type: application/json' -d '{"query":"蓝色马克杯","top_k":3,"threshold":0.1}'
 ```
 
 如需在受信任内网直连，在启动前将 `http.host` 改为机器人内网 IPv4，并在进程环境设置 `FALHV2_API_TOKEN`。非回环监听必须设置令牌。使用无空格的可打印 ASCII 随机字符串，勿写入仓库。设置后所有 POST 请求都需要 `Authorization: Bearer <token>`，`GET /health` 仍可匿名访问。服务本身使用明文 HTTP，跨网络请使用 SSH 隧道或带 HTTPS 的反向代理。
@@ -46,19 +46,17 @@ POST 使用 UTF-8 JSON 对象和 `Content-Type: application/json`，必须带 `C
 | 字段 | 可用接口 | 规则 |
 | --- | --- | --- |
 | `query` | 全部 | 必填。去掉首尾空白后 1 至 512 个字符 |
-| `export` | 全部 | 布尔值，HTTP 默认 false。设为 true 时额外将结果导出到服务端的 `outputs/searches/` 对应子目录。此参数不影响调用历史 |
+| `export` | 全部 | 布尔值，HTTP 默认 `false`。设为 `true` 时额外将结果导出到服务端的 `outputs/searches/` 对应子目录。两种设置都会返回可用图片并保存调用历史 |
 | `only_views` | visual | 可选的非负整数对数组，每对为站点索引与朝向索引。省略时检查全部已保存快照 |
 | `mode` | instant | 仅支持 `accurate`（默认）和 `fast`，使用小写字符串 |
 | `threshold` | instant 的 `fast` 模式 | 可选，范围为 -1 至 1，默认读 L4 的 `vector-search.default_threshold`（当前 0.10） |
 | `frame_timeout_s` | instant | 等待有效帧的秒数，大于 0 且不超过 30，默认 2。模型推理另计 |
-| `top_k`、`threshold` | vector | 省略数量上限时返回全部命中，显式上限为 1 至 100。分数须严格大于阈值，范围为 -1 至 1，默认 0.10 |
-| `use_templates`、`include_absent` | vector | 布尔值，默认 false。`include_candidates` 仅接受 false |
 
 ## 调用历史
 
 在机器人运行目录下双击 `data/http_history/index.html` 可以离线查看最近 50 条记录。点击某一行看详情，刷新页面可看到新记录。更早的记录仍在日期文件夹里。复制到其他电脑时，保留相对目录结构即可打开页面和图片。
 
-三个检索 POST 每次调用都按服务器本地日期单独保存一个文件夹，包括未命中、HTTP 4xx 和 5xx。文件夹名依次包含编号、时间、接口、查询词摘要和结果。是否启用 `export` 不影响留存。`GET /health`、其他路径、CLI 和直接调用 Python 方法不会产生记录。
+即时检索和快照检索的 POST 请求每次调用都按服务器本地日期单独保存一个文件夹，包括未命中、HTTP 4xx 和 5xx。文件夹名依次包含编号、时间、接口、查询词摘要和结果。是否启用 `export` 不影响留存。`GET /health`、其他路径、CLI 和直接调用 Python 方法不会产生记录。
 
 ```text
 data/http_history/
@@ -69,11 +67,11 @@ data/http_history/
         ├── meta.json       时间、接口、状态码、命中标志和耗时
         ├── request.json    请求参数
         ├── response.json   完整 HTTP 响应正文，保留图片的 Base64
-        ├── rgb.png         即时检索正常完成时的原图
-        └── bbox.png        即时检索命中时的标注图
+        ├── rgb.png         响应中的原图（有可用画面时）
+        └── bbox.png        同一帧的标框图（命中时）
 ```
 
-详情页用图片文件名代替很长的 Base64 字符串。即时检索未命中时，`bbox_base64` 仍为 `null`，文件夹中只有原图。其他检索的响应没有内嵌图片时，只生成页面和 JSON 文件。
+即时检索和快照检索的详情页都直接显示可用的图片，用图片文件名代替很长的 Base64 字符串。未命中时只保存可用的原图。没有可用快照或请求出错时，只生成页面和 JSON 文件。旧记录不会自动补图。
 
 也可以在机器人上激活 `falhv2` 环境后用命令行读取。列表默认显示 20 条摘要，省略响应正文。
 
@@ -90,11 +88,11 @@ falhv2 search-history --id 12
 | `request` | 客户端实际传入的接口参数，保留原始查询词，不补默认值。只保留接口支持的字段。未通过鉴权、无法解析或未读到有效 JSON 对象时为 `null` |
 | `http_status`、`success` | HTTP 状态码和检索命中标志。HTTP 200 也可能未命中 |
 | `elapsed_ms` | 从进入 POST 处理函数到完成响应 JSON 编码的毫秒数，包含读取请求体、参数校验、检索和可选导出，不含历史落盘及网络发送时间 |
-| `response` | 用 `--id` 读取的完整 HTTP 响应正文，包含即时检索的 `image_base64` 和 `bbox_base64`，错误时保留客户端收到的错误信息 |
+| `response` | 用 `--id` 读取的完整 HTTP 响应正文，包含两种检索的 `image_base64` 和 `bbox_base64`，错误时保留客户端收到的错误信息 |
 
 文件在发送响应前写入。写入失败时，服务在 `.run/api-serve.log` 中报错并照常返回检索结果。历史不保存请求头或鉴权令牌。没有新增对外读取历史的 HTTP 接口。
 
-服务重启、设备重启、地图切换和默认的 `bash falhv2.sh clear` 都保留历史文件夹。记录不会自动过期。即时检索同时保存完整响应和 PNG，请按相机数据的权限要求管理该目录，并留意磁盘空间。
+服务重启、设备重启、地图切换和默认的 `bash falhv2.sh clear` 都保留历史文件夹。记录不会自动过期。两种检索同时保存完整响应和可用的 PNG，请按相机数据的权限要求管理该目录，并留意磁盘空间。
 
 ## 即时检索模式
 
@@ -118,7 +116,7 @@ falhv2 search-history --id 12
 
 ## 如何读取结果
 
-L4 统一判断检索是否命中。三种检索的命令行 JSON、HTTP 响应、Python `CapabilityRegistry` 返回字典和新导出的 `result.json` 都包含顶层布尔字段 `success`。即时检索的 `fast` 和 `accurate` 使用同一规则。开启导出时可从 `result_json_path` 读取文件路径。已有文件不会自动更新。
+L4 统一判断检索是否命中。两种 HTTP 检索的响应、三种检索的命令行 JSON、Python `CapabilityRegistry` 返回字典和新导出的 `result.json` 都包含顶层布尔字段 `success`。即时检索的 `fast` 和 `accurate` 使用同一规则。开启导出时可从 `result_json_path` 读取文件路径。已有文件不会自动更新。
 
 先检查调用是否正常完成。命令行退出码 0 或 HTTP 200 时，`success: true` 表示命中目标，`success: false` 表示没有命中。检索接口的 HTTP 4xx、5xx 和命令行返回的错误 JSON 都有 `success: false`，请读取 `error`。Python 调用仍可能抛出参数或依赖异常，返回错误字典时也会带上 `success: false`。健康检查 `GET /health` 不含该字段。
 
@@ -126,22 +124,22 @@ L4 统一判断检索是否命中。三种检索的命令行 JSON、HTTP 响应�
 | --- | --- | --- |
 | `/v1/instant-search` | 当前帧有满足所选模式条件的目标，`results` 非空 | 使用三维坐标前还需确认 `results[0].presence.localized` 为 `true` |
 | `/v1/visual-search` | `status` 为 `found_latest` 或 `found_historical` | 历史命中仅表示曾拍到目标，不能据此判断它还在原处 |
-| `/v1/vector-search` | `matched_ids` 非空 | 仅有未超过阈值的候选时返回 `false` |
 
-### 即时检索
+### 两种检索的图片字段
 
-`fast` 和 `accurate` 正常完成时都在顶层返回本次检索的原图。检测到目标时还会返回同一帧的标框图。两张图都是全分辨率 PNG，使用标准 Base64 编码，不带 `data:image/png;base64,` 前缀。
+`instant-search`（`fast` 和 `accurate`）与 `visual-search` 正常完成时都返回下面三个顶层图片字段。即时检索使用当前帧，快照检索命中时使用 `match` 对应帧。两张图都是全分辨率 PNG，使用标准 Base64 编码，不带 `data:image/png;base64,` 前缀。
 
 | `success` | `image_type` | `image_base64` | `bbox_base64` |
 | --- | --- | --- | --- |
 | `true` | `rgb` | 无标注的原始彩色图 | 带最终命中框的整图，即使三维定位失败也返回 |
-| `false` | `rgb` | 无标注的原始彩色图 | `null`，包括无候选、分数未过阈值或复核未通过 |
+| `false` | `rgb` | 即时检索的当前帧，或快照检索实际检查过的最新一帧 | `null` |
+| `false` 且 `status=no_snapshots` | `rgb` | `null` | `null` |
 
-旧版客户端若要保持命中时显示标框图、未命中时显示原图的效果，改用 `result.get("bbox_base64") or result["image_base64"]`。判断是否命中请读 `success`，`image_type` 现在固定为 `rgb`。
+客户端可用 `result.get("bbox_base64") or result.get("image_base64")` 优先显示标框图，二者都为空时跳过图片显示。判断是否命中请读 `success`，`image_type` 固定为 `rgb`。
 
-HTTP 的 `export: false`、CLI 的 `--no-export` 和 Python 的 `export=False` 仅关闭文件导出。开启导出时 `result.json` 也包含上述字段。取帧失败、服务忙或其他请求错误时没有图片字段，请先检查 HTTP 状态码或 `status`。
+HTTP 默认 `"export": false`，例如 `{"query":"床"}` 即可取图并在 `data/http_history/` 查看本次调用。传 `{"query":"床","export":true}` 还会在 `outputs/searches/` 下另存一份含上述字段的 `result.json`，命中时另存图片。CLI 的 `--no-export` 和 Python 的 `export=False` 同样只关闭额外导出。取帧失败、服务忙或其他请求错误时没有图片字段，请先检查 HTTP 状态码或 `status`。
 
-以下 Python 示例将原图和可用的标框图保存到调用方本机。直接调用 `CapabilityRegistry.instant_search`、解析命令行 JSON 或读取 `result.json` 后，也可以按相同方式解码。
+以下 Python 示例将可用的原图和标框图保存到调用方本机。快照检索只需将请求路径改为 `/v1/visual-search` 并移除 `mode` 参数。Python 返回字典、命令行 JSON 和 `result.json` 可按相同方式解码。
 
 ```python
 import base64
@@ -153,10 +151,13 @@ response = requests.post("http://127.0.0.1:18767/v1/instant-search",
                          json={"query": "蓝色马克杯", "mode": "fast"}, timeout=60)
 response.raise_for_status()
 result = response.json()
-Path("rgb.png").write_bytes(base64.b64decode(result["image_base64"], validate=True))
+if result["image_base64"] is not None:
+    Path("rgb.png").write_bytes(base64.b64decode(result["image_base64"], validate=True))
 if result["bbox_base64"] is not None:
     Path("bbox.png").write_bytes(base64.b64decode(result["bbox_base64"], validate=True))
 ```
+
+### 即时检索
 
 下例展示 `accurate` 命中时的字段。数值仅用于说明，图片数据已截短。
 
@@ -205,7 +206,9 @@ if result["bbox_base64"] is not None:
 4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`fast` 的 `presence.evidence` 为 `siglip2_frame`，`score` 和 `raw_score` 为相似度，不含 Valen 概率字段。以下仅适用于 `accurate`。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
 5. 命中且开启导出时，可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。其中 `rgb.jpg` 是原图的 JPEG 版本，`bbox.png` 与 `bbox_base64` 解码得到的 PNG 完全一致。未命中时只写 `result.json`，可从 `image_base64` 取出原图。
 
-### 向量检索
+### 本机向量检索（CLI 和 L3）
+
+命令行向量检索以 `matched_ids` 非空为命中条件。
 
 项目的 L3 配置启用 `semantic_search.complete_search`、`general_search` 和 `bilingual_check`，L4 将 `default_top_k` 设为空。默认对所有可用实例评分，按 `score > threshold` 筛选，再按分数降序、ID 升序返回。无命中时 `matched_ids` 与 `results` 均为空。分数是排序依据，不能解释成概率。返回的 `box.center` 是地图坐标系中的实例框中心，单位为米。
 
@@ -213,7 +216,7 @@ if result["bbox_base64"] is not None:
 {"query":"椅子","threshold":0.10,"export":false}
 ```
 
-上例可用于 `POST /v1/vector-search` 或直接调用 L3 的 `POST /v1/vector_query`。按需传入 `top_k` 限制命中数量。L3 的 `POST /api/query` 使用 `text`、`top`。低层 Python 函数 `rank_text` 保留阈值前的排序供调试。Viser 默认只列出命中，勾选显示未命中分数可复核全部实例。
+上例用于本机 L3 的 `POST /v1/vector_query`。按需传入 `top_k` 限制命中数量。L3 的 `POST /api/query` 使用 `text`、`top`。低层 Python 函数 `rank_text` 保留阈值前的排序供调试。Viser 默认只列出命中，勾选显示未命中分数可复核全部实例。
 
 单模型 ViT-B-16-SigLIP2-256 地图默认用整句查询。先结合多视角分数和类别词向量，再用相似物体、邻近框及观测历史检查结果。若完成实例核验，`method` 为 `multiview_set_consistency`，`prior_score` 表示该实例修正前的分数，`adjustments` 可查看各项变动。缺少可用证据时保留前一阶段的结果和方法名。已有的离线词库为 `semantics/labels_b256.npz`。普通查询不执行按物品或颜色分区的规则。
 
@@ -241,7 +244,9 @@ L3 两个接口均支持布尔参数 `use_relations`，默认为 `false`。例�
 
 结果的 `checked` 逐帧记录第一步的 `image_present` 和第三步的 `present`。跳过的步骤对应字段为 `null`，只有通过复核的帧才有 `matched=true`。先查最新快照，均未命中时再查历史快照。同一轮按复核概率降序排列，同分时按框置信度降序排列。
 
-开启导出后，首个命中的 `rgb.png`、`bbox.png` 和 `crop.png` 分别保存原图、彩虹框整图和未画框的裁图。后两张对应复核请求中 JPEG 编码前的输入。
+命中最新或历史快照时，顶层的 `image_base64` 和 `bbox_base64` 对应排名第一的 `match`（即 `matches[0]`）。`matches` 和 `checked` 内不重复存放图片。未命中时，返回本次检查过的快照中 `timestamp_ns` 最大的原图，遵守 `only_views` 的视角限制。没有可用快照时两张图都为 `null`。
+
+开启导出后，结果额外写入 `outputs/searches/visual/` 下的本次检索目录。命中时的 `rgb.png` 和 `bbox.png` 与响应中两张图解码得到的文件一致，`crop.png` 是未画框的目标裁图。裁图仅随导出保存。
 
 `status` 为 `found_latest` 或 `found_historical` 时读取 `match.map_xyz_m_estimate`，深度不可靠时可能为 `null`。框中包含多个物体时，框中心的深度可能来自其他物体。`no_snapshots` 和 `not_found_in_snapshots` 均表示本次没有匹配。
 
@@ -256,7 +261,7 @@ falhv2 vector-search "蓝色马克杯" --top-k 3 --no-export
 
 CLI 默认导出，传 `--no-export` 关闭。检索正常执行但未命中时退出码为 0。检索后端报错、没有有效帧或发生回放冲突时以非零状态退出并打印错误 JSON。命令行语法错误仍由参数解析器报告。
 
-HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和 `accurate` 即时检索共用一个 Valen 请求名额。`fast` 即时检索和地图向量检索各有一个独立名额，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
+HTTP 正常检索均返回 200。失败时读取 JSON 的 `error`。400 表示参数或请求体有误，401 表示鉴权失败，404 表示路径不存在，405 表示检索应使用 POST，408 表示读取请求超时，413 表示正文过大，415 表示需使用 JSON。409 表示回放会话不支持即时检索。快照和 `accurate` 即时检索共用一个 Valen 请求名额。`fast` 即时检索有一个独立名额，忙时返回 429，可稍后重试。502 表示后端处理失败，503 表示缺少有效帧或依赖服务不可用，500 表示服务内部错误。
 
 ## 单尺度向量检索
 

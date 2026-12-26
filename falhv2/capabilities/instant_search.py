@@ -1,13 +1,12 @@
 """Single-exposure Valen or SigLIP2 search with same-frame depth projection."""
 from __future__ import annotations
 
-import base64
 from typing import Sequence
 
 import cv2
 
 from falhv2.robot_adapter.models import RGBDFrame
-from falhv2.search_artifacts import export_vector_result, search_success
+from falhv2.search_artifacts import encode_png, export_vector_result, search_image_fields, search_success
 from .raw_vision import diagnose_region_in_frame
 from .vector_search.service import query_frame
 from .visual_search.service import PREDICATE_THRESHOLD, evaluate_frame, project_box_center, verification_pair
@@ -55,20 +54,13 @@ def search_frame_fast(frame: RGBDFrame, query: str, config: dict, *, threshold: 
                          output_root=output_root, expected_xyz=expected_xyz)
 
 
-def _encode_png(image) -> bytes:
-    ok, png = cv2.imencode(".png", image)
-    if not ok:
-        raise RuntimeError("Cannot encode instant-search image as PNG")
-    return png.tobytes()
-
-
 def _frame_result(frame, image, query, match, *, score, method, threshold, eligible, scored, output_root, expected_xyz):
     rows = []
     bbox_png = crop = None
     if match is not None:
         box = match["bbox_xyxy_px"]
         marked, crop = verification_pair(image, box)
-        bbox_png = _encode_png(marked)
+        bbox_png = encode_png(marked)
         metadata = {
             "source": "live_frame",
             "frame_id": frame.frame_id,
@@ -96,9 +88,7 @@ def _frame_result(frame, image, query, match, *, score, method, threshold, eligi
         "scored_count": scored,
         "matched_ids": [row["id"] for row in rows],
         "results": rows,
-        "image_type": "rgb",
-        "image_base64": base64.b64encode(_encode_png(image)).decode("ascii"),
-        "bbox_base64": base64.b64encode(bbox_png).decode("ascii") if bbox_png is not None else None,
+        **search_image_fields(encode_png(image), bbox_png),
     }
     result["success"] = search_success("instant", result)
     if expected_xyz is not None:

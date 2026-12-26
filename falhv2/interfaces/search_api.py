@@ -1,4 +1,4 @@
-"""L5 HTTP interface for the three L4 searches and anchor patrol."""
+"""L5 HTTP interface for instant search, snapshot search and anchor patrol."""
 from __future__ import annotations
 
 import argparse
@@ -16,8 +16,6 @@ from .search_history import SearchCall
 _SEARCH_FIELDS = {
     "/v1/visual-search": {"query", "export", "only_views"},
     "/v1/instant-search": {"query", "export", "frame_timeout_s", "mode", "threshold"},
-    "/v1/vector-search": {"query", "export", "top_k", "threshold", "use_templates",
-                          "include_absent", "include_candidates"},
 }
 _POST_PATHS = set(_SEARCH_FIELDS) | {PATROL_PATH}
 _LOG = logging.getLogger(__name__)
@@ -32,18 +30,13 @@ def _arguments(path, data):
     data["query"] = query.strip()
     data["query"].encode("utf-8")  # Reject unpaired JSON surrogates before dispatch.
     data.setdefault("export", False)
-    for key in ("export", "use_templates", "include_absent", "include_candidates"):
-        if key in data and type(data[key]) is not bool:
-            raise ValueError(f"{key} must be a boolean")
-    if data.get("include_candidates"):
-        raise ValueError("include_candidates is not supported")
+    if type(data["export"]) is not bool:
+        raise ValueError("export must be a boolean")
     if path == "/v1/instant-search":
         if data.get("mode", "accurate") not in ("fast", "accurate"):
             raise ValueError("mode must be fast or accurate")
         if "threshold" in data and data.get("mode") != "fast":
             raise ValueError("instant-search threshold is only supported in fast mode")
-    if "top_k" in data and (type(data["top_k"]) is not int or not 1 <= data["top_k"] <= 100):
-        raise ValueError("top_k must be an integer in [1, 100]")
     if "threshold" in data and (type(data["threshold"]) not in (int, float) or not -1 <= data["threshold"] <= 1):
         raise ValueError("threshold must be a number in [-1, 1]")
     wait = data.get("frame_timeout_s", 2)
@@ -158,8 +151,6 @@ class SearchHandler(BaseHTTPRequestHandler):
         status = result.get("status")
         if status == "busy":
             return 429, {"error": "Search backend busy, retry later"}
-        if status == "object_map_offline":
-            return 503, {"status": status, "error": "Object map service unavailable"}
         if status == "error":
             return 502, {"status": status, "error": "Search backend failed"}
         code = {"replay_unavailable": 409, "frame_unavailable": 503}.get(status, 200)
@@ -179,7 +170,6 @@ def make_server(registry, host, port, *, token=""):
     server.searches = {
         "/v1/instant-search": (registry.instant_search, valen),
         "/v1/visual-search": (registry.valen_search, valen),
-        "/v1/vector-search": (registry.vector_query, Lock()),
     }
     return server
 
