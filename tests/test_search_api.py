@@ -364,13 +364,9 @@ class SimulatedBackend(BaseHTTPRequestHandler):
                     {"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .03},
                     {"name": "present", "type": "predicate", "probability": .54},
                 ]}
-            if [q["type"] for q in request["questions"]] == ["bbox"]:
-                return {"answers": [{"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .03}]}
             if [q["type"] for q in request["questions"]] == ["predicate"]:
                 name = request["questions"][0]["name"]
                 count = len(request["input"][0]["content"])
-                if name == "present" and count == 1:
-                    return {"answers": [{"name": "present", "type": "predicate", "probability": .54}]}
                 if name == "identity" and count == 2:
                     return {"answers": [{"name": "identity", "type": "predicate", "probability": .58}]}
             raise AssertionError("Unexpected Valen questions or image count")
@@ -392,8 +388,10 @@ class SearchIntegrationTests(IsolatedHistoryTests):
 
         registry = CapabilityRegistry()
         client = Mock(model="test")
-        client.locate_batch.side_effect = lambda images, _: [
-            {"bbox": [.25, .25, .75, .75], "bbox_confidence": .8} for image in images]
+
+        def predictions(*scores):
+            return [dict(image_present=p, bbox=[.25, .25, .75, .75], bbox_confidence=.8) for p in scores]
+
         with TemporaryDirectory() as tmp, patch.object(registry, "_get_valen_client", return_value=client), \
                 running(make_server(registry, "127.0.0.1", 0)) as base:
             registry.db_path = Path(tmp) / "object.db"
@@ -432,10 +430,13 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     self.assertNotIn("image_base64", row)
                     self.assertNotIn("bbox_base64", row)
 
-            client.presence_batch.return_value = [.9, .9]
+            client.presence_and_locate_batch.return_value = predictions(.99, .51)
             client.verify_pairs_batch.return_value = [.6, .95]
             hit = search()
             self.assertEqual([m["frame_id"] for m in hit["matches"]], [3, 4])
+            self.assertTrue(all(m["verification_performed"] for m in hit["matches"]))
+            self.assertEqual(hit["match"]["present"], .95)
+            client.verify_pairs_batch.assert_called_once()
             assert_hit(hit, 1, "last")
             found, = history_path().glob("*/00000001_*_命中")
             self.assertEqual(json.loads((found / "response.json").read_text()), hit)
@@ -443,13 +444,20 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                 self.assertEqual((found / name).read_bytes(), base64.b64decode(hit[field]))
                 self.assertIn(f'src="{name}"', (found / "查看.html").read_text())
 
-            client.presence_batch.side_effect = [[.1, .1], [.8, .1]]
-            client.verify_pairs_batch.return_value = [.9]
+            # If every latest candidate loses or ties in verification, start a fresh history pass.
+            client.reset_mock()
+            client.presence_and_locate_batch.side_effect = [predictions(.9, .8), predictions(.51, .5)]
+            client.verify_pairs_batch.return_value = [.5, .49]
             historical = search()
             self.assertEqual(historical["status"], "found_historical")
             assert_hit(historical, 0, "first")
+            self.assertEqual([row["matched"] for row in historical["checked"]], [False, False, True, False])
+            self.assertEqual([row["verification_performed"] for row in historical["checked"]],
+                             [True, True, False, False])
+            self.assertEqual(historical["match"]["present"], .51)
+            client.verify_pairs_batch.assert_called_once()
 
-            client.presence_batch.side_effect = lambda images, _: [.1] * len(images)
+            client.presence_and_locate_batch.side_effect = lambda images, _: predictions(*([.1] * len(images)))
             for views, station in [(None, 0), ([[1, 0]], 1)]:
                 miss = search(views)
                 self.assertEqual(miss["status"], "not_found_in_snapshots")
@@ -464,6 +472,16 @@ class SearchIntegrationTests(IsolatedHistoryTests):
             self.assertEqual(empty["status"], "no_snapshots")
             self.assertIsNone(empty["image_base64"])
             self.assertIsNone(empty["bbox_base64"])
+
+            client.reset_mock()
+            client.presence_and_locate_batch.side_effect = [predictions(.5001)]
+            single = search([[0, 0]])
+            self.assertEqual(single["status"], "found_latest")
+            self.assertFalse(single["match"]["verification_performed"])
+            self.assertEqual(single["match"]["present"], .5001)
+            assert_hit(single, 0, "last")
+            client.presence_and_locate_batch.assert_called_once()
+            client.verify_pairs_batch.assert_not_called()
 
     def test_fast_search_through_both_http_servers_uses_only_the_requested_frame(self):
         import cv2
@@ -623,7 +641,8 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     self.assertNotIn("predicate_min", visual)
                     self.assertNotIn("bbox_min", visual)
                     self.assertEqual(visual["match"]["image_present"], .54)
-                    self.assertEqual(visual["match"]["present"], .58)
+                    self.assertEqual(visual["match"]["present"], .54)
+                    self.assertIs(visual["match"]["verification_performed"], False)
                     self.assertTrue(visual["match"]["matched"])
                     self.assertEqual(visual["match"]["bbox_confidence"], .03)
                     for key in ("image_present", "bbox_confidence", "bbox_xyxy_px"):

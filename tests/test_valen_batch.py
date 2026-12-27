@@ -1,4 +1,4 @@
-"""Check snapshot filtering, localization and paired-image verification in independent batches."""
+"""Check joint snapshot predictions and verification across all batches in a pass."""
 from __future__ import annotations
 
 import base64
@@ -27,9 +27,8 @@ class BatchClient(HttpValenClient):
     def decisions_batch(self, jobs):
         self.batches.append(jobs)
         if jobs[0][1][0]["name"] == "present":
-            return [{"present": {"probability": .1 if image[0, 0, 0] == 1 else .7}} for image, _ in jobs]
-        if jobs[0][1][0]["type"] == "bbox":
-            return [{"region": {"bbox": [.25, .25, .75, .75], "confidence": .02}} for _ in jobs]
+            return [{"present": {"probability": .1 if image[0, 0, 0] == 1 else .7},
+                     "region": {"bbox": [.25, .25, .75, .75], "confidence": .02}} for image, _ in jobs]
         return [{"identity": {"probability": .6 if i == 0 else .2}} for i in range(len(jobs))]
 
 
@@ -92,27 +91,28 @@ class ValenBatchTests(unittest.TestCase):
                 })
             client = BatchClient()
             rows = _evaluate_group(client, "蓝色杯子", items, batch_size=4)
-        self.assertEqual([len(b) for b in client.batches], [4, 3, 3, 1, 1, 1])
-        self.assertEqual([b[0][1][0]["name"] for b in client.batches], ["present", "region", "identity"] * 2)
-        for b in client.batches[::3]:
-            for _, questions in b:
-                self.assertEqual(questions, [{"name": "present", "type": "predicate",
-                                              "instructions": "图中有「蓝色杯子」。"}])
-        self.assertEqual([int(img[0, 0, 0]) for img, _ in client.batches[1]], [0, 2, 3])
-        for locations, reviews in zip(client.batches[1::3], client.batches[2::3]):
-            for (image, locate), ((marked, crop), verify) in zip(locations, reviews):
-                self.assertEqual([q["type"] for q in locate], ["bbox"])
-                self.assertEqual([q["type"] for q in verify], ["predicate"])
-                self.assertIn("蓝色杯子", verify[0]["instructions"])
-                np.testing.assert_array_equal(marked, _rainbow_box(image, [12, 8, 36, 24]))
-                np.testing.assert_array_equal(crop, image[8:24, 12:36])
+        self.assertEqual([len(b) for b in client.batches], [4, 1, 4])
+        frames = client.batches[0] + client.batches[1]
+        for image, questions in frames:
+            self.assertEqual(questions, [
+                {"name": "present", "type": "predicate", "instructions": "图中有「蓝色杯子」。"},
+                {"name": "region", "type": "bbox", "image": 0,
+                 "instructions": "Locate the object described in this request: 蓝色杯子"},
+            ])
+        for idx, ((marked, crop), verify) in zip([0, 2, 3, 4], client.batches[2], strict=True):
+            image = frames[idx][0]
+            self.assertEqual([q["name"] for q in verify], ["identity"])
+            self.assertIn("蓝色杯子", verify[0]["instructions"])
+            np.testing.assert_array_equal(marked, _rainbow_box(image, [12, 8, 36, 24]))
+            np.testing.assert_array_equal(crop, image[8:24, 12:36])
         self.assertEqual([row["station_index"] for row in rows], [0, 1, 2, 3, 4])
-        self.assertEqual([row["matched"] for row in rows], [True, False, False, False, True])
-        self.assertEqual([row["present"] for row in rows], [.6, None, .2, .2, .6])
+        self.assertEqual([row["matched"] for row in rows], [True, False, False, False, False])
+        self.assertEqual([row["present"] for row in rows], [.6, None, .2, .2, .2])
+        self.assertEqual([row["verification_performed"] for row in rows], [True, False, True, True, True])
         self.assertEqual(rows[1]["image_present"], .1)
         self.assertIsNone(rows[1]["bbox"])
 
-    def test_absent_skips_both_later_steps(self):
+    def test_absent_ignores_predicted_box_and_skips_verification(self):
         client = BatchClient()
         item = {"slot": "last", "view": dict(station_index=1, yaw_index=0, status="fresh"),
                 "meta": dict(frame_id=1, timestamp_ns=1, visit_id=1, simulated=True)}
@@ -122,20 +122,42 @@ class ValenBatchTests(unittest.TestCase):
         self.assertFalse(row["matched"])
         self.assertIsNone(row["bbox_xyxy_px"])
         self.assertIsNone(row["present"])
+        self.assertFalse(row["verification_performed"])
 
-    def test_empty_box_skips_only_its_own_predicate(self):
+    def test_one_valid_candidate_across_batches_skips_verification(self):
         client = BatchClient()
         items = [{"slot": "last", "view": dict(station_index=i, yaw_index=0, status="fresh"),
-                  "meta": dict(frame_id=i, timestamp_ns=i, visit_id=i, simulated=True)} for i in range(3)]
-        valid = {"bbox": [0, 0, 1, 1], "bbox_confidence": 0.1}
-        empty = {"bbox": [.23, .1, .23, .9], "bbox_confidence": 1.0}
-        with patch.object(client, "locate_batch", return_value=[valid, empty, valid]), patch(
+                  "meta": dict(frame_id=i, timestamp_ns=i, visit_id=i, simulated=True)} for i in range(5)]
+        valid = dict(image_present=.50001, bbox=[0, 0, 1, 1], bbox_confidence=0.)
+        tie = dict(valid, image_present=.5)
+        empty = dict(valid, image_present=.99, bbox=[.23, .1, .23, .9])
+        absent = dict(valid, image_present=.01)
+        missing = dict(valid, image_present=.99, bbox=None)
+        with patch.object(client, "presence_and_locate_batch", side_effect=[[valid, tie], [empty, absent], [missing]]), patch(
             "falhv2.capabilities.visual_search.service._read_image", return_value=np.zeros((32, 48, 3), np.uint8)
         ):
-            rows = _evaluate_group(client, "牛奶", items, batch_size=4)
-        self.assertEqual([len(batch) for batch in client.batches], [3, 2])
-        self.assertEqual([row["present"] for row in rows], [.6, None, .2])
-        self.assertEqual([row["matched"] for row in rows], [True, False, False])
+            rows = _evaluate_group(client, "牛奶", items, batch_size=2)
+        self.assertEqual(client.batches, [])
+        self.assertEqual([row["present"] for row in rows], [.50001, None, None, None, None])
+        self.assertEqual([row["matched"] for row in rows], [True, False, False, False, False])
+        self.assertFalse(any(row["verification_performed"] for row in rows))
+        self.assertEqual(rows[0]["bbox_xyxy_px"], [0, 0, 48, 32])
+        self.assertTrue(all(row["bbox_xyxy_px"] is None for row in rows[1:]))
+
+    def test_verify_all_cross_batch_candidates_even_for_single_item_batches(self):
+        items = [{"slot": "last", "view": dict(station_index=i, yaw_index=0, status="fresh"),
+                  "meta": dict(frame_id=i, timestamp_ns=i, visit_id=i, simulated=True)} for i in range(5)]
+        for batch_size in (1, 2, 4):
+            client = BatchClient()
+            with self.subTest(batch_size=batch_size), patch(
+                "falhv2.capabilities.visual_search.service._read_image", return_value=np.zeros((32, 48, 3), np.uint8)
+            ):
+                rows = _evaluate_group(client, "牛奶", items, batch_size=batch_size)
+                reviews = [b for b in client.batches if b[0][1][0]["name"] == "identity"]
+                self.assertEqual(sum(map(len, reviews)), len(items))
+                self.assertTrue(all(1 <= len(b) <= batch_size for b in client.batches))
+                self.assertTrue(all(row["verification_performed"] for row in rows))
+                self.assertTrue(rows[-1]["matched"])
 
     def test_live_presence_and_location_share_one_image_and_one_request(self):
         from falhv2.capabilities.visual_search.service import evaluate_frame

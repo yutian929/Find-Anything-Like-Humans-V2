@@ -103,16 +103,25 @@ class _BaseValenMixin:
         return self._predicate_batch(images_bgr, "present", self._presence_prompt(target))
 
     def presence_and_locate(self, image_bgr: Any, target: str) -> dict[str, Any]:
-        """Share one image and one Decisions state between the two original questions."""
+        answer, = self.presence_and_locate_batch([image_bgr], target)
+        return answer
+
+    def presence_and_locate_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
+        """Share one image between both questions, with an independent state per frame."""
         questions = [
             {"name": "present", "type": "predicate", "instructions": self._presence_prompt(target)},
             self._region_question(target),
         ]
-        answers, = self.decisions_batch([(image_bgr, questions)])
-        probability = _bounded(answers["present"]["probability"])
-        if answers["region"].get("bbox") in (None, []):
-            return {"image_present": probability, "bbox": None, "bbox_confidence": None}
-        return {"image_present": probability, **self._region_answer(answers)}
+        jobs = [(image, questions) for image in images_bgr]
+        rows = []
+        for answers in self.decisions_batch(jobs):
+            probability = _bounded(answers["present"]["probability"])
+            if answers["region"].get("bbox") in (None, []):
+                region = {"bbox": None, "bbox_confidence": None}
+            else:
+                region = self._region_answer(answers)
+            rows.append({"image_present": probability, **region})
+        return rows
 
     def locate_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
         questions = [self._region_question(target)]

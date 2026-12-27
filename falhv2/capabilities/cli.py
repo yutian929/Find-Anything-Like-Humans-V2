@@ -83,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     patrol.add_argument("--no-retry", dest="retry_aborted", action="store_false",
                         help="Disable the single retry 1 second after an aborted patrol or return goal")
 
-    p_valen = sub.add_parser("valen-search", help="Check presence, locate and verify each marked snapshot and crop together")
+    p_valen = sub.add_parser("valen-search", help="Predict presence and boxes together, verifying only multiple candidates")
     p_instant = sub.add_parser("instant-search", help="Search one fresh L2 RGB-D frame")
     p_instant.add_argument("--mode", choices=("accurate", "fast"), default="accurate",
                            help="Single-pass Valen presence and localization (default) or SigLIP2 matching")

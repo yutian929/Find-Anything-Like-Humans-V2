@@ -1,7 +1,8 @@
-"""Single-pass live detection and three-stage snapshot search with Valen."""
+"""Single-pass live detection and conditional verification of snapshot matches."""
 from __future__ import annotations
 
-from itertools import chain
+from collections.abc import Iterable
+from itertools import chain, islice
 import math
 from pathlib import Path
 from typing import Any, Sequence
@@ -16,7 +17,7 @@ from falhv2.search_artifacts import (
 )
 
 
-# A tie in a binary predicate counts as yes for both the full image and the pair.
+# Only live accurate search accepts a tie. Snapshot predicates require a strict majority.
 PREDICATE_THRESHOLD = 0.5
 
 
@@ -110,40 +111,51 @@ def evaluate_frame(client: Any, target: str, image: np.ndarray) -> dict[str, Any
     return row
 
 
-def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[dict[str, Any]]:
-    """Evaluate one batch of BGR images in order, independent of their source."""
-    presence = client.presence_batch(images, target)
-    rows = [
-        {"image_present": p, "bbox": None, "bbox_confidence": None,
-         "bbox_xyxy_px": None, "present": None, "matched": False}
-        for p in presence
-    ]
-    positives = [(row, image) for row, image in zip(rows, images, strict=True)
-                 if row["image_present"] >= PREDICATE_THRESHOLD]
-    if not positives:
-        return rows
+def _snapshot_yes(probability: float) -> bool:
+    """Valen returns P(yes) for a two-way predicate. A tie is a miss."""
+    return probability > 1.0 - probability
 
-    regions = client.locate_batch([image for _, image in positives], target)
-    for (row, _), region in zip(positives, regions, strict=True):
-        row.update(region)
-    _verify_regions(client, target, positives)
+
+def _verify_regions(client: Any, target: str, candidates: list[tuple[dict, np.ndarray]]) -> None:
+    pairs = [verification_pair(image, row["bbox_xyxy_px"]) for row, image in candidates]
+    scores = client.verify_pairs_batch(pairs, target)
+    for (row, _), score in zip(candidates, scores, strict=True):
+        row.update(present=score, matched=_snapshot_yes(score), verification_performed=True)
+
+
+def evaluate_batch(client: Any, target: str, images: Iterable[np.ndarray], *,
+                   batch_size: int = 4) -> list[dict[str, Any]]:
+    """Evaluate a whole latest or historical pass while keeping image memory bounded."""
+    rows = []
+    pending = []
+    multiple = False
+    source = iter(images)
+    while batch := list(islice(source, batch_size)):
+        answers = client.presence_and_locate_batch(batch, target)
+        for image, answer in zip(batch, answers, strict=True):
+            probability = answer["image_present"]
+            yes = _snapshot_yes(probability)
+            bbox = answer.get("bbox") if yes else None
+            box = _pixel_box(image, bbox)
+            row = {
+                "image_present": probability, "bbox": bbox,
+                "bbox_confidence": answer.get("bbox_confidence") if yes else None,
+                "bbox_xyxy_px": box, "present": probability if box is not None else None,
+                "matched": box is not None, "verification_performed": False,
+            }
+            rows.append(row)
+            if box is not None:
+                pending.append((row, image))
+
+        # Keep the first hit until a second appears, even in a later batch. Once
+        # there are two, every candidate in this pass needs verification.
+        multiple = multiple or len(pending) > 1
+        if multiple and len(pending) >= batch_size:
+            _verify_regions(client, target, pending[:batch_size])
+            del pending[:batch_size]
+    if multiple and pending:
+        _verify_regions(client, target, pending)
     return rows
-
-
-def _verify_regions(client: Any, target: str, positives: list[tuple[dict, np.ndarray]]) -> None:
-    candidates, pairs = [], []
-    for row, image in positives:
-        box = _pixel_box(image, row["bbox"])
-        if box is None:
-            continue
-        row["bbox_xyxy_px"] = box
-        pairs.append(verification_pair(image, box))
-        candidates.append(row)
-    if pairs:
-        scores = client.verify_pairs_batch(pairs, target)
-        for row, score in zip(candidates, scores, strict=True):
-            row["present"] = score
-            row["matched"] = score >= PREDICATE_THRESHOLD
 
 
 def _snapshot_row(item: dict[str, Any], evaluation: dict[str, Any]) -> dict[str, Any]:
@@ -164,13 +176,9 @@ def _snapshot_row(item: dict[str, Any], evaluation: dict[str, Any]) -> dict[str,
 
 def _evaluate_group(client: Any, target: str, group: list[dict[str, Any]],
                     batch_size: int) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for offset in range(0, len(group), batch_size):
-        items = group[offset:offset + batch_size]
-        images = [_read_image(item) for item in items]
-        evaluations = evaluate_batch(client, target, images)
-        rows.extend(_snapshot_row(item, row) for item, row in zip(items, evaluations, strict=True))
-    return rows
+    images = (_read_image(item) for item in group)
+    evaluations = evaluate_batch(client, target, images, batch_size=batch_size)
+    return [_snapshot_row(item, row) for item, row in zip(group, evaluations, strict=True)]
 
 
 def search_snapshots_in_db(

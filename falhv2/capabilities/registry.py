@@ -42,7 +42,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "valen_search",
-            "description": "Check target presence in snapshots, locate it, then verify each marked scene and crop together. Return ranked views and 3D map coordinate estimates.",
+            "description": "Predict presence and boxes jointly for each snapshot. Accept one valid candidate directly or verify all candidates if several qualify. Return ranked views and 3D map coordinate estimates.",
             "parameters": {
                 "type": "object",
                 "properties": {
