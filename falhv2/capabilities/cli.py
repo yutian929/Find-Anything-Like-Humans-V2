@@ -45,11 +45,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan = sub.add_parser("plan-anchors", help="Plan optimal anchor skeleton from current L2 grid and object.db boxes")
     p_plan.add_argument("--yaw-step-deg", type=float, default=None)
     p_plan.add_argument("--selection-time-limit-s", type=float, default=None)
-    p_plan.add_argument("--station-spacing-m", type=float, default=0.25,
-                        help="Coarse station spacing in metres, then local grid refinement (0 for full resolution)")
+    p_plan.add_argument("--station-spacing-m", type=float, default=None,
+                        help="Station sampling in metres (0 for full grid). Local refinement only in object mode.")
     p_plan.add_argument("--dry-run", action="store_true",
                         help="Preview without publishing or touching snapshots. Exports go to anchor_plan_preview.")
     p_plan.add_argument("--no-export", action="store_true", help="Skip only file exports. Use --dry-run to prevent publishing.")
+    p_plan.add_argument("--region-scan", type=Path, metavar="DIR",
+                        help="Offline convex hull planning from an archived scan only. Never connects or publishes.")
+    p_plan.add_argument("--output-dir", type=Path, help="New output directory for --region-scan")
 
     snap = sub.add_parser("snap", allow_abbrev=False,
                           help="Save a live RGB-D snapshot at the current base pose",
@@ -164,6 +167,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cmd = args.command
 
+    if cmd == "plan-anchors" and args.region_scan is not None:
+        from .anchor_planning.region_scan import run_scan
+        try:
+            config = load_config(args.config, select_maps=False, use_session=False)
+            result = run_scan(args.region_scan, config.l4["plan-anchors"],
+                              output_dir=args.output_dir, export=not args.no_export,
+                              station_spacing_m=args.station_spacing_m, yaw_step_deg=args.yaw_step_deg,
+                              selection_time_limit_s=args.selection_time_limit_s)
+        except (ValueError, RuntimeError, OSError, EOFError, KeyError, TypeError) as exc:
+            _print_json({"status": "error", "error": str(exc), "published": False})
+            return 1
+        _print_json(result)
+        return 0
+    if cmd == "plan-anchors" and args.output_dir is not None:
+        parser.error("--output-dir requires --region-scan")
+
     from falhv2.capabilities import OPENAI_TOOL_SCHEMAS, CapabilityRegistry, run_active_find
 
     if cmd == "tool-schemas":
@@ -211,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(
             toolkit.plan_anchors(
                 yaw_step_deg=args.yaw_step_deg,
-                station_spacing_m=args.station_spacing_m,
+                station_spacing_m=0.25 if args.station_spacing_m is None else args.station_spacing_m,
                 dry_run=args.dry_run,
                 selection_time_limit_s=args.selection_time_limit_s,
                 export_artifacts=not args.no_export,

@@ -48,6 +48,12 @@ ANCHOR_OBSERVATION_KEYS = (
     "min_distance_m", "max_distance_m", "min_in_frame_fraction",
     "min_visible_pixels", "min_observation_score",
 )
+REGION_KEYS = frozenset({
+    "station_spacing_m", "yaw_step_deg", "start_component_only", "max_link_gap_m",
+    "max_xy_span_m", "max_z_span_m", "frame_margin", "reference_size_m", "min_reference_px",
+    "min_visible_fraction", "min_visible_pixels", "member_pixels", "sample_width", "audit_width",
+    "min_visible_member_fraction", "score_weights", "detail_saturation",
+})
 L4_SUBKEYS = {
     "plan-anchors": frozenset({
         *ANCHOR_OBSERVATION_KEYS,
@@ -122,6 +128,43 @@ def _validate_anchor_thresholds(quality: dict[str, Any]) -> None:
             raise ValueError(f"L4.plan-anchors.{key} must be in (0, 1]")
     if quality["min_visible_pixels"] <= 0:
         raise ValueError("L4.plan-anchors.min_visible_pixels must be positive")
+
+
+def validate_region_settings(settings: dict[str, Any]) -> None:
+    prefix = "L4.plan-anchors.region_planning"
+    _mapping(settings, prefix)
+    _keys(settings, allowed=REGION_KEYS, required=REGION_KEYS, path=Path(prefix))
+    if type(settings["start_component_only"]) is not bool:
+        raise ValueError(f"{prefix}.start_component_only must be boolean")
+    weights = _mapping(settings["score_weights"], f"{prefix}.score_weights")
+    names = frozenset({"visibility", "members", "margin", "detail"})
+    _keys(weights, allowed=names, required=names, path=Path(f"{prefix}.score_weights"))
+    if (any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in weights.values())
+            or not 0 < sum(weights.values()) < math.inf):
+        raise ValueError(f"{prefix}.score_weights must be nonnegative with a finite positive sum")
+    for key in REGION_KEYS - {"start_component_only", "score_weights"}:
+        n = settings[key]
+        name = f"{prefix}.{key}"
+        if type(n) not in (int, float) or not math.isfinite(n):
+            raise ValueError(f"{name} must be finite")
+        if key in ("station_spacing_m", "max_link_gap_m", "frame_margin", "min_visible_member_fraction"):
+            if n < 0:
+                raise ValueError(f"{name} must be nonnegative")
+        else:
+            _positive_number(n, name)
+        if key in ("audit_width", "sample_width") and (type(n) is not int or not 8 <= n <= 4096):
+            raise ValueError(f"{name} must be an integer in [8, 4096]")
+    if settings["frame_margin"] >= 0.5:
+        raise ValueError(f"{prefix}.frame_margin must be below 0.5")
+    for key in ("min_visible_fraction", "min_visible_member_fraction"):
+        if settings[key] > 1:
+            raise ValueError(f"{prefix}.{key} must be at most 1")
+    if settings["detail_saturation"] < 1:
+        raise ValueError(f"{prefix}.detail_saturation must be at least 1")
+    if not 1 <= settings["yaw_step_deg"] <= 360:
+        raise ValueError(f"{prefix}.yaw_step_deg must be in [1, 360]")
+    if settings["audit_width"] < settings["sample_width"]:
+        raise ValueError(f"{prefix}.audit_width must be >= sample_width")
 
 
 def anchor_observation_quality(plan: dict[str, Any]) -> dict[str, float]:
@@ -254,8 +297,11 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
     for key in ("predicate_min", "bbox_min", "instant_predicate_min", "instant_bbox_min"):
         valen.pop(key, None)
     for name, required in L4_SUBKEYS.items():
-        _keys(_mapping(l4[name], f"L4.{name}"), allowed=required, required=required,
+        allowed = required | {"region_planning"} if name == "plan-anchors" else required
+        _keys(_mapping(l4[name], f"L4.{name}"), allowed=allowed, required=required,
               path=(root_path.parent / refs["L4"]).resolve())
+    if "region_planning" in l4["plan-anchors"]:
+        validate_region_settings(l4["plan-anchors"]["region_planning"])
     _validate_anchor_thresholds(l4["plan-anchors"])
     for name in ("visual-search", "vector-search"):
         _http_endpoint(l4[name]["endpoint"], f"L4.{name}.endpoint")

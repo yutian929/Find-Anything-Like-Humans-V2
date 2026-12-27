@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>三维区域与锚点 · FALHv2</title>
+<style>
+:root{color-scheme:dark;--bg:#09141e;--pane:#101e2b;--hair:#2a3c4a;--sub:#a2b5c4;--ink:#edf5fa;--teal:#55e6c2;--amber:#ffc35c;--rose:#ff8f86;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body,h1,h2,p{margin:0}body{background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums}
+button,select{font:inherit;background:#172837;border:1px solid #304657;border-radius:7px;color:inherit;padding:6px 12px;cursor:pointer}
+button:hover,select:hover{background:#253d50}button:disabled{opacity:.4;cursor:default}
+button.on{color:#071d22;background:var(--teal);border-color:transparent;font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+h1{font-size:20px;font-weight:630;letter-spacing:.02em}h2{font-size:15px;font-weight:600}
+header,.row,.tools,.stats,.legend,.buttons,.modes{display:flex;align-items:center;gap:9px}.row{justify-content:space-between}
+header{min-height:80px;padding:12px 22px;border-bottom:1px solid var(--hair);gap:16px}
+.logo{width:38px;height:40px;flex:none}.caption,small,.desc{font-size:12px;color:var(--sub)}
+.stats{margin-left:auto;gap:clamp(14px,2.1vw,38px);margin-right:15px}.stats b{font:600 22px/1.25 ui-monospace,monospace;display:block}
+.stats span{color:var(--sub);font-size:12px}.stats div:nth-child(2) b{color:var(--teal)}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(345px,28vw,420px);height:max(610px,calc(100dvh - 80px))}
+#left{display:grid;grid-template-rows:minmax(420px,1fr) auto auto;min-width:0}
+#stage{position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 45%,#182e40 0%,#0a1723 85%)}
+#space{display:block;width:100%;height:100%;position:absolute;touch-action:none;cursor:grab}#space:active{cursor:grabbing}
+.tools{position:absolute;left:16px;top:14px;flex-wrap:wrap;right:12px;pointer-events:none}.tools>*{pointer-events:auto}
+.tools button,.buttons button{font-size:13px;padding:6px 11px}.tools button{background:#0c1c2be8}
+.tools button:hover{background:#294556}.tools button.on{color:var(--teal);border-color:#439886}
+.tools #reset{margin-left:auto}.modes{gap:4px}
+.zoom{position:absolute;right:16px;bottom:40px;display:grid;gap:6px}.zoom button{background:#0b1a2be8;width:34px;height:34px;font:19px/1 system-ui;padding:0}
+#tip{display:none;pointer-events:none;position:absolute;background:#07121cf0;border-radius:6px;border:1px solid #415469;padding:6px 10px;font-size:12px}
+#hint{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:12px;color:#d2dee8;pointer-events:none;background:#091622cf;border-radius:6px;padding:4px 11px;white-space:nowrap}
+.legend{flex-wrap:wrap;background:#101f2c;border-block:1px solid var(--hair);padding:10px 17px;gap:9px 17px}
+.legend label{font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer}.legend input{margin:0;width:14px;height:14px;accent-color:var(--teal)}
+.legend span{margin-left:auto;color:var(--rose);font-size:12px}.legend .gold{accent-color:var(--amber)}
+#nav{padding:13px 18px 16px;display:grid;gap:11px;background:#0d1a26}
+.buttons{flex-wrap:wrap;gap:6px}.buttons .key{color:var(--sub);min-width:49px;font-size:13px}
+#stations .on,#angles .on{background:var(--amber);color:#221808}.buttons button{min-width:49px}.buttons button small{margin-left:7px;color:inherit;opacity:.8}
+#coords{margin-left:auto;font:12px ui-monospace,monospace;color:#c4d5e0}
+aside{min-width:0;background:var(--pane);border-left:1px solid var(--hair);overflow:auto;scrollbar-width:thin}
+section{padding:16px 19px;border-bottom:1px solid var(--hair)}
+#sensorBox{position:relative;margin:11px 0 9px;overflow:hidden;background:#0a1520;border:1px solid #385164;border-radius:8px}
+#sensor{width:100%;display:block;cursor:crosshair}
+#sensorText{display:none;position:absolute;inset:0;align-items:center;justify-content:center;font-size:13px;color:var(--sub)}
+#pick{font-size:13px;max-width:164px;padding:5px 9px}#targets{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+#targets button{padding:5px 10px;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 20px;margin-top:13px}.grid b{display:block;font:500 16px/1.3 ui-monospace,monospace;margin-top:2px}
+#detail{font-size:13px;color:#c4d4dd;margin-top:10px}
+#objectIds{font:12px/1.8 ui-monospace,monospace;margin-top:7px;overflow-wrap:anywhere;color:var(--sub)}
+#objectIds b{color:var(--teal);font-weight:500}
+#regionGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:5px;margin-top:11px}
+#regionGrid button{font:12px ui-monospace,monospace;padding:8px 0}
+.missing{color:var(--rose);border-color:#714453;background:#342632}
+.chip{padding:3px 8px;font:12px/1.35 ui-monospace,monospace;border-radius:5px;color:var(--teal);background:#153c40}
+#cameraId{color:var(--amber);background:#433724}#regionBadge{margin-left:6px}.dim{color:var(--sub)}
+.tiny{padding:5px 8px;font-size:12px}
+dialog{width:min(660px,94vw);padding:20px 24px 24px;max-height:86dvh;background:var(--pane);color:var(--ink);border:1px solid var(--hair);border-radius:12px}
+dialog::backdrop{background:#030b13aa}dialog h2{margin-top:16px}dialog .row h2{margin-top:0}
+table{width:100%;text-align:left;border-collapse:collapse;margin:8px 0}td,th{padding:7px 3px;border-bottom:1px solid var(--hair);font-weight:400}th{color:var(--sub)}td:last-child{text-align:right}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#a7dccc;font-size:12px}
+@media(max-width:970px){header{flex-wrap:wrap;gap:12px;padding:12px 15px}.stats{gap:16px}.stats b{font-size:18px}.legend{gap:9px 12px}.tools{gap:5px;left:10px}.tools button{padding:6px 9px}#coords{width:100%;margin-left:55px}}
+@media(max-width:790px){
+main{display:block;height:auto}
+#left{grid-template-rows:clamp(400px,64vh,640px) auto auto}
+aside{border-left:0;border-top:1px solid var(--hair);overflow:visible}
+header{gap:9px}
+.stats{order:3;flex-basis:100%;justify-content:space-between;margin:3px 0 0}
+.logo{width:31px}
+h1{font-size:17px}
+#settings{margin-left:auto;font-size:12px;padding:7px}
+#hint{font-size:11px}
+.legend span{margin-left:0}
+#nav{padding:12px}
+.tools{top:10px}
+.tools button{font-size:12px;padding:6px 8px}
+#sensorBox{max-width:510px;margin-inline:auto}
+.caption{font-size:11px}
+}
+</style>
+<header>
+<svg class="logo" aria-hidden="true" viewBox="0 0 44 46" fill="none" stroke="#54e6c1" stroke-width="1.7" stroke-linejoin="round">
+<path d="m22 2 19 10v22L22 44 3 34V12Z M3 12l19 10 19-10M22 22v22"/>
+<path d="M12 17v12l10 5 10-5V17L22 12z" fill="#4cdab93d"/><path d="m22 22 10-5" stroke="#ffc35c" stroke-width="3"/>
+</svg>
+<div><h1>三维区域与锚点</h1><div id="source" class="caption"></div></div>
+<div class="stats" id="stats"></div>
+<button id="settings">参数与对照</button>
+</header>
+<main>
+<div id="left">
+<div id="stage">
+<canvas id="space" aria-label="可旋转的三维凸包、机器人站位与相机视锥"></canvas>
+<div class="tools"><div class="modes"><button id="orbit" class="on">三维</button><button id="top">俯视</button></div>
+<button id="all">全图</button><button id="focus">聚焦区域</button><button id="reset">复位</button></div>
+<div class="zoom"><button id="plus" aria-label="放大">＋</button><button id="minus" aria-label="缩小">−</button></div>
+<div id="hint">拖动旋转 · 右键平移 · 滚轮缩放 · 点击凸包或站位</div><div id="tip"></div>
+</div>
+<div class="legend">
+<label><input type="checkbox" id="hulls" checked>三维凸包</label>
+<label><input type="checkbox" id="boxes">物体框</label>
+<label><input type="checkbox" id="safe" checked>安全区</label>
+<label><input type="checkbox" class="gold" id="places" checked>站位与朝向</label>
+<label><input type="checkbox" class="gold" id="cones" checked>相机视野</label>
+<label><input type="checkbox" id="labels" checked>编号</label>
+<span>虚线 · 未覆盖</span>
+</div>
+<div id="nav"><div class="buttons" id="stations"></div><div class="buttons" id="angles"></div></div>
+</div>
+<aside>
+<section>
+<div class="row"><h2>相机投影</h2><span id="cameraId" class="chip"></span></div>
+<div id="sensorBox"><canvas id="sensor" aria-label="按标定模拟的相机画面"></canvas><div id="sensorText">此区域暂无合格视角</div></div>
+<div class="row"><span id="lens" class="desc"></span><span class="desc">几何模拟</span></div>
+<div id="targets"></div>
+</section>
+<section>
+<div class="row"><h2>区域详情<span id="regionBadge" class="chip"></span></h2><select id="pick" aria-label="选择区域"></select></div>
+<div class="grid" id="metrics"></div>
+<p id="detail"></p>
+<div id="objectIds"></div>
+</section>
+<section>
+<div class="row"><h2>区域索引</h2><button class="tiny" id="gaps">只看未覆盖</button></div>
+<div id="regionGrid"></div>
+</section>
+</aside>
+</main>
+<dialog id="dialog">
+<div class="row"><h2>规划参数与对照</h2><button id="close">关闭</button></div>
+<div id="comparison"></div>
+<h2>本次运行参数</h2><div id="config"></div>
+<details><summary>完整参数与来源</summary><pre id="raw"></pre></details>
+</dialog>
+<script>
+"use strict";
+const D=__REGION_DATA__;
+const el=id=>document.getElementById(id), PI=Math.PI, rad=PI/180;
+const P=D.parameters,C=P.camera.camera,M=P.camera.mount,Q=P["plan-anchors"],K=Q.region_planning;
+const regions=D.regions, objects=D.objects, anchors=D.anchors, floor=D.floor;
+const plus=(a,b)=>a.map((v,i)=>v+b[i]), sub=(a,b)=>a.map((v,i)=>v-b[i]),mul=(a,s)=>a.map(v=>v*s);
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>Math.hypot(...a),unit=a=>mul(a,1/(norm(a)||1));
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const avg=pts=>mul(pts.reduce(plus,[0,0,0]),1/Math.max(1,pts.length));
+const bounds=pts=>[Math.min,Math.max].map(f=>[0,1,2].map(i=>pts.reduce((r,p)=>f(r,p[i]),pts[0][i])));
+const mid=pts=>avg(bounds(pts)),deg=y=>Number((y/rad).toFixed(1))+"°",pct=v=>(100*v).toFixed(1)+"%";
+const palette=["#64c6fe","#6bdfc3","#aeb2ff","#e9a8cd","#7fcefa","#b4d980","#c4a2fc","#6fd5e4"];
+const gold="#ffc35c",mint="#56f3c6",rose="#fa898a";
+const regionById=new Map(),ofObject=new Map();
+for(const [i,r] of regions.entries()){
+  r.color=r.covered?palette[i%palette.length]:rose;
+  r.center=mid(r.mesh.vertices);
+  regionById.set(r.id,r);
+  for(const id of r.object_ids) ofObject.set(id,r);
+}
+const views=anchors.flatMap((a,ai)=>a.observations.map(v=>({a,ai,v})));
+const home=[P.pose.x,P.pose.y,0];
+let current=0,chosen=null,isTop=false,onlyGaps=false,overview=false,focused=false;
+const active=()=>views[current],region=()=>regionById.get(chosen),interested=r=>active()?.v.region_ids.includes(r.id);
+const color=r=>!r.covered?rose:r.id===chosen?mint:interested(r)?gold:r.color;
+function make(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=text;return n}
+function button(root,title,fn,selected=false,cls=""){
+  const b=make("button",cls+(selected?" on":""),title);b.onclick=fn;
+  b.setAttribute("aria-pressed",String(selected));root.append(b);return b;
+}
+function table(root,rows){
+ const t=make("table");for(const row of rows){const tr=make("tr");row.forEach((k,i)=>tr.append(make(i?"td":"th","",k)));t.append(tr)}root.append(t);
+}
+el("source").textContent="FALHv2  /  "+D.source.captured.slice(0,19).replace("T"," ")+"  ·  离线";
+for(const [key,val] of [["物体框",objects.length],["已覆盖区域",D.covered_region_count+" / "+regions.length],["站位",anchors.length],["拍摄视角",views.length]]){
+ const n=make("div");n.append(make("b","",val),make("span","",key));el("stats").append(n)
+}
+const cmp=D.comparison;
+const rows=[[cmp.object_plan,"原逐物体方案"]];
+if(K.start_component_only)rows.push([cmp.object_plan_filtered,"原方案仅保留同一区"]);
+rows.push([cmp.region_plan,"区域方案"]);
+table(el("comparison"),[["方案","站位","照片","逐物体合格"],...rows.map(([s,n])=>[n,s.anchor_count,s.photo_count,s.strict_object_count+" / "+objects.length])]);
+el("comparison").append(make("p","desc","同一份地图按逐物体 AABB 规则复核。原方案使用全部安全区，采样间距 "+cmp.object_spacing_m+" m，底盘角步长 "+Q.yaw_step_deg+"°。"+(K.start_component_only?"第二行只剔除采集点连通区外的站位，未重新规划。":"")));
+el("comparison").append(make("p","desc","区域方案有 "+D.visible_member_count+" 个成员达到 "+K.member_pixels+" px² 可见面积。区域可见比例按成员轮廓并集计算，同簇前排遮挡后排仍可达 100%。几何模拟只考虑已建图的物体框，未验证识别率和通行路线。"));
+table(el("config"),[
+  ["站位间距 / 底盘角步长",K.station_spacing_m+" m / "+K.yaw_step_deg+"°"],
+  ["安全半径",D.statistics.clearance_m.toFixed(3)+" m"],
+  ["站位范围",K.start_component_only?"采集点同一安全连通区":"全部安全连通区"],
+  ["近邻框间距上限",K.max_link_gap_m+" m"],
+  ["平面跨度 / 中心高差",K.max_xy_span_m+" m / "+K.max_z_span_m+" m"],
+  ["光心至每个物体中心",Q.min_distance_m+"–"+Q.max_distance_m+" m"],
+  ["单边留白",pct(K.frame_margin)],
+  ["参考细节尺寸 / 最少像素",K.reference_size_m*100+" cm / "+K.min_reference_px+" px"],
+  ["簇可见比例 / 投影面积",pct(K.min_visible_fraction)+" / "+K.min_visible_pixels+" px²"],
+  ["单个成员面积 / 可见成员比例",K.member_pixels+" px² / "+pct(K.min_visible_member_fraction)],
+  ["候选 / 复核采样宽度",K.sample_width+" / "+K.audit_width],
+  ["相机高度 / 俯角",M.position_in_base_m[2].toFixed(3)+" m / "+M.pitch_deg.toFixed(2)+"°"],
+  ["视锥绘制深度",Q.max_distance_m+" m 起，延伸至最远目标顶点"],
+  ["栅格大小与分辨率",floor.width+" × "+floor.height+" · "+(floor.resolution*100).toFixed(1)+" cm"],
+  ["物体图版本",D.source.object_revision]
+]);
+el("config").append(make("p","desc","视锥实线为相机画幅，内侧虚线为有效范围。底盘虚线圆为转动安全半径。站位朝向相对地图 +X 轴逆时针计算，光轴另计安装偏角。"));
+el("raw").textContent=JSON.stringify({source:D.source,parameters:P,statistics:D.statistics},null,2);
+el("settings").onclick=()=>el("dialog").showModal();el("close").onclick=()=>el("dialog").close();
+const horizontal=Math.atan(C.cx/C.fx)+Math.atan((C.width-C.cx)/C.fx);
+const vertical=Math.atan(C.cy/C.fy)+Math.atan((C.height-C.cy)/C.fy);
+el("lens").textContent=C.width+" × "+C.height+"  ·  "+deg(horizontal)+" × "+deg(vertical);
+const select=el("pick");
+for(const r of regions){const o=make("option","",r.id+" · "+r.object_ids.length+" 个框");o.value=r.id;select.append(o)}
+const camera=el("sensor"), cx=camera.getContext("2d");
+camera.width=C.width;camera.height=C.height;
+function cameraXY(p,v){
+ const q=sub(p,v.optical_center),rot=v.optical_rotation;
+ const lens=k=>rot[0][k]*q[0]+rot[1][k]*q[1]+rot[2][k]*q[2];
+ return [C.fx*lens(0)/lens(2)+C.cx,C.fy*lens(1)/lens(2)+C.cy]
+}
+function rgba(hex,alpha){return "rgba("+[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)).join(",")+","+alpha+")"}
+function path(ctx,pts,close=true){
+ ctx.beginPath();pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));if(close)ctx.closePath()
+}
+function outline(points){
+ const pts=points.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ const half=arr=>{const out=[];for(const p of arr){while(out.length>1){const a=out[out.length-2],b=out[out.length-1];if((b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])>0)break;out.pop()}out.push(p)}return out.slice(0,-1)};
+ return half(pts).concat(half(pts.reverse()))
+}
+function drawSensor(){
+ const slot=active(),image=D.images[current],w=camera.width,h=camera.height;
+ cx.fillStyle="#091520";cx.fillRect(0,0,w,h);
+ el("sensorText").style.display=slot?"none":"flex";
+ el("cameraId").textContent=slot?"A"+(slot.ai+1)+" / "+deg(slot.v.yaw_rad):"—";
+ if(!image)return;
+ const v=slot.v,sw=w/image.width,sh=h/image.height;
+ // Per-object tones keep internal contours visible while preserving the region color.
+ const colors=objects.map((o,i)=>{
+   const r=ofObject.get(o.id),base=interested(r)?color(r):"#63809b";
+   return rgba(base,.45+.53*((i*13+5)%17)/16);
+ });
+ let n=0;
+ for(let i=0;i<image.runs.length;i+=2){
+    const id=image.runs[i],end=n+image.runs[i+1];
+    if(id<0){n=end;continue}
+    cx.fillStyle=colors[id];
+    while(n<end){const x=n%image.width,k=Math.min(end-n,image.width-x);
+      cx.fillRect(x*sw,Math.floor(n/image.width)*sh,k*sw,sh);n+=k}
+ }
+ cx.save();cx.strokeStyle="#e7edf29c";cx.lineWidth=1.6;cx.setLineDash([7,7]);
+ cx.strokeRect(K.frame_margin*w,K.frame_margin*h,(1-2*K.frame_margin)*w,(1-2*K.frame_margin)*h);cx.restore();
+ for(const id of v.region_ids.slice().sort((a,b)=>Number(a===chosen)-Number(b===chosen))){
+   const r=regionById.get(id),pts=outline(r.mesh.vertices.map(p=>cameraXY(p,v)));
+   path(cx,pts);cx.fillStyle=rgba(color(r),.09);cx.fill();cx.strokeStyle=color(r);cx.lineWidth=id===chosen?3.2:2;cx.stroke();
+   const x=Math.max(1,Math.min(w-65,Math.min(...pts.map(p=>p[0])))),y=Math.max(2,Math.min(h-29,Math.min(...pts.map(p=>p[1]))-28));
+   cx.fillStyle="#071423e6";cx.fillRect(x,y,61,28);cx.fillStyle=color(r);cx.font="bold 21px ui-monospace,monospace";cx.fillText(id,x+10,y+21)
+ }
+ cx.strokeStyle="#ffffff9c";cx.lineWidth=1.5;path(cx,[[C.cx-7,C.cy],[C.cx+7,C.cy]],false);cx.stroke();path(cx,[[C.cx,C.cy-7],[C.cx,C.cy+7]],false);cx.stroke();
+}
+
+
+const space=el("space"), ctx=space.getContext("2d");
+let W=0,H=0,F=0,right,up,eye,distance,az=-67*rad,elevation=41*rad,center=[0,0,.8],zoom=1,extent=1,pan=[0,0];
+let labels=[],hit=[],faceQueue=[];
+const [x0,y0]=floor.origin,cell=floor.resolution,x1=x0+floor.width*cell,y1=y0+floor.height*cell;
+const floorCorners=[[x0,y0,0],[x1,y0,0],[x1,y1,0],[x0,y1,0]];
+const modelPoints=regions.flatMap(r=>r.mesh.vertices).concat([home]);
+for(const a of anchors)modelPoints.push([...a.position,0],[...a.position,M.position_in_base_m[2]]);
+const sceneDiameter=norm(sub(...bounds(modelPoints)))+1.7*views.reduce((z,s)=>Math.max(z,s.v.frustum_depth_m),Q.max_distance_m);
+const projector=p=>{
+ const q=sub(p,center),depth=dot(q,eye),s=F/(isTop?distance:Math.max(.05,distance-depth));
+ return [W/2+pan[0]+s*dot(q,right),H/2+pan[1]-s*dot(q,up),depth];
+};
+function basis(){
+ eye=[Math.cos(az)*Math.cos(elevation),Math.sin(az)*Math.cos(elevation),Math.sin(elevation)];
+ right=[-Math.sin(az),Math.cos(az),0];up=cross(eye,right);
+ // Zoom the lens so the eye never enters the model. Top view is orthographic.
+ distance=sceneDiameter;F=distance*zoom/extent
+}
+function viewFit(pts){
+ if(!pts.length)pts=[home];
+ pan=[0,0];zoom=1;basis();center=mid(pts);
+ extent=pts.reduce((max,p)=>{
+   const q=sub(p,center);
+   const s=Math.max(Math.abs(dot(q,right))/Math.max(W*.5-45,80),Math.abs(dot(q,up))/Math.max(H*.5-66,80));
+   return Math.max(max,s/(isTop?1:1-dot(q,eye)/distance))
+ },1.45/Math.max(350,H));
+ draw()
+}
+function resetScene(wide=false,top=false){
+ overview=wide;focused=false;
+ isTop=wide||top;az=isTop?-PI/2:-67*rad;elevation=isTop?PI/2:41*rad;
+ const pts=regions.filter(r=>onlyGaps?!r.covered:r.covered).flatMap(r=>r.mesh.vertices);
+ for(const a of anchors)pts.push([...a.position,0],[...a.position,M.position_in_base_m[2]]);
+ viewFit(wide?floorCorners:pts.length?pts.concat([home]):modelPoints)
+}
+function focusScene(){
+ const r=region(),slot=active();if(!r)return;
+ focused=true;overview=false;
+ let pts=r.mesh.vertices.slice();
+ if(slot)pts=pts.concat([slot.v.optical_center,[...slot.a.position,0]]);
+ viewFit(pts)
+}
+function line(points,stroke,width=1,dash=[],close=false){
+ if(!points.length)return;
+ ctx.lineWidth=width;ctx.setLineDash(dash);ctx.strokeStyle=stroke;
+ path(ctx,points,close);ctx.stroke();ctx.setLineDash([])
+}
+function seg(a,b,c,w=1,dash=[]){line([projector(a),projector(b)],c,w,dash)}
+function poly(points,fill,stroke,width=1,dash=[]){
+ if(!points.length)return;
+ path(ctx,points);
+ if(fill){ctx.fillStyle=fill;ctx.fill()}
+ if(stroke)line(points,stroke,width,dash,true)
+}
+function poly3(pts,...options){poly(pts.map(projector),...options)}
+function dotAt(x,y,size,c,border=null,lw=1){
+ ctx.beginPath();ctx.arc(x,y,size,0,2*PI);ctx.fillStyle=c;ctx.fill();
+ if(border){ctx.lineWidth=lw;ctx.strokeStyle=border;ctx.stroke()}
+}
+const floorRuns=floor.runs_bottom_up, safeCells=new Set(),boundary=[];
+for(const [a,b,y,t] of floorRuns)if(t==="s")for(let x=a;x<b;x++)safeCells.add(y*floor.width+x);
+for(const index of safeCells){
+ const i=index%floor.width,j=Math.floor(index/floor.width);
+ const x=x0+i*cell,y=y0+j*cell;
+ for(const [dx,dy,p,q] of [[-1,0,[x,y],[x,y+cell]],[1,0,[x+cell,y],[x+cell,y+cell]],
+  [0,-1,[x,y],[x+cell,y]],[0,1,[x,y+cell],[x+cell,y+cell]]]){
+  if(i+dx<0||i+dx>=floor.width||!safeCells.has(index+dx+dy*floor.width))boundary.push([[...p,0],[...q,0]])
+ }
+}
+function ground(){
+ const safe=el("safe").checked;
+ // A small 3D window avoids projecting distant floor cells behind the eye.
+ // The orthographic map has no near plane and displays the whole saved grid.
+ const span=.65*distance;
+ const xl=isTop?x0:Math.max(x0,center[0]-span),xh=isTop?x1:Math.min(x1,center[0]+span);
+ const yl=isTop?y0:Math.max(y0,center[1]-span),yh=isTop?y1:Math.min(y1,center[1]+span);
+ for(const type of [".","s","#"]){
+   ctx.beginPath();
+   for(const [lo,hi,j,t] of floorRuns)if(t===type){
+    const y=y0+j*cell;if(y<yl||y>yh)continue;
+    const a=Math.max(xl,x0+lo*cell),b=Math.min(xh,x0+hi*cell);if(b<=a)continue;
+    const pts=[[a,y,0],[b,y,0],[b,y+cell,0],[a,y+cell,0]].map(projector);
+    ctx.moveTo(pts[0][0],pts[0][1]);for(let k=1;k<4;k++)ctx.lineTo(pts[k][0],pts[k][1]);ctx.closePath();
+   }
+   ctx.fillStyle=type==="#"?"#5e7284":type==="s"&&safe?"#174645":"#203346";ctx.fill()
+ }
+ const step=F/distance>23?.5:2;
+ for(let x=Math.ceil(xl/step)*step;x<=xh;x+=step)seg([x,yl,0],[x,yh,0],x%1?"#9bbecc17":"#9bbecc2a",.75);
+ for(let y=Math.ceil(yl/step)*step;y<=yh;y+=step)seg([xl,y,0],[xh,y,0],y%1?"#9bbecc17":"#9bbecc2a",.75);
+ if(safe)for(const [p,q] of boundary)if(p[0]>=xl&&p[0]<=xh&&p[1]>=yl&&p[1]<=yh)seg(p,q,"#43a698bd",1.05)
+}
+function mesh(m,col,alpha,edge,width,dash,regionId){
+ const v=m.vertices.map(projector);
+ const outside=plus(center,mul(eye,distance));
+ for(const tri of m.triangles){
+  const [a,b,c]=tri.map(i=>m.vertices[i]);
+  const normal=unit(cross(sub(b,a),sub(c,a))),front=dot(normal,isTop?eye:sub(outside,a))>0;
+  if(!front)continue;
+  const pts=tri.map(i=>v[i]),z=avg(pts)[2];
+  const light=.55+.45*Math.max(0,dot(normal,[-.32,-.41,.85]));
+  faceQueue.push({pts,z,fill:rgba(col,alpha*light),regionId});
+ }
+ for(const [i,j]of m.edges){
+  faceQueue.push({pts:[v[i],v[j]],z:(v[i][2]+v[j][2])/2+.008,edge,width,dash});
+ }
+}
+function sceneMeshes(){
+ const showH=el("hulls").checked,showB=el("boxes").checked;
+ faceQueue=[];
+ if(showB)for(const obj of objects){
+  const r=ofObject.get(obj.id),key=r.id===chosen,hot=interested(r);
+  if(onlyGaps&&r.covered)continue;
+  mesh(obj.mesh,hot||key?color(r):"#8faabd",key ? 0.53:hot ? 0.33:showH ? 0.13:.36,
+   rgba(key?"#d2fff1":hot?"#ffe6b7":"#a0baca",key ? 0.80:hot ? 0.6:.28),key?1.05:.75,[],showH?null:r.id);
+ }
+ if(showH)for(const r of regions){
+  if(onlyGaps&&r.covered)continue;
+  const key=r.id===chosen,hot=interested(r);
+  mesh(r.mesh,color(r),key ? 0.31:hot ? 0.3:r.covered ? 0.20:.09,rgba(color(r),key ? 0.99:hot ? 0.91:r.covered ? 0.63:.47),
+    key?1.85:hot?1.5:1.05,r.covered?[]:[4,4],r.id);
+ }
+ faceQueue.sort((a,b)=>a.z-b.z);
+ for(const f of faceQueue){
+  if(f.edge)line(f.pts,f.edge,f.width,f.dash);
+  else{
+    poly(f.pts,f.fill);
+    if(f.regionId)hit.push({id:f.regionId,pts:f.pts})
+  }
+ }
+ if(showH||showB)for(const r of regions){
+  if(onlyGaps&&r.covered)continue;
+  const pts=r.mesh.vertices.map(projector),[x,,z]=projector(r.center);
+  const y=Math.min(...pts.map(p=>p[1]));
+  const area=(Math.max(...pts.map(p=>p[0]))-Math.min(...pts.map(p=>p[0])))*(Math.max(...pts.map(p=>p[1]))-y);
+  if(area>420||r.id===chosen||interested(r)||onlyGaps)labels.push({id:r.id,x,y:y-12,z,priority:r.id===chosen?5:interested(r)?4:1,area,c:color(r)})
+ }
+}
+function arrow(start,end,col,width,size,dash=[]){
+ const a=projector(start),b=projector(end);
+ line([a,b],col,width,dash);
+ const t=Math.atan2(b[1]-a[1],b[0]-a[0]);
+ poly([b,...[t+.49,t-.49].map(k=>[b[0]-Math.cos(k)*size,b[1]-Math.sin(k)*size])],col)
+}
+function places(){
+ const slot=active();
+ const [hx,hy]=projector(home);dotAt(hx,hy,4,"#f5f7ff","#0d1822",2);
+ for(const [ai,a]of anchors.entries()){
+  const base=[...a.position,.045],is=slot?.ai===ai,c=is?gold:"#bfddff";
+  const [x,y,z]=projector(base);
+  for(const v of a.observations){
+    const sel=v===slot?.v,t=v.yaw_rad,d=sel ? 0.7:.29;
+    const end=plus(base,[Math.cos(t)*d,Math.sin(t)*d,0]);
+    arrow(base,end,sel?gold:rgba(c,.86),sel?3:1.7,sel?11:6)
+  }
+  if(is){
+    const r=P.robot.robot,w=r.footprint_width_m*.5,l=r.footprint_length_m*.5,t=slot.v.yaw_rad;
+    if(el("safe").checked){
+      const ring=Array.from({length:56},(_,i)=>plus(base,mul([Math.cos(i*PI/28),Math.sin(i*PI/28),0],D.statistics.clearance_m)));
+      line(ring.map(projector),"#fed889ba",1.2,[3,3],true)
+    }
+    const shape=h=>[[-l,w],[l,w],[l,-w],[-l,-w]].map(([a,b])=>plus(base,[a*Math.cos(t)-b*Math.sin(t),a*Math.sin(t)+b*Math.cos(t),h]));
+    const lower=shape(0),upper=shape(.12);
+    for(let j=0;j<4;j++)poly3([lower[j],lower[(j+1)%4],upper[(j+1)%4],upper[j]],"#5d482bea","#d7a452",.9);
+    poly3(upper,"#a37632ef",gold,1.65);
+    arrow(plus(base,[0,0,.13]),plus(base,[.6*Math.cos(t),.6*Math.sin(t),.13]),gold,3,10);
+    const optical=slot.v.optical_center;
+    seg(plus(base,[0,0,.14]),optical,"#091624",6);
+    seg(plus(base,[0,0,.14]),optical,"#ffe1a5",2.7);
+    const q=projector(optical);dotAt(q[0],q[1],5,gold,"#fcebd1",1.8)
+  }
+  dotAt(x,y,is?6:5,c,"#081725",2);
+  labels.push({id:"A"+(ai+1),ai,x,y:y+19,z,priority:is?8:6,area:0,c});
+  hit.push({ai,x,y,radius:12})
+ }
+}
+function cone(){
+ const v=active()?.v;if(!v)return;
+ const o=v.optical_center,far=v.frustum_far;
+ for(let i=0;i<4;i++){
+  poly3([o,far[i],far[(i+1)%4]],"#ffc6650d");
+  seg(o,far[i],"#ffca68c7",1.4)
+ }
+ poly3(far,"#ffca5912","#ffd178bc",1.35);
+ poly3(v.frustum_inner,null,"#ffe6ab98",1,[4,5]);
+ const axis=v.optical_rotation.map(row=>row[2]);
+ arrow(o,plus(o,mul(axis,v.frustum_depth_m)),gold,1.35,8,[6,5])
+}
+function drawTags(){
+ const busy=[],slot=active();
+ // Keep the active chassis, heading and camera visible in crowded layouts.
+ if(slot&&el("places").checked){
+   const [x,y]=projector([...slot.a.position,.10]);
+   const [u,v]=projector(slot.v.optical_center);
+   busy.push({x,y,w:Math.min(60,.39*F/distance),body:true},{x:u,y:v,w:6,body:true})
+ }
+ ctx.font='600 11.5px ui-monospace,monospace';ctx.textAlign="center";ctx.textBaseline="middle";
+ for(const t of labels.sort((a,b)=>b.priority-a.priority||b.area-a.area||b.z-a.z)){
+  if(overview&&F/distance<16&&(t.ai===undefined||t.ai!==active()?.ai))continue;
+  if(!el("labels").checked&&t.ai===undefined)continue;
+  const hw=ctx.measureText(t.id).width/2+6,hh=10;
+  const x=t.x;
+  let y=t.y;
+  if(x<hw+3||x>W-hw-3||y<45||y>H-13)continue;
+  const collides=()=>busy.some(q=>(!q.body||t.ai===undefined)&&Math.abs(q.x-x)<q.w+hw+4&&Math.abs(q.y-y)<23);
+  if(collides()&&t.priority>3)y+=24;
+  if(collides()&&t.priority>3)y-=48;
+  if(collides()||y<44||y>H-12)continue;
+  busy.push({x,y,w:hw});
+  const selected=t.id===chosen||t.ai!==undefined&&t.ai===active()?.ai;
+  ctx.beginPath();ctx.roundRect(x-hw,y-hh,hw*2,hh*2,4);
+  ctx.fillStyle=selected?t.c:"#0a1827ec";ctx.fill();ctx.strokeStyle=rgba(t.c,.65);ctx.lineWidth=.8;ctx.stroke();
+  ctx.fillStyle=selected?"#102331":t.c;ctx.fillText(t.id,x,y+.6);
+  hit.push({x,y,radius:hw,ai:t.ai,id:t.id})
+ }
+ ctx.textAlign="left";ctx.textBaseline="alphabetic"
+}
+function compass(){
+ const x=44,y=H-53;
+ ctx.font="bold 11px ui-monospace,monospace";ctx.textAlign="center";ctx.textBaseline="middle";
+ dotAt(x,y,34,"#081622ac","#50657388",1);
+ for(const [vec,c,name]of [[[1,0,0],"#fba19a","X"],[[0,1,0],"#6de1b9","Y"],[[0,0,1],"#7abcff","Z"]]){
+   const dx=dot(right,vec),dy=-dot(up,vec);if(Math.hypot(dx,dy)<.21)continue;
+   line([[x,y],[x+19*dx,y+19*dy]],c,1.7);ctx.fillStyle=c;ctx.fillText(name,x+27*dx,y+27*dy)
+ }
+ ctx.textAlign="left";ctx.textBaseline="alphabetic";
+ const unitPx=F/distance;
+ const size=[.05,.1,.25,.5,1,2,5,10,20].find(d=>d*unitPx>45)||20;
+ if(W>520&&unitPx*size<112){
+  const x0=W-18-size*unitPx,y0=H-14;
+  line([[x0,y0-4],[x0,y0],[W-18,y0],[W-18,y0-4]],"#dceaf4",1.5);
+  ctx.font="11px ui-monospace,monospace";ctx.fillStyle="#deedf4";ctx.fillText(size+" m",x0,y0-7)
+ }
+}
+function draw(){
+ if(!W||!H)return;
+ ctx.clearRect(0,0,W,H);hit=[];labels=[];basis();ground();sceneMeshes();
+ if(el("cones").checked)cone();
+ if(el("places").checked)places();
+ drawTags();compass();
+ el("top").classList.toggle("on",isTop&&!overview);el("orbit").classList.toggle("on",!isTop);
+ el("all").classList.toggle("on",overview);el("focus").classList.toggle("on",focused);
+ el("hint").textContent=isTop?"拖动平移 · 滚轮缩放 · 点击凸包或站位":"拖动旋转 · 右键平移 · 滚轮缩放 · 点击凸包或站位"
+}
+
+
+function goView(i,key){
+ current=i;
+ const ids=active()?.v.region_ids||[];
+ chosen=key||ids.slice().sort((a,b)=>regionById.get(b).object_ids.length-regionById.get(a).object_ids.length)[0]||regions[0]?.id;
+ if(onlyGaps&&region()?.covered){onlyGaps=false;el("gaps").textContent="只看未覆盖";resetScene(false,isTop)}
+ render();
+ if(focused)focusScene();
+ else if(W&&region()&&!overview){
+   const p=projector(region().center);
+   if(p[0]<16||p[0]>W-16||p[1]<65||p[1]>H-40)focusScene()
+ }
+}
+function goRegion(id){
+ const i=active()?.v.region_ids.includes(id)?current:views.findIndex(s=>s.v.region_ids.includes(id));
+ goView(i,id)
+}
+function render(){
+ const slot=active(),r=region(),v=slot?.v,m=v?.region_metrics[chosen];
+ const places=el("stations"),angles=el("angles"),targets=el("targets"),grid=el("regionGrid");
+ places.replaceChildren(make("span","key","站位"));angles.replaceChildren(make("span","key","朝向"));
+ for(const [i,a] of anchors.entries()){
+  const b=button(places,"A"+(i+1),()=>goView(views.findIndex(s=>s.ai===i)),i===slot?.ai);
+  b.append(make("small","",a.observations.length+" 向"))
+ }
+ if(slot){
+   for(const [i,s] of views.entries())if(s.ai===slot.ai)button(angles,deg(s.v.yaw_rad),()=>goView(i),i===current);
+   const co=make("span","",slot.a.position.map(x=>x.toFixed(3)).join(", ")+" m");co.id="coords";places.append(co)
+ }else angles.append(make("span","dim","未规划"));
+ targets.replaceChildren();
+ if(v)for(const id of v.region_ids)button(targets,id,()=>goRegion(id),id===chosen);
+ grid.replaceChildren();
+ for(const a of regions)if(!onlyGaps||!a.covered){
+  const b=button(grid,a.id,()=>goRegion(a.id),a.id===chosen,a.covered?"":"missing");
+  b.setAttribute("aria-label",a.id+(a.covered?" 已覆盖":" 未覆盖"))
+ }
+ el("pick").value=chosen||"";el("regionBadge").textContent=chosen||"—";
+ el("focus").disabled=!r;
+ const metrics=el("metrics");metrics.replaceChildren();
+ if(r){
+   const dims=sub(...bounds(r.mesh.vertices).reverse());
+   for(const [label,val]of [["簇内物体框",r.object_ids.length+" 个"],["候选视角",r.candidate_views],
+         ["投影并集可见比例",m?pct(m.visible_fraction):"—"],["可见成员",m?m.visible_members+" / "+r.object_ids.length:"—"]]){
+      const item=make("div");item.append(make("small","",label),make("b","",val));metrics.append(item)
+   }
+   const reason={outside_range:"无可用站位满足成像距离",no_common_framing:"距离合适，但无法让凸包完整入画并留边",
+     insufficient_detail:"凸包能入画，但参考细节像素数不足",blocked_origin:"光心落入已有物体框",
+     insufficient_visibility:"有 "+r.geometry_views+" 个几何候选，遮挡复核后可见面积或比例不足",audit_rejected:"高密度复核未通过"};
+   el("detail").textContent=m?"包络跨度 "+dims.map(x=>x.toFixed(2)).join(" × ")+" m  ·  最小留边 "+pct(m.border_fraction)
+    +"  ·  "+(K.reference_size_m*100).toFixed(1)+" cm 细节约 "+m.reference_px.toFixed(1)+" px":"未覆盖 · "+reason[r.failure_reason];
+   const item=el("objectIds");item.replaceChildren(make("span","",m?"成员编号 · 亮色表示可见 ≥ "+K.member_pixels+" px²":"成员编号"));
+   item.append(document.createElement("br"));
+   for(const id of r.object_ids)item.append(make(v?.visible_member_ids.includes(id)?"b":"span","",id.replace("global-","")+"  "))
+ }else el("detail").textContent="备份中没有物体框";
+ drawSensor();draw()
+}
+function pick(x,y){
+ for(let i=hit.length-1;i>=0;--i){
+  const t=hit[i];
+  if(t.radius&&Math.hypot(x-t.x,y-t.y)<t.radius)return t;
+  if(t.pts){
+   const [a,b,c]=t.pts;
+   const side=(p,q)=>(q[0]-p[0])*(y-p[1])-(q[1]-p[1])*(x-p[0]);
+   const s1=side(a,b),s2=side(b,c),s3=side(c,a);
+   if((s1>=0&&s2>=0&&s3>=0)||(s1<=0&&s2<=0&&s3<=0))return t;
+  }
+ }
+}
+const tip=el("tip");
+let drag=null;
+space.oncontextmenu=e=>e.preventDefault();
+space.onpointerdown=e=>{
+ space.setPointerCapture(e.pointerId);
+ drag={x:e.clientX,y:e.clientY,az,elevation,pan,shift:e.button!==0||e.shiftKey||isTop,moved:false};tip.style.display="none";
+};
+space.onpointermove=e=>{
+ if(!drag){
+   const h=pick(e.offsetX,e.offsetY);space.style.cursor=h?"pointer":"grab";
+   tip.style.display=h?"block":"none";
+   if(h){
+    const r=regionById.get(h.id);
+    tip.textContent=h.ai!==undefined?"站位 A"+(h.ai+1)+" · "+anchors[h.ai].observations.length+" 个视角":h.id+" · "+r.object_ids.length+" 个框 · "+(r.covered?"已覆盖":"未覆盖");
+    tip.style.left=Math.max(5,Math.min(W-tip.offsetWidth-6,e.offsetX+10))+"px";
+    tip.style.top=Math.max(6,e.offsetY-38)+"px"
+   }
+   return
+ }
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(Math.hypot(dx,dy)>3)drag.moved=true;
+ if(!drag.moved)return;
+ if(drag.shift)pan=[drag.pan[0]+dx,drag.pan[1]+dy];
+ else{az=drag.az-dx*.009;elevation=Math.min(89*rad,Math.max(7*rad,drag.elevation+dy*.008))}
+ draw()
+};
+space.onpointerup=e=>{
+ const h=drag&&!drag.moved&&pick(e.offsetX,e.offsetY);drag=null;
+ if(h){if(h.ai!==undefined)goView(views.findIndex(s=>s.ai===h.ai));else goRegion(h.id)}
+};
+space.onpointercancel=()=>drag=null;space.onpointerleave=()=>tip.style.display="none";
+function zoomBy(k){zoom=Math.max(.18,Math.min(overview?80:8,zoom*k));draw()}
+space.onwheel=e=>{e.preventDefault();zoomBy(Math.exp(-Math.sign(e.deltaY)*.11))};
+el("plus").onclick=()=>zoomBy(1.20);el("minus").onclick=()=>zoomBy(1/1.20);
+el("reset").onclick=()=>{onlyGaps=false;el("gaps").textContent="只看未覆盖";goView(first);resetScene()};el("all").onclick=()=>resetScene(true);
+el("orbit").onclick=()=>resetScene();
+el("top").onclick=()=>resetScene(false,true);
+el("focus").onclick=()=>focusScene();el("pick").onchange=e=>goRegion(e.target.value);
+el("gaps").disabled=!regions.some(r=>!r.covered);
+el("gaps").onclick=()=>{
+ onlyGaps=!onlyGaps;el("gaps").textContent=onlyGaps?"显示全部":"只看未覆盖";
+ resetScene(false,isTop);
+ if(onlyGaps&&regions.some(r=>!r.covered))goRegion(regions.find(r=>!r.covered).id);else render()
+};
+for(const t of document.querySelectorAll(".legend input"))t.onchange=draw;
+camera.onclick=e=>{
+ const im=D.images[current];if(!im)return;
+ const index=Math.floor(e.offsetY/camera.clientHeight*im.height)*im.width+Math.floor(e.offsetX/camera.clientWidth*im.width);
+ let k=0;
+ for(let i=0;i<im.runs.length;i+=2){
+  k+=im.runs[i+1];if(k<=index)continue;
+  if(im.runs[i]>=0){
+   const r=ofObject.get(objects[im.runs[i]].id);
+   if(interested(r))goRegion(r.id)
+  }
+  break;
+ }
+};
+function resize(){
+ const box=el("stage").getBoundingClientRect(),ratio=Math.min(2,window.devicePixelRatio||1);
+ W=box.width;H=box.height;space.width=Math.round(W*ratio);space.height=Math.round(H*ratio);
+ ctx.setTransform(ratio,0,0,ratio,0,0);
+ draw()
+}
+const first=views.reduce((best,s,i)=>!views[best]||Math.max(...s.v.region_ids.map(k=>regionById.get(k).object_ids.length))>
+ Math.max(...views[best].v.region_ids.map(k=>regionById.get(k).object_ids.length))?i:best,-1);
+goView(first);resize();resetScene();
+new ResizeObserver(resize).observe(el("stage"));
+</script>
+</html>

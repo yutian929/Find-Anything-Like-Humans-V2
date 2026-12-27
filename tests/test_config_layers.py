@@ -67,6 +67,17 @@ class LayerConfigTests(unittest.TestCase):
         self.assertEqual(ObservationSettings.from_config(model.config).min_visible_pixels, 720)
         self.assertNotIn("min_visible_pixels", camera["observation_quality"])
 
+    def test_region_settings_are_optional_for_existing_configs_and_checked_when_supplied(self):
+        path = self.configs / "L4_capabilities.yaml"
+        l4 = yaml.safe_load(path.read_text(encoding="utf-8"))
+        settings = l4["plan-anchors"].pop("region_planning")
+        path.write_text(yaml.safe_dump(l4), encoding="utf-8")
+        self.assertNotIn("region_planning", load_config(self.root).l4["plan-anchors"])
+        l4["plan-anchors"]["region_planning"] = {**settings, "frame_margin": 0.5}
+        path.write_text(yaml.safe_dump(l4), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "frame_margin"):
+            load_config(self.root)
+
     def test_anchor_thresholds_reject_invalid_values(self):
         path = self.configs / "L4_capabilities.yaml"
         original = yaml.safe_load(path.read_text(encoding="utf-8"))

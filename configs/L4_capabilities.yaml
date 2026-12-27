@@ -1,17 +1,49 @@
 plan-anchors:
-  yaw_step_deg: 30.0
-  # 3D distance from the optical center to the object center (m).
+  yaw_step_deg: 30.0  # °，逐物体方案的底盘角步长。区域方案单独设置
+  # 两种方案共用光心到每个物体中心的三维直线距离范围，单位 m。
   min_distance_m: 0.2
   max_distance_m: 3.0
+  # 下列三项只用于逐物体方案与对照复核，区域级阈值见 region_planning。
   min_in_frame_fraction: 0.8
-  min_visible_pixels: 400.0
-  min_observation_score: 0.5  # Distance weight times unoccluded fraction.
+  min_visible_pixels: 400.0    # px²，原图中单个物体的最小可见面积
+  min_observation_score: 0.5  # 距离权重乘以未遮挡比例
   observation_workers: 4
   observation_executor: processes
-  selection_time_limit_s: 5.0  # Shared MILP budget, apart from candidate generation and verification.
-  audit_sample_grid: 96
-  max_audit_retries: 3
-  same_cost_repair_time_limit_s: 2.0
+  selection_time_limit_s: 5.0  # s，每次整数求解的两阶段共享预算，另计候选生成与复核
+  audit_sample_grid: 96         # 逐物体复核采用 96 × 96 采样，区域复核见 audit_width
+  max_audit_retries: 3          # 两种方案复核失效后最多重新求解几次
+  same_cost_repair_time_limit_s: 2.0  # s，逐物体方案的同成本修复预算
+  # 离线区域模式，仅在 plan-anchors --region-scan 使用。保留旧版在线逐物体规划。
+  # 内参、安装位姿、底盘尺寸、安全余量、栅格分辨率来自备份，不在这里重复指定。
+  # 复用上面的光心至每个成员中心距离上下限 (m)、求解预算 (s) 和复核重试次数。
+  region_planning:
+    # 站位与旋转。步长越小越精细，也会增加计算量。命令行同名参数优先。
+    station_spacing_m: 0.15      # m，按栅格分块选安全中心。0 表示使用每个安全格
+    yaw_step_deg: 15.0           # °，从地图 +X 轴逆时针枚举底盘朝向
+    start_component_only: true   # 仅保留采集位姿所在四连通安全区。关闭后允许跨区
+    # 聚类。放宽下列上限会合并更多邻近框，仍要求整簇存在共同视角。
+    max_link_gap_m: 0.35         # m，两簇最近成员的轴对齐框间距上限
+    max_xy_span_m: 1.45          # m，同簇任意两成员中心的最大平面距离，防止长链
+    max_z_span_m: 0.80           # m，同簇最高与最低成员中心的高差上限
+    # 成像。所有凸包顶点均须位于下述留边内，增大留边可提高对定位误差的容忍度。
+    frame_margin: 0.05           # 单侧留边占画幅宽或高的比例，[0, 0.5)
+    reference_size_m: 0.05       # m，评估成像尺度用的参考细节尺寸，例如 5 cm
+    min_reference_px: 8.0        # px，最远成员中心处的参考细节至少投影多宽。越大越要求近拍
+    min_visible_fraction: 0.60   # (0,1]，成员投影并集中，首先击中本簇成员的面积占比下限
+    min_visible_pixels: 400.0    # px²，整簇可见投影的最小面积。重叠部分只算一次
+    member_pixels: 80.0          # px²，单个成员无遮挡面积达到此值才计入可见成员，按原图等效面积算
+    min_visible_member_fraction: 0.50  # [0,1]，同一照片里至少有多少比例的成员可见。0 关闭，1 要求全部
+    # 同簇成员互相遮挡时，整簇可见比例仍可能很高。提高上面的成员比例会促使拆簇。
+    sample_width: 96             # 候选遮挡采样的横向射线数 [8,4096]，纵向按图像比例计算
+    audit_width: 320             # 选中视角的复核宽度，不能小于 sample_width，增大更精确
+    # 先覆盖可行区域，再尽量少站位、少拍照。以下权重用于候选打分和同成本视角择优，
+    # 不改变硬性门槛。权重会自动归一化，0 表示忽略这一项，不可全部为 0。
+    score_weights:
+      visibility: 1.0           # 整簇的可见面积比例
+      members: 1.0              # 满足 member_pixels 的成员占比
+      margin: 1.0               # 最小留边占单边半幅的比例
+      detail: 1.0               # 最远成员的参考细节达到下面的倍率时得满分
+    detail_saturation: 2.0      # ≥1，满分像素值 = min_reference_px × 此倍率
 visual-search:
   endpoint: http://127.0.0.1:18765/v1/decisions
   model_alias: valen-4b

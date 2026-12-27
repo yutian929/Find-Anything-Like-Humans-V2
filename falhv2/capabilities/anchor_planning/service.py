@@ -32,6 +32,24 @@ def _make_planner_namespace(planner_cfg: dict[str, Any]) -> SimpleNamespace:
     )
 
 
+def scene_from_boxes(grid: GridData, object_map: dict[str, Any]) -> dict:
+    """Build the same map-frame geometry for frozen and live inputs."""
+    if object_map["map_id"] and grid.map_id != object_map["map_id"] and object_map["boxes"]:
+        raise ValueError("Object map and occupancy grid have different map IDs")
+    scene_objects = []
+    for box in object_map["boxes"]:
+        corners = box["corners_map"]
+        lower = [min(point[axis] for point in corners) for axis in range(3)]
+        upper = [max(point[axis] for point in corners) for axis in range(3)]
+        scene_objects.append({
+            "id": f"global-{box['id']}",
+            "position": [(lower[axis] + upper[axis]) / 2 for axis in range(3)],
+            "aabb": {"min": lower, "max": upper},
+            "obb": {"corners_map": corners},
+        })
+    return {"name": grid.map_id, "grid": grid.to_scene_grid(), "objects": scene_objects}
+
+
 def plan_anchors_from_live(
     db_path: str | Path,
     *,
@@ -65,20 +83,7 @@ def plan_anchors_from_live(
 
     grid = GridData(**robot_client.get_occupancy_grid())
     object_map = objects.read_boxes()
-    if object_map["map_id"] and grid.map_id != object_map["map_id"] and object_map["boxes"]:
-        raise ValueError("Object map and occupancy grid have different map IDs")
-    scene_objects = []
-    for box in object_map["boxes"]:
-        corners = box["corners_map"]
-        lower = [min(point[axis] for point in corners) for axis in range(3)]
-        upper = [max(point[axis] for point in corners) for axis in range(3)]
-        scene_objects.append({
-            "id": f"global-{box['id']}",
-            "position": [(lower[axis] + upper[axis]) / 2 for axis in range(3)],
-            "aabb": {"min": lower, "max": upper},
-            "obb": {"corners_map": corners},
-        })
-    scene = {"name": grid.map_id, "grid": grid.to_scene_grid(), "objects": scene_objects}
+    scene = scene_from_boxes(grid, object_map)
     map_id = grid.map_id
     grid_revision = grid.revision
     object_revision = object_map["revision"]
