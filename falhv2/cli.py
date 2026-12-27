@@ -73,9 +73,10 @@ def _extract_global_config(argv: list[str]) -> tuple[Path, list[str]]:
 def _run_cmd(argv: list[str], cfg_path: Path) -> int:
     parser = argparse.ArgumentParser(
         prog="falhv2 cmd",
-        description="Execute a natural-language instruction via L5 ActiveSearchAgentEngine.",
+        description="Execute a natural-language instruction via the configured L5 agent.",
     )
     parser.add_argument("instruction", nargs="+", help="Natural-language instruction, e.g. 我的瓶装牛奶去哪了？")
+    parser.add_argument("--engine", choices=["active_search", "search_agent_v1"], help="Override L5.agent.engine for this command")
     parser.add_argument("--no-move", action="store_true", help="Recall memory candidates without moving the robot")
     parser.add_argument("--dry-run", action="store_true", help="Dry-run navigation and steps without moving the chassis")
     parser.add_argument("--max-visits", type=int, default=None, help="Override maximum candidate viewpoints to visit")
@@ -88,6 +89,8 @@ def _run_cmd(argv: list[str], cfg_path: Path) -> int:
     from falhv2.config import load_config
 
     loaded = load_config(cfg_path)
+    if args.engine and loaded.l5.get("enabled"):
+        loaded.l5["agent"]["engine"] = args.engine
     engine = build_agent_engine(loaded.l5)
     if not loaded.l5.get("enabled", False):
         try:

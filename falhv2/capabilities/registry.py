@@ -646,6 +646,26 @@ class CapabilityRegistry:
             dry_run=dry_run,
         )
 
+    def approach(
+        self,
+        xyz: Sequence[float],
+        *,
+        stand_off_m: float,
+        tolerance_m: float = 0.125,
+        increment_m: float = 0.20,
+        min_move_m: float = 0.08,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        from .navigation.approach import plan_approach
+
+        plan = plan_approach(
+            self.robot_client, xyz, stand_off_m=stand_off_m,
+            tolerance_m=tolerance_m, increment_m=increment_m, min_move_m=min_move_m,
+        )
+        if plan["status"] != "planned":
+            return plan
+        return self.navigate_to(**plan["target"], wait_for_snapshot=False, dry_run=dry_run)
+
     def move_step(
         self,
         action: str,

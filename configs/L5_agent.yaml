@@ -2,6 +2,7 @@
 # Export FALHV2_LLM_API_KEY=sk-xxx to enable DeepSeek-V4.1-Flash-1214 (`deepseek-flash`).
 enabled: true
 agent:
+  engine: active_search             # 默认保持原策略。改为 search_agent_v1 或使用 cmd --engine search_agent_v1
   max_visits: 6
   max_active_steps: 2
   enable_enroute_refresh: true
@@ -14,6 +15,41 @@ agent:
     model: deepseek-flash
     vision: true
     timeout_s: 20.0
+  # V1 独立配置。allow_navigation 对两种引擎都有效。上方 llm 仅用于 active_search。
+  v1:
+    provider: local                     # local 或 deepseek。云端只接收任务文字和精简的工具记录
+    local:
+      model: Qwen3-VL-8B-Instruct      # 绝对路径，或相对 FALHV2_MODELS_DIR 的权重目录
+      device: cuda:0                    # 本地规划器和图像属性核对器
+      dtype: bfloat16
+      max_new_tokens: 340               # 单次生成上限，使用贪心解码
+    deepseek:
+      base_url: https://api.deepseek.com
+      model: deepseek-flash
+      key_env: DEEPSEEK_API_KEY         # 只写环境变量名，切勿在这里填写密钥
+      key_file: ~/.config/falhv2/deepseek.key  # 仅本人可读，位于两个仓库外
+      timeout_s: 60
+      max_tokens: 384
+    limits:
+      json_attempts: 2                  # 每次结构化决策允许生成几次
+      max_actions: 16                   # 每项最多调用工具的轮数
+      max_visits: 4                    # 每项最多访问几个不同的锚点视角
+      max_context_checks: 2              # 仅对少量候选视角核对参照物
+      max_snapshot_checks: 3            # 每个参照物检查多少个已命中视角
+      max_candidates: 8                 # 每个目标最多交给决策器的原生命中项
+      same_instance_xy_m: 0.40          # 仅合并假设，保留全部角度
+      same_instance_z_m: 0.45           # 跨层目标不合并
+      border_px: 2                     # 贴画面边缘时视为目标可能截断
+      min_detail_ratio: 0.45           # 同一候选复看，若只缺外观，像素不足当前完整观测的 45% 则不值得移动
+      min_return_calls: 2              # 移动和到站复核至少需要两个工具额度，若要核对属性再加一个
+      max_local_moves: 2                # 到站未确认时可选的局部动作总数
+      yaw_step_deg: 30                  # 局部转向角度，单位为度
+      approach_on_live: true            # 现场命中且有深度时尝试靠近并再次检查
+      stop_distance_m: 0.72             # 以当前检测点为参考，单位为米
+      approach_tolerance_m: 0.125      # 与期望距离的允许误差，离散移动可取半步
+      approach_increment_m: 0.20       # 停靠点不可达时逐次往回退的距离
+      min_approach_m: 0.08            # 小于该距离时放弃无意义的短移动
+      allow_partial_stop: true          # 只剩唯一现场候选时允许带疑点停止，绝不记为身份全确认
 http:
   enabled: true
   host: 127.0.0.1  # Set FALHV2_API_TOKEN before binding to a LAN address.

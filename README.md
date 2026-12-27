@@ -8,7 +8,7 @@
 
 | 层级 | 模块路径 | 核心职责 |
 | --- | --- | --- |
-| **L5 对外接口层** | `falhv2/interfaces/` | [HTTP 检索](docs/falhv2/search_api.md)与[锚点巡检](docs/falhv2/patrol_anchors.md#http-接口)直接调用 L4 |
+| **L5 搜索决策与接口** | `falhv2/agent/`、`falhv2/interfaces/` | [找物 Agent](docs/falhv2/search_agent_v1.md) 选择工具并核验结果，[HTTP 检索](docs/falhv2/search_api.md)与[锚点巡检](docs/falhv2/patrol_anchors.md#http-接口)直接调用 L4 |
 | **L4 业务能力层** | `falhv2/capabilities/` | 锚点规划、Valen 快照与即时检索、SigLIP2 向量检索、导航控制、工具注册 |
 | **L3 双地图维护层** | `falhv2/map_maintainer/` | 两个独立的 L2 流订阅者并行维护 `object.db` 与 `snapshot.db`；实例建图插件发布当前 3D 框 |
 | **L2 机器人适配层** | `falhv2/robot_adapter/` | `RobotAdapterBase` 抽象基类、ZMQ IPC 控制请求与传感流、`realman` / `mock` 实现 |
@@ -41,7 +41,7 @@ Find-Anything-Like-Humans-V2/
 │   │
 │   ├── interfaces/search_api.py      # [L5] HTTP 即时检索与快照检索，默认 127.0.0.1:18767
 │   ├── interfaces/patrol_api.py      # [L5] 锚点巡检与进度查询
-│   ├── agent/                       # 预留的决策接口
+│   ├── agent/                       # [L5] 搜索决策、模型、候选记忆与证据核验
 │   │   └── base.py                  # AgentDecisionEngine 基类 & StubAgentDecisionEngine
 │   │
 │   ├── capabilities/                # [L4] 业务能力层
@@ -383,8 +383,8 @@ falhv2 navigate --station 0 --yaw 0 --dry-run
 falhv2 map-reset
 # falhv2 map-reset --all
 
-# L5 自然语言指令入口（接入 LLM 后可用，当前提示未配置）
-falhv2 cmd "帮我找蓝色马克杯"
+# L5 默认沿用 active_search。可按次选 V1，只查快照，不移动。
+falhv2 cmd --engine search_agent_v1 --no-move "帮我找蓝色马克杯"
 ```
 
 #### 规划观察锚点

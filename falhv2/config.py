@@ -116,6 +116,46 @@ def _positive_number(value: Any, name: str) -> None:
         raise ValueError(f"{name} must be positive")
 
 
+def validate_search_agent_v1(config: Any) -> None:
+    """Validate both the on-disk V1 config and any per-deployment overrides."""
+    cfg = _mapping(config, "L5.agent.v1")
+    def fields(section, names):
+        keys = frozenset(names.split())
+        part = _mapping(cfg[section], f"L5.agent.v1.{section}") if section else cfg
+        _keys(part, allowed=keys, required=keys, path=Path("L5.agent.v1") / section)
+        return part
+
+    fields("", "provider local deepseek limits")
+    if cfg["provider"] not in ("local", "deepseek"):
+        raise ValueError("L5.agent.v1.provider must be local or deepseek")
+    local = fields("local", "model device dtype max_new_tokens")
+    remote = fields("deepseek", "base_url model key_env key_file timeout_s max_tokens")
+    for section, keys in ((local, ("model", "device", "dtype")),
+                          (remote, ("base_url", "model", "key_env", "key_file"))):
+        if any(not isinstance(section[k], str) or not section[k].strip() for k in keys):
+            raise ValueError("L5.agent.v1 model parameters must be nonempty strings")
+    if not remote["key_env"].isidentifier():
+        raise ValueError("Expected an environment variable name in L5.agent.v1.deepseek.key_env")
+    _positive_number(remote["timeout_s"], "L5.agent.v1.deepseek.timeout_s")
+    positive = "json_attempts max_actions max_snapshot_checks max_candidates min_return_calls"
+    nonnegative = "max_visits max_context_checks max_local_moves border_px"
+    switches = "approach_on_live allow_partial_stop"
+    distances = ("same_instance_xy_m same_instance_z_m min_detail_ratio yaw_step_deg "
+                 "stop_distance_m approach_tolerance_m approach_increment_m min_approach_m")
+    limits = fields("limits", " ".join((positive, nonnegative, switches, distances)))
+    for name in switches.split():
+        if type(limits[name]) is not bool:
+            raise ValueError(f"L5.agent.v1.{name} must be a boolean")
+    for name in distances.split():
+        _positive_number(limits[name], f"L5.agent.v1.{name}")
+    for name, value in {**{k: limits[k] for k in (positive+" "+nonnegative).split()},
+                        "max_new_tokens": local["max_new_tokens"], "max_tokens": remote["max_tokens"]}.items():
+        if type(value) is not int or value < (0 if name in nonnegative.split() else 1):
+            raise ValueError(f"Invalid L5.agent.v1 integer {name}")
+    if limits["min_return_calls"] < 2 or limits["yaw_step_deg"] > 180 or limits["min_detail_ratio"] > 1:
+        raise ValueError("Invalid L5.agent.v1 action budget, yaw or view quality limit")
+
+
 def _validate_anchor_thresholds(quality: dict[str, Any]) -> None:
     for key in ANCHOR_OBSERVATION_KEYS:
         value = quality[key]
@@ -317,10 +357,15 @@ def load_config(path: str | Path | None = None, *, robot_override: str | None = 
         agent_cfg = _mapping(l5["agent"], "L5.agent")
         allowed_agent = frozenset({
             "max_visits", "max_active_steps", "enable_enroute_refresh",
-            "corridor_radius_m", "auto_plan", "allow_navigation", "llm",
+            "corridor_radius_m", "auto_plan", "allow_navigation", "llm", "engine", "v1",
         })
         _keys(agent_cfg, allowed=allowed_agent, required=frozenset(),
               path=(root_path.parent / refs["L5"]).resolve())
+        engine = agent_cfg.get("engine", "active_search")
+        if engine not in ("active_search", "search_agent_v1"):
+            raise ValueError("Unknown L5.agent.engine")
+        if "v1" in agent_cfg or engine == "search_agent_v1":
+            validate_search_agent_v1(agent_cfg.get("v1"))
         for int_key in ("max_visits", "max_active_steps"):
             if int_key in agent_cfg and (type(agent_cfg[int_key]) is not int or agent_cfg[int_key] < 0):
                 raise ValueError(f"L5.agent.{int_key} must be a nonnegative integer")
