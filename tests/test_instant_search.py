@@ -35,7 +35,7 @@ class InstantSearchTests(unittest.TestCase):
         self.client = Mock(spec=["presence_and_locate", "verify_pairs_batch"])
         self.client.presence_and_locate.return_value = dict(
             image_present=.54, bbox=[.25, .25, .75, .75], bbox_confidence=.02)
-        self.client.verify_pairs_batch.return_value = [.9]
+        self.client.verify_pairs_batch.side_effect = AssertionError("Live search must not request verification")
         self.frame = exposure()
 
     def search(self, **options):
@@ -74,18 +74,15 @@ class InstantSearchTests(unittest.TestCase):
         self.assertEqual(row["box"], {"center": [.8, 2.2, 5.0], "size": None, "yaw": None, "partial": True})
         self.assertEqual(row["presence"]["image_present"], .54)
         self.assertEqual(row["presence"]["bbox_confidence"], .02)
-        self.assertEqual(row["presence"]["present"], .9)
-        self.assertEqual((row["score"], row["raw_score"], result["threshold"]), (.9, .9, .5))
-        self.assertEqual([c[0] for c in self.client.method_calls],
-                         ["presence_and_locate", "verify_pairs_batch"])
-        for call in self.client.method_calls:
-            self.assertEqual(call.args[1], "蓝杯")
-        image = self.client.presence_and_locate.call_args.args[0]
+        self.assertEqual(row["presence"]["evidence"], "valen_frame")
+        self.assertEqual(row["presence"]["present"], .54)
+        self.assertEqual((row["score"], row["raw_score"], result["threshold"]), (.54, .54, .5))
+        self.client.presence_and_locate.assert_called_once()
+        self.client.verify_pairs_batch.assert_not_called()
+        image, target = self.client.presence_and_locate.call_args.args
+        self.assertEqual(target, "蓝杯")
         np.testing.assert_array_equal(image, self.frame.rgb[:, :, ::-1])
-        (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
-        np.testing.assert_array_equal(marked, _rainbow_box(image, [5, 5, 15, 15]))
-        self.assert_images(result, marked)
-        np.testing.assert_array_equal(crop, image[5:15, 5:15])
+        self.assert_images(result, _rainbow_box(image, [5, 5, 15, 15]))
         json.dumps(result, allow_nan=False)
 
     def test_no_fabricated_depth(self):
@@ -166,20 +163,23 @@ class InstantSearchTests(unittest.TestCase):
             self.assert_images(miss)
             self.assertEqual(miss["image_base64"], hit["image_base64"])
 
-    def test_empty_box_skips_verification_before_pixel_rounding(self):
-        self.client.presence_and_locate.return_value["bbox"] = [.27, .25, .27, .75]
-        result = self.search()
-        self.assertEqual(result["matched_ids"], [])
-        self.assert_images(result)
+    def test_missing_or_empty_box_is_a_miss_before_pixel_rounding(self):
+        for box in (None, [], [.27, .25, .27, .75], [.25, .43, .75, .43]):
+            with self.subTest(box=box):
+                self.client.presence_and_locate.return_value["bbox"] = box
+                result = self.search()
+                self.assertIs(result["success"], False)
+                self.assertEqual((result["scored_count"], result["matched_ids"], result["results"]), (0, [], []))
+                self.assert_images(result)
         self.client.verify_pairs_batch.assert_not_called()
 
-    def test_both_predicates_accept_ties_but_negative_pair_rejects(self):
-        self.client.presence_and_locate.return_value["image_present"] = .5
-        self.client.verify_pairs_batch.return_value = [.5]
-        self.assertEqual(self.search()["matched_ids"], [-1])
-        self.client.verify_pairs_batch.return_value = [.499]
-        miss = self.search()
-        self.assertEqual((miss["scored_count"], miss["matched_ids"], miss["results"]), (0, [], []))
+    def test_presence_tie_and_valid_box_hit_even_at_zero_box_confidence(self):
+        self.client.presence_and_locate.return_value.update(image_present=.5, bbox_confidence=0.)
+        result = self.search()
+        self.assertEqual(result["matched_ids"], [-1])
+        self.assertEqual(result["results"][0]["score"], .5)
+        self.client.presence_and_locate.assert_called_once()
+        self.client.verify_pairs_batch.assert_not_called()
 
     def test_export_is_opt_in_for_the_caller(self):
         with TemporaryDirectory() as tmp:
@@ -192,14 +192,15 @@ class InstantSearchTests(unittest.TestCase):
             self.assertEqual(json.loads(report.read_text()), result)
             evidence = result["results"][0]["evidence"]
             self.assertEqual(evidence["source"], "live_frame")
-            (marked, crop), = self.client.verify_pairs_batch.call_args.args[0]
-            np.testing.assert_array_equal(cv2.imread(evidence["bbox_path"]), marked)
-            np.testing.assert_array_equal(cv2.imread(evidence["crop_path"]), crop)
+            image = self.frame.rgb[:, :, ::-1]
+            np.testing.assert_array_equal(cv2.imread(evidence["bbox_path"]), _rainbow_box(image, [5, 5, 15, 15]))
+            np.testing.assert_array_equal(cv2.imread(evidence["crop_path"]), image[5:15, 5:15])
+            self.client.verify_pairs_batch.assert_not_called()
             sizes = sum(Path(evidence[key]).stat().st_size for key in ("rgb_path", "bbox_path", "crop_path"))
             self.assertEqual(result["export"]["image_bytes"], sizes)
 
     def test_miss_exports_only_the_report(self):
-        self.client.verify_pairs_batch.return_value = [.1]
+        self.client.presence_and_locate.return_value["image_present"] = .1
         self.frame.rgb[:] = np.arange(self.frame.rgb.size, dtype=np.uint8).reshape(self.frame.rgb.shape)
         original = self.frame.rgb.copy()
         with TemporaryDirectory() as tmp:

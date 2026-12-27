@@ -597,7 +597,9 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     self.assertFalse(registry.db_path.exists())
                     self.assertEqual(live["matched_ids"], [-1])
                     self.assertEqual(live["threshold"], .5)
-                    self.assertEqual(live["results"][0]["score"], .58)
+                    hit = live["results"][0]
+                    self.assertEqual(hit["presence"]["evidence"], "valen_frame")
+                    self.assertEqual((hit["score"], hit["raw_score"], hit["presence"]["present"]), (.54, .54, .54))
                     center = live["results"][0]["box"]["center"]
                     self.assertEqual(len(center), 3)
                     self.assertEqual(post(base, "/v1/vector-search", q)[0], 404)
@@ -624,7 +626,7 @@ class SearchIntegrationTests(IsolatedHistoryTests):
                     self.assertEqual(visual["match"]["present"], .58)
                     self.assertTrue(visual["match"]["matched"])
                     self.assertEqual(visual["match"]["bbox_confidence"], .03)
-                    for key in ("image_present", "bbox_confidence", "bbox_xyxy_px", "present"):
+                    for key in ("image_present", "bbox_confidence", "bbox_xyxy_px"):
                         self.assertEqual(live["results"][0]["presence"][key], visual["match"][key])
                     self.assertEqual(visual["match"]["map_xyz_m_estimate"], center)
                     self.assertFalse(registry.outputs_dir.exists())

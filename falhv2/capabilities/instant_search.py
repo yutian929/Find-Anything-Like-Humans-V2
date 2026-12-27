@@ -26,13 +26,13 @@ def search_frame(
     match = None
     if answer["matched"]:
         match = {
-            "evidence": "valen_verified",
+            "evidence": "valen_frame",
             "bbox_xyxy_px": answer["bbox_xyxy_px"],
             "bbox_confidence": answer["bbox_confidence"],
             "image_present": answer["image_present"],
             "present": answer["present"],
         }
-    return _frame_result(frame, image, query, match, score=answer["present"], method="valen_instant",
+    return _frame_result(frame, image, query, match, score=answer["image_present"], method="valen_instant",
                          threshold=PREDICATE_THRESHOLD, eligible=int(bool(match)), scored=int(bool(match)),
                          output_root=output_root, expected_xyz=expected_xyz)
 
@@ -59,6 +59,7 @@ def _frame_result(frame, image, query, match, *, score, method, threshold, eligi
     bbox_png = crop = None
     if match is not None:
         box = match["bbox_xyxy_px"]
+        # These images are for display and export only. The live decision is final.
         marked, crop = verification_pair(image, box)
         bbox_png = encode_png(marked)
         metadata = {

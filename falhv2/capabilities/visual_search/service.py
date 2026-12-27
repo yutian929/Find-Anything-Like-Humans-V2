@@ -1,4 +1,4 @@
-"""Valen presence, localization and paired-image verification for live frames and snapshots."""
+"""Single-pass live detection and three-stage snapshot search with Valen."""
 from __future__ import annotations
 
 from itertools import chain
@@ -60,9 +60,14 @@ def _read_image(item: dict[str, Any]) -> np.ndarray:
     return image
 
 
-def _pixel_box(image: np.ndarray, bbox: Sequence[float]) -> list[int]:
+def _pixel_box(image: np.ndarray, bbox: Sequence[float] | None) -> list[int] | None:
+    if bbox is None or len(bbox) != 4:
+        return None
     h, w = image.shape[:2]
     x0, y0, x1, y1 = bbox
+    # Reject empty boxes before rounding can turn them into a one-pixel hit.
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+        return None
     return [
         max(0, min(w, math.floor(x0 * w))),
         max(0, min(h, math.floor(y0 * h))),
@@ -94,10 +99,14 @@ def verification_pair(image: np.ndarray, box: Sequence[int]) -> tuple[np.ndarray
 
 
 def evaluate_frame(client: Any, target: str, image: np.ndarray) -> dict[str, Any]:
-    """Ask both first-pass questions together on a single live exposure."""
+    """Use one joint presence and box prediction. Only snapshots need a second opinion."""
     row = dict(client.presence_and_locate(image, target), bbox_xyxy_px=None, present=None, matched=False)
-    if row["image_present"] >= PREDICATE_THRESHOLD:
-        _verify_regions(client, target, [(row, image)])
+    if row["image_present"] < PREDICATE_THRESHOLD:
+        return row
+    box = _pixel_box(image, row.get("bbox"))
+    if box is not None:
+        # Keep the numeric present field for clients that read the final score here.
+        row.update(bbox_xyxy_px=box, present=row["image_present"], matched=True)
     return row
 
 
@@ -124,11 +133,9 @@ def evaluate_batch(client: Any, target: str, images: list[np.ndarray]) -> list[d
 def _verify_regions(client: Any, target: str, positives: list[tuple[dict, np.ndarray]]) -> None:
     candidates, pairs = [], []
     for row, image in positives:
-        # Check before rounding: an empty fractional box can round outwards to a pixel.
-        x0, y0, x1, y1 = row["bbox"]
-        if x0 >= x1 or y0 >= y1:
-            continue
         box = _pixel_box(image, row["bbox"])
+        if box is None:
+            continue
         row["bbox_xyxy_px"] = box
         pairs.append(verification_pair(image, box))
         candidates.append(row)

@@ -100,17 +100,16 @@ falhv2 search-history --id 12
 
 | 模式 | 返回的 `method` | 命中规则 | 结果的 `score` |
 | --- | --- | --- | --- |
-| `accurate` | `valen_instant` | 整图判断和双图复核均通过 | 双图复核概率 |
+| `accurate` | `valen_instant` | 整图存在概率 ≥ 0.5 且目标框有效 | 整图存在概率 |
 | `fast` | `siglip2_instant` | 当帧最高分严格大于阈值 | 图文余弦相似度 |
 
 `fast` 将本次取得的 RGB 图像发给机器人本机 L3 向量服务。YOLOE 无需指定查询类别即可生成候选框，沿用前端的场景过滤设置。SigLIP2 在这张图上提取每个矩形框的特征，与查询文本向量逐一比较。这个过程跳过 SAM2、建图跟踪和历史多视角重排，且不调用 Valen。快照和物体地图里已有的命中不会参与评分。两种模式的分数不能直接比较。
 
-### `accurate` 即时检索的两次推理
+### `accurate` 即时检索的单次推理
 
-1. **同时判断存在性和定位**。原图只编码一次，在同一条 Valen 请求中提交 `present`（`predicate`）和 `region`（`bbox`）两个问题。整图存在概率低于 0.5 或目标框没有面积时，直接返回未命中。框置信度仅供参考。
-2. **双图复核**。第一张图用彩虹框标出候选区域，第二张图从未画框的原图裁出同一区域。两图共用一个 `identity` 问题，判断框内物体是否为查询目标。复核概率达到 0.5 才命中。
+原图只编码一次，在同一条 Valen 请求中提交 `present`（`predicate`）和 `region`（`bbox`）两个问题。整图存在概率低于 0.5 时直接返回未命中，即使模型同时给出了框。概率达到 0.5 时，目标框必须在像素取整前就有正的宽度和高度。无框或空框仍为未命中。框置信度仅供参考。
 
-快照检索仍分三步。先对一批原图判断存在性，只对通过的原图请求定位，再对有效框执行同样的双图复核。两种检索都保留原有的概率字段和判定阈值。开启导出时，首个命中的 `bbox.png` 和 `crop.png` 保存复核使用的两张图，像素值对应 JPEG 编码前的输入。
+命中后直接用该框估计三维位置。标框图和裁剪图只用于显示或导出，不再送入模型。快照检索保留三步，依次判断整图是否有目标、预测目标框、用标框整图与原图裁剪进行双图复核。快照的整图存在概率和复核概率都必须达到 0.5。
 
 升级后请移除请求中的 `predicate_min` 和 `bbox_min`，继续传入会收到 HTTP 400。CLI 同步移除了这两个选项。加载旧版 L4 YAML 时会忽略这两项及其带 `instant_` 前缀的版本。
 
@@ -179,11 +178,11 @@ if result["bbox_base64"] is not None:
     "id": -1,
     "label": "蓝色马克杯",
     "state": "present",
-    "score": 0.91,
-    "raw_score": 0.91,
+    "score": 0.74,
+    "raw_score": 0.74,
     "box": {"center": [1.21, 0.85, 0.74], "size": null, "yaw": null, "partial": true},
     "presence": {
-      "evidence": "valen_verified",
+      "evidence": "valen_frame",
       "source": "live_frame",
       "localized": true,
       "map_id": "room",
@@ -192,7 +191,7 @@ if result["bbox_base64"] is not None:
       "bbox_xyxy_px": [120, 80, 210, 250],
       "bbox_confidence": 0.83,
       "image_present": 0.74,
-      "present": 0.91
+      "present": 0.74
     }
   }]
 }
@@ -203,7 +202,7 @@ if result["bbox_base64"] is not None:
 1. 每次最多返回一个目标。未命中时 `matched_ids` 和 `results` 均为空。`accurate` 的两个计数均为命中数。`fast` 的 `eligible_count` 是当帧候选框数，`scored_count` 是有效向量数，即使未命中也可能大于 0。
 2. `results[0].box.center` 是地图系下以米为单位的 `[x,y,z]`。从框中心附近的有效深度取中位数，再用同帧内参和 `T_map_camera` 投影。这是可见表面的估计点，框偏差会影响位置。单帧无法恢复完整物体尺寸和朝向，因此 `size` 和 `yaw` 为 `null`。
 3. 若目标已命中，但中心深度不足或分散，保留命中，`center` 为 `null` 且 `presence.localized` 为 `false`。调用方应先判断命中和坐标有效性。像素框右、下边界不包含在裁图内。
-4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`fast` 的 `presence.evidence` 为 `siglip2_frame`，`score` 和 `raw_score` 为相似度，不含 Valen 概率字段。以下仅适用于 `accurate`。`presence.image_present` 是整图存在概率。`score`、`raw_score` 和 `presence.present` 都是双图复核概率，不能与向量分数直接比较。`threshold` 固定返回 0.5，仅用于说明判定规则。旧的 `presence.visibility` 已移除。
+4. `id=-1` 只在本次响应有效，不可作为地图实例 ID。`label` 是查询词。`fast` 的 `presence.evidence` 为 `siglip2_frame`，`score` 和 `raw_score` 为相似度。`accurate` 的 `presence.evidence` 为 `valen_frame`，`threshold` 固定为 0.5。`score`、`raw_score`、`presence.image_present` 和为兼容保留的 `presence.present` 均为整图存在概率。查看旧记录时，`valen_verified` 表示当时执行了双图复核，旧版的 `score` 为复核概率。
 5. 命中且开启导出时，可在 `results[0].evidence` 中读取原图、标框图和裁图的路径，分别为 `rgb_path`、`bbox_path` 和 `crop_path`。其中 `rgb.jpg` 是原图的 JPEG 版本，`bbox.png` 与 `bbox_base64` 解码得到的 PNG 完全一致。未命中时只写 `result.json`，可从 `image_base64` 取出原图。
 
 ### 本机向量检索（CLI 和 L3）

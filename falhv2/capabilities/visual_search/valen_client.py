@@ -109,8 +109,10 @@ class _BaseValenMixin:
             self._region_question(target),
         ]
         answers, = self.decisions_batch([(image_bgr, questions)])
-        return {"image_present": _bounded(answers["present"]["probability"]),
-                **self._region_answer(answers)}
+        probability = _bounded(answers["present"]["probability"])
+        if answers["region"].get("bbox") in (None, []):
+            return {"image_present": probability, "bbox": None, "bbox_confidence": None}
+        return {"image_present": probability, **self._region_answer(answers)}
 
     def locate_batch(self, images_bgr: list[Any], target: str) -> list[dict[str, Any]]:
         questions = [self._region_question(target)]

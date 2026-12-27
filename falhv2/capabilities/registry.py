@@ -62,7 +62,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "instant_search",
-            "description": "Check presence, locate and verify the marked scene and crop together on one live L2 RGB-D frame. Return map coordinates and optionally diagnose an empty or occluded expected_xyz region.",
+            "description": "Predict presence and a target box together on one live L2 RGB-D frame. A hit requires presence probability of at least 0.5 and a valid box. Return map coordinates when available and optionally diagnose an empty or occluded expected_xyz region.",
             "parameters": {
                 "type": "object",
                 "properties": {

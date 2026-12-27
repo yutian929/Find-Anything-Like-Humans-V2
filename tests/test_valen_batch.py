@@ -145,27 +145,42 @@ class ValenBatchTests(unittest.TestCase):
         def respond(request, timeout):
             payload, = json.loads(request.data)["requests"]
             requests.append(payload)
-            answers = ([
+            answers = [
                 {"name": "region", "type": "bbox", "bbox": [.25, .25, .75, .75], "confidence": .01},
                 {"name": "present", "type": "predicate", "probability": .5},
-            ] if len(requests) == 1 else [
-                {"name": "identity", "type": "predicate", "probability": .8},
-            ])
+            ]
             return BytesIO(json.dumps({"responses": [{"answers": answers}]}).encode())
 
         image = np.full((32, 48, 3), 77, np.uint8)
         with patch("falhv2.capabilities.visual_search.valen_client.urlopen", side_effect=respond):
             row = evaluate_frame(client, "牛奶", image)
-        first, review = requests
+        first, = requests
         self.assertEqual(first["questions"], [
             {"name": "present", "type": "predicate", "instructions": "图中有「牛奶」。"},
             {"name": "region", "type": "bbox", "image": 0,
              "instructions": "Locate the object described in this request: 牛奶"},
         ])
-        self.assertEqual([len(r["input"][0]["content"]) for r in requests], [1, 2])
-        self.assertEqual([q["name"] for q in review["questions"]], ["identity"])
+        self.assertEqual(len(first["input"][0]["content"]), 1)
         self.assertEqual(row["bbox_xyxy_px"], [12, 8, 36, 24])
-        self.assertEqual((row["image_present"], row["present"], row["matched"]), (.5, .8, True))
+        self.assertEqual((row["image_present"], row["present"], row["matched"]), (.5, .5, True))
+
+    def test_live_explicitly_empty_region_returns_a_miss_in_one_request(self):
+        from falhv2.capabilities.visual_search.service import evaluate_frame
+
+        client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
+        image = np.zeros((32, 48, 3), np.uint8)
+        for score, bbox in ((.1, None), (.9, None), (.9, [])):
+            answers = [{"name": "present", "type": "predicate", "probability": score},
+                       {"name": "region", "type": "bbox", "bbox": bbox}]
+            data = {"responses": [{"answers": answers}]}
+            with self.subTest(score=score, bbox=bbox), patch(
+                "falhv2.capabilities.visual_search.valen_client.urlopen",
+                return_value=BytesIO(json.dumps(data).encode()),
+            ) as request:
+                row = evaluate_frame(client, "牛奶", image)
+                request.assert_called_once()
+                self.assertFalse(row["matched"])
+                self.assertIsNone(row["bbox_xyxy_px"])
 
     def test_live_combined_response_requires_both_answers(self):
         client = HttpValenClient("http://127.0.0.1:19999/v1/decisions")
